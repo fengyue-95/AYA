@@ -14,6 +14,11 @@ from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
+from util.deepseek_json_guard import (
+    append_json_enforce_to_input,
+    merge_system_prompt,
+)
+
 # 加载 .env（读取 DEEPSEEK_API_KEY 等环境变量）
 load_dotenv()
 
@@ -64,6 +69,8 @@ class DeepSeekToolsAgent:
             api_key=api_key,
             base_url=base_url,
             temperature=temperature,
+            # 强制 DeepSeek 以 JSON 对象返回
+            model_kwargs={"response_format": {"type": "json_object"}},
         )
 
         # 保存工具与模板，供调用时使用
@@ -74,7 +81,9 @@ class DeepSeekToolsAgent:
         if prompt_template is not None:
             graph_system_prompt = None
         else:
-            graph_system_prompt = system_prompt or "You are a helpful assistant."
+            graph_system_prompt = merge_system_prompt(
+                system_prompt or "You are a helpful assistant."
+            )
 
         # 使用 LangChain 1.2+ 的 graph agent
         self._graph = lc_create_agent(
@@ -95,8 +104,10 @@ class DeepSeekToolsAgent:
             messages = [{"role": "user", "content": input_text}]
         else:
             # 使用自定义模板生成消息列表（可包含 system/human 等）
-            messages = self._prompt_template.format_messages(input=input_text)
+            enforced_input = append_json_enforce_to_input(input_text)
+            messages = self._prompt_template.format_messages(input=enforced_input)
 
         result: Dict[str, Any] = self._graph.invoke({"messages": messages})
+        print("deepseek_agent_tools_result:", result)
         output_message = result["messages"][-1]
         return str(getattr(output_message, "content", ""))
