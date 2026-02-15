@@ -25,9 +25,9 @@ load_dotenv()
 
 DEFAULT_MODEL = os.getenv("BROWSER_USE_MODEL", "gpt-4o")
 DEFAULT_BASE_URL = os.getenv("BROWSER_USE_BASE_URL") or os.getenv(
-    "IFLOW_BASE_URL", "https://api.gpt.ge/v1/"
+    "OPENAI_BASE_URL", "https://api.gpt.ge/v1/"
 )
-DEFAULT_API_KEY = os.getenv("BROWSER_USE_API_KEY") or os.getenv("IFLOW_API_KEY")
+DEFAULT_API_KEY = os.getenv("BROWSER_USE_API_KEY") or os.getenv("OPENAI_API_KEY")
 DEFAULT_HEADLESS = os.getenv("BROWSER_USE_HEADLESS", "true").lower() in (
     "1",
     "true",
