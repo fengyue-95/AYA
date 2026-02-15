@@ -1,0 +1,4 @@
+1.使用 pipreqs 用于生成 requirements.txt 文件
+pip install pipreqs
+pipreqs .
+
