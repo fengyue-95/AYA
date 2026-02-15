@@ -17,12 +17,15 @@ from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
+from util.openai_json_guard import parse_json_with_retry
+
 # 加载 .env（读取 OPENAI_API_KEY / OPENAI_BASE_URL 等）
 load_dotenv()
 
 # 默认模型与基础地址（可通过环境变量覆盖）
 DEFAULT_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 DEFAULT_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.gpt.ge/v1/")
+DEFAULT_JSON_RETRIES = int(os.getenv("OPENAI_JSON_MAX_RETRIES", "1"))
 
 
 class OpenAIToolsAgent:
@@ -38,6 +41,8 @@ class OpenAIToolsAgent:
         verbose: bool = False,
         system_prompt: str | None = None,
         prompt_template: ChatPromptTemplate | None = None,
+        json_schema: dict | None = None,
+        json_max_retries: int = DEFAULT_JSON_RETRIES,
     ) -> None:
         """初始化 Agent。
 
@@ -58,10 +63,23 @@ class OpenAIToolsAgent:
               ("human", "{input}"),
               MessagesPlaceholder(variable_name="agent_scratchpad"),
           ])
+        - json_schema: OpenAI 的 JSON Schema 约束（可选）。
+          说明：传入后将使用 response_format=json_schema 强制结构化输出。
+        - json_max_retries: JSON 解析失败时的重试次数（默认 1）。
         """
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
             raise ValueError("OPENAI_API_KEY is not set")
+
+        # JSON 解析失败时的重试次数（仅用于 invoke_json）
+        self._json_max_retries = json_max_retries
+
+        # 构建模型参数（可选：response_format=json_schema）
+        model_kwargs = None
+        if json_schema is not None:
+            model_kwargs = {
+                "response_format": {"type": "json_schema", "json_schema": json_schema}
+            }
 
         # 创建 OpenAI 兼容 ChatOpenAI 客户端
         llm = ChatOpenAI(
@@ -69,6 +87,7 @@ class OpenAIToolsAgent:
             api_key=api_key,
             base_url=base_url,
             temperature=temperature,
+            model_kwargs=model_kwargs,
         )
 
         self._tools: List[Any] = list(tools or [])
@@ -103,3 +122,16 @@ class OpenAIToolsAgent:
         result: Dict[str, Any] = self._graph.invoke({"messages": messages})
         output_message = result["messages"][-1]
         return str(getattr(output_message, "content", ""))
+
+    def invoke_json(self, input_text: str, *, max_retries: int | None = None) -> Any:
+        """调用 Agent 并解析 JSON 输出。
+
+        适用于 response_format=json_schema 的场景：
+        - input_text: 用户输入文本
+        - max_retries: 解析失败时的重试次数（默认读取配置）
+        """
+        retry_times = self._json_max_retries if max_retries is None else max_retries
+        return parse_json_with_retry(
+            lambda: self.invoke(input_text),
+            max_retries=retry_times,
+        )
