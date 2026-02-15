@@ -114,3 +114,35 @@
         场景 3: 任务跑偏 (Task Drift)
         现象: 并在做了 10 步之后，Agent 忘记了用户最初是要“画图”，而是在不停地“整理数据”。
         策略: 定期回顾 (Periodic Review)。每执行 N 步，强制调用一次 Reviewer LLM，对比 Initial User Goal 和 Current State。如果不匹配，触发 Re-Plan 修正。
+
+
+# **总架构图**
+
+    graph TD
+        UserInput --> IntentAnalysis[意图识别 & 记忆检索]
+        IntentAnalysis --> InitialPlan[生成初始计划]
+    
+        subgraph "主循环 (ReAct Loop)"
+            InitialPlan --> CheckState{检查状态}
+            CheckState -- 任务未完 --> SelectStep[选取当前子任务]
+            SelectStep --> GenerateAction[LLM 生成工具调用]
+            
+            GenerateAction --> Execution[沙箱执行 (Code/Browser)]
+            
+            Execution -- 显性错误 (Exception) --> ErrorHandler[错误日志注入 LLM]
+            Execution -- 执行成功 --> ResultEval[结果评估 (Critic)]
+            
+            ResultEval -- 隐性错误 (Loop/Empty) --> StrategySwitch[切换策略/降级]
+            ResultEval -- 符合预期 --> UpdateMemory[更新短期记忆 & 计划状态]
+            
+            ErrorHandler --> GenerateAction
+            StrategySwitch --> GenerateAction
+            UpdateMemory --> CheckState
+        end
+        
+        CheckState -- 全部完成 --> FinalResponse[生成最终报告]
+        FinalResponse --> EpisodicMemory[存储成功路径到长期记忆]
+        
+        style Execution fill:#ffcccc,stroke:#333
+        style ErrorHandler fill:#ffeb3b,stroke:#333
+        style ResultEval fill:#c8e6c9,stroke:#333

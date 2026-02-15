@@ -1,0 +1,54 @@
+## 2026-02-15（日）
+
+今天完成的工作记录（按模块整理）：
+
+**1. LLM 接入与结构化输出**
+1. 新增 DeepSeek Agent（支持自定义提示词、工具、JSON 输出与重试、错误回灌）。
+2. 新增 OpenAI Agent（支持 `json_schema` / Pydantic BaseModel 自动解析成 `response_format`）。
+3. 在 DeepSeek / OpenAI Agent 中统一增加 `invoke_json`，支持自动解析到 Pydantic 对象、JSON 解析失败重试、错误信息回传。
+4. 增加 JSON 强约束提示词，避免输出非 JSON 文本。
+
+**2. 工具与校验封装（util）**
+1. `util/deepseek_json_guard.py`：DeepSeek 的 JSON 约束提示、解析、重试输入构造。
+2. `util/openai_json_guard.py`：OpenAI JSON 输出解析与校验。
+3. `util/openai_json_schema.py`：Pydantic BaseModel/实例 -> OpenAI `json_schema` 的通用转换。
+4. `util/browser_use_schema.py`：browser_use 结构化 schema 构建、历史结果提取、JSON 解析与校验。
+5. `util/browser_use_ws_schema.py`：WebSocket 事件结构定义（step/frame/status/done）。
+
+**3. 测试用例**
+1. `test/llm_invoke_test/*`：DeepSeek / OpenAI 调用与 JSON Schema 测试。
+2. `test/browser_use/browser_use_structured_test.py`：browser_use 结构化输出测试。
+3. `test/browser_use/browser_use_ws_schema_test.py`：WS 事件结构测试。
+
+**4. 配置与依赖**
+1. `.env`、`.env.example` 补齐 DeepSeek/OpenAI/browser_use 相关配置模板与示例。
+2. 新增 `OPENAI_JSON_MAX_RETRIES`、`DEEPSEEK_JSON_MAX_RETRIES`、`BROWSER_USE_JSON_MAX_RETRIES`。
+3. 新增 browser_use 结构化强制开关配置：
+   - `BROWSER_USE_FORCE_JSON_SCHEMA`
+   - `BROWSER_USE_SCHEMA_IN_SYSTEM`
+4. `requirements.txt` 添加 `fastapi`, `uvicorn`, `browser-use`, `playwright` 等依赖。
+5. `.gitignore` 加入 `.env` 等敏感文件。
+
+**5. browser_use 集成**
+1. `service/browser_use_service.py`：统一封装 browser_use 的结构化调用入口。
+2. `service/browser_use_ws.py`：新增 WebSocket 服务端，实时推送步骤与截图帧。
+3. 支持 `extraction_schema` 与 Pydantic schema 自动转换。
+4. 针对不支持 `response_format` 的服务：默认改为拼接 JSON Schema 到 system prompt。
+
+**6. 前端浏览器面板**
+1. 在 `frontend/` 新建 Vue3 + Vite + TypeScript 前端工程。
+2. 实现右侧浏览器实时画面面板、步骤轨迹时间线、结构化结果区。
+3. WebSocket 连接 `VITE_BROWSER_USE_WS_URL`，支持实时 frame 与 step 渲染。
+
+**7. 启动脚本**
+1. 新增 `start.sh`：自动检查端口、启动 WS 后端与前端，日志写入 `output/`。
+2. 处理 `.env` 加载和日志输出。
+
+**8. 过程中的问题与处理**
+1. Vite 报 `Outdated Optimize Dep`：定位为 `frontend/node_modules` 目录权限为 root，需 `chown` 解决。
+2. Vue 页面报 `steps.length` 读取 undefined：修复为 `toRefs(state)` 暴露模板变量。
+3. browser_use 调用报 400（`request id ... code 1210`）：原因是 `response_format=json_schema` 在当前中转 API 不被支持，已用 env 关闭强制 JSON Schema，并走系统提示兜底。
+
+**9. 当前遗留风险**
+1. browser_use 输出仍可能出现 `<think>...</think>` 导致 JSON 解析失败，需要进一步增强清洗或更换支持 `response_format` 的模型。
+2. 结构化输出依赖模型能力，建议在生产使用 OpenAI 官方模型进行稳定输出。
