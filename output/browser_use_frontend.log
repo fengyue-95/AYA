@@ -1,0 +1,12 @@
+
+> aya-browser-panel@0.1.0 dev
+> vite --host 0.0.0.0 --port 5173
+
+
+  VITE v5.4.21  ready in 1710 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: http://192.168.1.7:5173/
+  ➜  Network: http://198.18.0.1:5173/
+  ➜  Network: http://192.168.64.1:5173/
+8:41:37 PM [vite] hmr update /src/App.vue

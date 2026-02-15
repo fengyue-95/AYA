@@ -24,7 +24,7 @@ class PageExtraction(BaseModel):
 
 async def main() -> None:
     task = (
-        "查看杭州2026年2月20号，西溪湿地附近的酒店以及杭州的景点"
+        ""
     )
 
     result = await run_browser_task(
