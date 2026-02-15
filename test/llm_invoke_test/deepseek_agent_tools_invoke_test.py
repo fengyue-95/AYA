@@ -30,7 +30,7 @@ def main() -> None:
     # 调用 Agent，得到模型返回
     output = agent.invoke(input_text)
 
-    # 打印输入与输出
+    # 打印输入与输出，便于在控制台查看效果
     print("input:", input_text)
     print("output:", output)
 

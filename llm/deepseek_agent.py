@@ -5,6 +5,11 @@
 - 从环境变量读取密钥与模型配置
 - 支持自定义 system_prompt 或完全自定义 prompt_template
 - 便于在测试或业务代码中直接调用
+
+使用前置条件：
+- 需要在 .env 或环境变量中设置：
+  - DEEPSEEK_API_KEY
+  - 可选：DEEPSEEK_MODEL / DEEPSEEK_BASE_URL
 """
 from __future__ import annotations
 
@@ -50,10 +55,13 @@ class DeepSeekAgent:
 
         参数说明（带示例）：
         - model: 模型名称。例如 "deepseek-chat"、"deepseek-reasoner"。
+          说明：该参数可通过环境变量 DEEPSEEK_MODEL 默认化。
         - base_url: DeepSeek 的 OpenAI 兼容接口地址。例如 "https://api.deepseek.com"。
+          说明：该参数可通过环境变量 DEEPSEEK_BASE_URL 默认化。
         - temperature: 采样温度，控制输出随机性。例如 0.0（更稳）、0.7（更发散）。
         - verbose: 是否输出 Agent 执行细节日志。例如 True/False。
         - system_prompt: 系统提示词（不传则使用默认）。例如 "你是一个严谨的技术助手。"
+          注意：如果传入 prompt_template，则 system_prompt 不会再被注入，避免重复。
         - prompt_template: 完全自定义的 Prompt 模板。例如：
           ChatPromptTemplate.from_messages([
               ("system", "你是严格的审稿助手。"),
@@ -93,6 +101,7 @@ class DeepSeekAgent:
                 system_prompt or "You are a helpful assistant."
             )
 
+        # 构建图式 Agent
         self._graph = lc_create_agent(
             model=llm,
             tools=tools,
@@ -107,13 +116,18 @@ class DeepSeekAgent:
         - input_text: 用户输入文本。例如 "用一句话解释 LangChain 是什么？"
         """
         # LangChain 1.2+：graph 输入为 messages 列表
+        # 说明：
+        # - messages 为对话消息数组（role/content）
+        # - 最简单情况只传入一条 user 消息
         if self._prompt_template is None:
             messages = [{"role": "user", "content": input_text}]
         else:
             # 使用自定义模板生成消息列表（可包含 system/human 等）
+            # 为保证 JSON 约束生效，追加提示词
             enforced_input = append_json_enforce_to_input(input_text)
             messages = self._prompt_template.format_messages(input=enforced_input)
 
+        # 调用 graph，并取最后一条模型输出
         result: Dict[str, Any] = self._graph.invoke({"messages": messages})
         # result["messages"] 是消息列表，取最后一个模型输出
         print("deepseek_agent_result:", result)

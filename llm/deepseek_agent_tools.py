@@ -3,6 +3,11 @@
 基于 LangChain 1.2.x 的 create_agent 图式接口，支持：
 - 传入工具列表（工具会被模型调用）
 - 传入 system_prompt 或自定义 prompt_template
+
+使用前置条件：
+- 需要在 .env 或环境变量中设置：
+  - DEEPSEEK_API_KEY
+  - 可选：DEEPSEEK_MODEL / DEEPSEEK_BASE_URL
 """
 from __future__ import annotations
 
@@ -47,11 +52,15 @@ class DeepSeekToolsAgent:
         参数说明（带示例）：
         - tools: 工具列表（可为 @tool 装饰的函数或 BaseTool 实例）。
           示例：tools=[add, search]。
+          说明：工具会以函数调用的形式提供给模型使用。
         - model: 模型名称。例如 "deepseek-chat" 或 "deepseek-reasoner"。
+          说明：该参数可通过环境变量 DEEPSEEK_MODEL 默认化。
         - base_url: DeepSeek 的 OpenAI 兼容接口地址。例如 "https://api.deepseek.com"。
+          说明：该参数可通过环境变量 DEEPSEEK_BASE_URL 默认化。
         - temperature: 采样温度。例如 0.0（更稳）/ 0.7（更发散）。
         - verbose: 是否输出 Agent 执行细节日志。
         - system_prompt: 系统提示词（不传则使用默认）。
+          注意：如果传入 prompt_template，则 system_prompt 不会再被注入，避免重复。
         - prompt_template: 完全自定义 Prompt 模板。例如：
           ChatPromptTemplate.from_messages([
               ("system", "你是严格的审稿助手。"),
@@ -107,6 +116,7 @@ class DeepSeekToolsAgent:
             enforced_input = append_json_enforce_to_input(input_text)
             messages = self._prompt_template.format_messages(input=enforced_input)
 
+        # 调用 graph，并取最后一条模型输出
         result: Dict[str, Any] = self._graph.invoke({"messages": messages})
         print("deepseek_agent_tools_result:", result)
         output_message = result["messages"][-1]
