@@ -10,9 +10,9 @@ from browser_use.llm.models import ChatOpenAI  # 注意这里的导入
 load_dotenv()
 
 llm = ChatOpenAI(
-    model="tstars2.0",
-    api_key=os.getenv("IFLOW_API_KEY"),
-    base_url=os.getenv("IFLOW_BASE_URL"),
+    model="gpt-4o",
+    api_key=os.getenv("OPENAI_API_KEY"),
+    base_url=os.getenv("OPENAI_BASE_URL"),
 )
 
 async def main():
