@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Type
 
 # 优先加载 .env 文件中的环境变量（依赖 python-dotenv）
 from dotenv import load_dotenv
@@ -30,13 +30,20 @@ from langchain_openai import ChatOpenAI
 
 from util.deepseek_json_guard import (
     append_json_enforce_to_input,
+    build_pydantic_parser,
+    build_retry_input,
     merge_system_prompt,
+    parse_json,
+    parse_with_parser,
 )
+
+from pydantic import BaseModel
 
 # 默认模型名称，可通过环境变量覆盖
 DEFAULT_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 # DeepSeek 的 OpenAI 兼容接口基础地址，可通过环境变量覆盖
 DEFAULT_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+DEFAULT_JSON_RETRIES = int(os.getenv("DEEPSEEK_JSON_MAX_RETRIES", "1"))
 
 
 class DeepSeekAgent:
@@ -50,6 +57,7 @@ class DeepSeekAgent:
         verbose: bool = False,
         system_prompt: str | None = None,
         prompt_template: ChatPromptTemplate | None = None,
+        json_max_retries: int = DEFAULT_JSON_RETRIES,
     ) -> None:
         """初始化 DeepSeekAgent。
 
@@ -68,11 +76,15 @@ class DeepSeekAgent:
               ("human", "{input}"),
               MessagesPlaceholder(variable_name="agent_scratchpad"),
           ])
+        - json_max_retries: JSON 解析失败时的重试次数（默认读取环境变量）。
         """
         # 从环境变量读取 DeepSeek API Key（建议放在 .env 中）
         api_key = os.getenv("DEEPSEEK_API_KEY")
         if not api_key:
             raise ValueError("DEEPSEEK_API_KEY is not set")
+
+        # JSON 解析失败时的重试次数（仅用于 invoke_json）
+        self._json_max_retries = json_max_retries
 
         # 使用 OpenAI 兼容客户端 ChatOpenAI 访问 DeepSeek 接口
         # 关键点：base_url 指向 DeepSeek 的 API 地址，model 指定模型名
@@ -133,6 +145,54 @@ class DeepSeekAgent:
         print("deepseek_agent_result:", result)
         output_message = result["messages"][-1]
         return str(getattr(output_message, "content", ""))
+
+    def invoke_json(
+        self,
+        input_text: str,
+        *,
+        schema: Type[BaseModel] | None = None,
+        max_retries: int | None = None,
+    ) -> Any:
+        """调用 Agent 并解析 JSON 输出（支持错误信息反馈重试）。
+
+        参数说明：
+        - input_text: 用户输入文本
+        - schema: 期望的 Pydantic Schema（可选）。传入后将自动解析为该对象
+        - max_retries: 解析失败时的重试次数（默认读取配置）
+        """
+        retry_times = self._json_max_retries if max_retries is None else max_retries
+        last_err: Exception | None = None
+        last_output = ""
+
+        # 如果传入 schema，则追加格式说明，便于模型输出匹配结构
+        if schema is not None:
+            parser = build_pydantic_parser(schema)
+            format_instructions = parser.get_format_instructions()
+            base_input = f"{input_text}\n\n{format_instructions}"
+        else:
+            parser = None
+            base_input = input_text
+
+        for attempt in range(retry_times + 1):
+            if attempt == 0:
+                raw_output = self.invoke(base_input)
+            else:
+                retry_input = build_retry_input(
+                    base_input, str(last_err), last_output
+                )
+                raw_output = self.invoke(retry_input)
+
+            try:
+                if parser is None:
+                    return parse_json(raw_output)
+                return parse_with_parser(parser, raw_output)
+            except Exception as exc:
+                last_err = exc
+                last_output = raw_output
+
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("invoke_json: unexpected error")
 
 
 

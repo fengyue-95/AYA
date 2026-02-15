@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 # 测试用例：OpenAI json_schema 结构化输出
+from pydantic import BaseModel, Field
+
 from llm.openai_agent import OpenAIAgent
+
+
+class AnswerSchema(BaseModel):
+    """定义期望的 JSON 输出结构。"""
+
+    title: str = Field(description="标题")
+    summary: str = Field(description="一句话总结")
+    keywords: list[str] = Field(description="关键词列表")
 
 
 def main() -> None:
@@ -35,11 +45,15 @@ def main() -> None:
     )
 
     # 调用模型并解析 JSON（内部含重试）
-    parsed = agent.invoke_json(question, max_retries=1)
+    parsed = agent.invoke_json(
+        question,
+        schema=AnswerSchema,
+        max_retries=1,
+    )
 
     # 打印结果
     print("input:", question)
-    print("parsed:", parsed)
+    print("parsed:", parsed.model_dump())
 
 
 if __name__ == "__main__":

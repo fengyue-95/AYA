@@ -29,15 +29,11 @@ def main() -> None:
     # 将格式说明拼接到问题后，指导模型输出符合 Schema 的 JSON
     input_text = f"""{question}\n\n{format_instructions}"""
 
-    # 调用模型
-    raw_output = agent.invoke(input_text)
+    # 调用模型并解析 JSON（自动解析为 Pydantic 对象，带重试）
+    parsed = agent.invoke_json(input_text, schema=AnswerSchema)
 
-    # 解析并校验 JSON 输出
-    parsed = parser.parse(raw_output)
-
-    # 打印原始输出与解析结果
+    # 打印输入与解析结果
     print("input:", input_text)
-    print("raw_output:", raw_output)
     print("parsed:", parsed.model_dump())
 
 

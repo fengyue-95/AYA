@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Type
 
 from langchain_core.output_parsers import PydanticOutputParser
@@ -38,6 +39,22 @@ def append_json_enforce_to_input(user_input: str) -> str:
     当使用自定义 prompt_template 时，可用此方法保证约束仍被注入。
     """
     return f"{user_input}\n\n{JSON_ENFORCE_PROMPT}"
+
+
+def parse_json(text: str) -> Any:
+    """解析模型输出为 JSON。"""
+    return json.loads(text)
+
+
+def build_retry_input(user_input: str, error_message: str, last_output: str) -> str:
+    """构造带错误信息的重试输入，指导模型纠正输出。"""
+    return (
+        f"{user_input}\n\n"
+        f"上一次输出无法解析为 JSON。\n"
+        f"错误信息：{error_message}\n"
+        f"上一次输出：{last_output}\n\n"
+        f"{JSON_ENFORCE_PROMPT}"
+    )
 
 
 def build_pydantic_parser(schema: Type[BaseModel]) -> PydanticOutputParser:

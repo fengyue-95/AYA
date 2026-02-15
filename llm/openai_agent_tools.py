@@ -10,14 +10,21 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Type
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
-from util.openai_json_guard import parse_json_with_retry
+from util.openai_json_guard import (
+    build_pydantic_parser,
+    build_retry_input,
+    parse_json,
+    parse_with_parser,
+)
+
+from pydantic import BaseModel
 
 # 加载 .env（读取 OPENAI_API_KEY / OPENAI_BASE_URL 等）
 load_dotenv()
@@ -123,15 +130,49 @@ class OpenAIToolsAgent:
         output_message = result["messages"][-1]
         return str(getattr(output_message, "content", ""))
 
-    def invoke_json(self, input_text: str, *, max_retries: int | None = None) -> Any:
-        """调用 Agent 并解析 JSON 输出。
+    def invoke_json(
+        self,
+        input_text: str,
+        *,
+        schema: Type[BaseModel] | None = None,
+        max_retries: int | None = None,
+    ) -> Any:
+        """调用 Agent 并解析 JSON 输出（支持错误信息反馈重试）。
 
         适用于 response_format=json_schema 的场景：
         - input_text: 用户输入文本
+        - schema: 期望的 Pydantic Schema（可选）。传入后自动解析为该对象
         - max_retries: 解析失败时的重试次数（默认读取配置）
         """
         retry_times = self._json_max_retries if max_retries is None else max_retries
-        return parse_json_with_retry(
-            lambda: self.invoke(input_text),
-            max_retries=retry_times,
-        )
+        last_err: Exception | None = None
+        last_output = ""
+
+        if schema is not None:
+            parser = build_pydantic_parser(schema)
+            format_instructions = parser.get_format_instructions()
+            base_input = f"{input_text}\n\n{format_instructions}"
+        else:
+            parser = None
+            base_input = input_text
+
+        for attempt in range(retry_times + 1):
+            if attempt == 0:
+                raw_output = self.invoke(base_input)
+            else:
+                retry_input = build_retry_input(
+                    base_input, str(last_err), last_output
+                )
+                raw_output = self.invoke(retry_input)
+
+            try:
+                if parser is None:
+                    return parse_json(raw_output)
+                return parse_with_parser(parser, raw_output)
+            except Exception as exc:
+                last_err = exc
+                last_output = raw_output
+
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("invoke_json: unexpected error")
