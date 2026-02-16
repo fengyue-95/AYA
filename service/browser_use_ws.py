@@ -28,7 +28,12 @@ from api.session import router as task_router
 load_dotenv()
 
 APP_TITLE = "browser_use_ws"
-app = FastAPI(title=APP_TITLE)
+app = FastAPI(
+    title=APP_TITLE,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
 app.include_router(task_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
 

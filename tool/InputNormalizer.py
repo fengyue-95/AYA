@@ -1,58 +1,85 @@
 import re
 import unicodedata
 import hashlib
+from typing import Dict, Set
+
+# 模拟纠错库（生产环境建议使用 pycorrector 或自建的轻量级纠错映射） todo-fengyue
+# pip install pycorrector
+try:
+    import pycorrector
+except ImportError:
+    pycorrector = None
 
 
-class InputNormalizer:
+class SmartInputNormalizer:
     def __init__(self):
-        # 预编译正则，提升高并发下的执行效率
-        self.punctuation_pattern = re.compile(r'[^\w\s]')  # 移除标点
-        self.whitespace_pattern = re.compile(r'\s+')  # 合并空格
+        self.punctuation_pattern = re.compile(r'[^\w\s]')
 
-        # 停用词表（示例，生产环境建议从文件加载）
-        self.stop_words = {"的", "了", "呢", "吗", "吧", "请问", "帮我", "我想"}
+        # 领域特定的停用词配置 (可以从配置中心/Redis 动态加载)
+        self.domain_stop_words: Dict[str, Set[str]] = {
+            "default": {"的", "了", "呢", "吗", "吧", "请问", "我想"},
+            "finance": {"的", "了", "请问", "帮我查", "我想看", "是多少", "查询"},
+            "medical": {"的", "了", "医生", "请问", "帮我看看", "感觉", "好像"}
+        }
 
-    def normalize(self, raw_input: str) -> str:
+        # 业务高频错别字强制纠正映射 (针对特定业务名词，纠错库不一定覆盖)
+        self.business_corrections = {
+            "发漂": "发票",
+            "个税": "个人所得税",
+            "社爆": "社保"
+        }
+
+    def _correct_text(self, text: str) -> str:
+        """纠错逻辑层"""
+        # 1. 强制业务映射 (速度最快)
+        for wrong, right in self.business_corrections.items():
+            text = text.replace(wrong, right)
+
+        # 2. 通用语义纠错 (如 pycorrector)
+        if pycorrector:
+            # corrected_text, details = pycorrector.correct(text)
+            # return corrected_text
+            pass
+        return text
+
+    def normalize(self, raw_input: str, domain: str = "default") -> str:
         """
-        核心归一化逻辑
+        带领域感知的归一化处理
         """
         if not raw_input:
             return ""
 
-        # 1. 统一转为 Unicode NFKC 格式 (处理全角字符、特殊符号统一化)
-        # 例如：将全角 "Ａ" 转为半角 "A"，将 "①" 转为 "1"
+        # 1. 基础清理 (全角转半角)
         text = unicodedata.normalize('NFKC', raw_input)
-
-        # 2. 转小写
         text = text.lower()
 
-        # 3. 移除标点符号
+        # 2. 语义纠错 (在分词前处理，效果更好)
+        text = self._correct_text(text)
+
+        # 3. 移除标点
         text = self.punctuation_pattern.sub('', text)
 
-        # 4. 分词并去除停用词 (简单实现，复杂场景建议使用结巴分词或 HanLP)
-        # 注意：这里我们只做简单的空格切分，保留核心语义词
+        # 4. 领域感知分词与停用词过滤
+        stop_words = self.domain_stop_words.get(domain, self.domain_stop_words["default"])
+
+        # 简单的空格切分 (中文建议集成 jieba.cut)
         words = text.split()
-        filtered_words = [w for w in words if w not in self.stop_words]
+        filtered_words = [w for w in words if w not in stop_words]
 
-        # 5. 重新组装并合并多余空格
-        normalized_text = " ".join(filtered_words).strip()
+        return " ".join(filtered_words).strip()
 
-        return normalized_text
-
-    def get_cache_key(self, normalized_text: str) -> str:
-        """
-        生成 Redis 使用的 MD5 Key
-        """
-        return hashlib.md5(normalized_text.encode('utf-8')).hexdigest()
+    def get_cache_key(self, normalized_text: str, domain: str) -> str:
+        # Key 包含 domain，防止不同领域下相同的 norm_input 发生碰撞
+        seed = f"{domain}:{normalized_text}"
+        return hashlib.md5(seed.encode('utf-8')).hexdigest()
 
 
-# --- 使用示例 ---
-normalizer = InputNormalizer()
+# --- 测试 ---
+normalizer = SmartInputNormalizer()
 
-raw_data = "  请问，明天的 Ｂｅｉｊｉｎｇ 天气 怎么样呢？！！  "
-norm_data = normalizer.normalize(raw_data)
-cache_key = normalizer.get_cache_key(norm_data)
+# 场景：财务领域，用户输入了错别字
+raw_input = "请问 帮我开一张发漂 嘛？"
+norm_result = normalizer.normalize(raw_input, domain="finance")
 
-print(f"原始输入: '{raw_data}'")
-print(f"归一化后: '{norm_data}'")  # 输出: "明天 beijing 天气 怎么样"
-print(f"Redis Key: {cache_key}")
+print(f"原始: {raw_input}")
+print(f"归一化 (Finance): {norm_result}")  # 预期输出: "开 一张 发票"

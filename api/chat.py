@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
+from service.chat.chat import handle_chat
 
 router = APIRouter()
 
@@ -42,8 +43,15 @@ class ChatResponse(BaseModel):
 @router.post("/chat", response_model=ChatResponse)
 def chat(payload: ChatRequest) -> ChatResponse:
     """接收聊天请求。"""
+    session_id, user_id, message_count = handle_chat(
+        payload.user_id,
+        payload.session_id,
+        payload.messages,
+    )
+
+
     return ChatResponse(
-        session_id=payload.session_id,
-        user_id=payload.user_id,
-        message_count=len(payload.messages),
+        session_id=session_id,
+        user_id=user_id,
+        message_count=message_count,
     )

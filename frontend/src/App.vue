@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 const taskInput = ref("");
 const currentSessionId = ref<string | null>(null);
 const currentUserId = ref<number | null>(null);
 const creatingSession = ref(false);
+const sending = ref(false);
+
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+const messages = ref<ChatMessage[]>([]);
+const hasMessages = computed(() => messages.value.length > 0);
 
 const createSession = async () => {
   if (creatingSession.value) {
@@ -41,6 +50,47 @@ onMounted(() => {
     createSession();
   }
 });
+
+const ensureSession = async () => {
+  if (!currentSessionId.value) {
+    await createSession();
+  }
+};
+
+const sendChat = async () => {
+  const content = taskInput.value.trim();
+  if (!content || sending.value) {
+    return;
+  }
+  sending.value = true;
+  try {
+    await ensureSession();
+    if (!currentSessionId.value) {
+      throw new Error("会话未初始化");
+    }
+    const payload = {
+      user_id: currentUserId.value ?? 19950617,
+      session_id: currentSessionId.value,
+      messages: [...messages.value, { role: "user", content }],
+    };
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`请求失败: ${resp.status}`);
+    }
+    messages.value = payload.messages;
+    taskInput.value = "";
+  } catch (err) {
+    console.error("发送失败", err);
+  } finally {
+    sending.value = false;
+  }
+};
 </script>
 
 <template>
@@ -105,8 +155,8 @@ onMounted(() => {
         </div>
       </header>
 
-      <div class="main-center">
-        <section class="hero">
+      <div class="main-center" :class="{ active: hasMessages }">
+        <section v-if="!hasMessages" class="hero">
           <div class="hero-badge">
             <span>免费计划</span>
             <span class="divider" />
@@ -131,7 +181,14 @@ onMounted(() => {
                 <div class="input-voice">
                   <button class="icon-btn ghost">💬</button>
                   <button class="icon-btn ghost">🎤</button>
-                  <button class="send-btn muted">↑</button>
+                  <button
+                    class="send-btn"
+                    :class="{ muted: !taskInput.trim() || sending }"
+                    :disabled="!taskInput.trim() || sending"
+                    @click="sendChat"
+                  >
+                    ↑
+                  </button>
                 </div>
               </div>
             </div>
@@ -155,6 +212,49 @@ onMounted(() => {
               设计
             </button>
             <button class="chip">更多</button>
+          </div>
+        </section>
+        <section v-else class="chat-view">
+          <div class="chat-scroll">
+            <div
+              v-for="(msg, index) in messages"
+              :key="`${msg.role}-${index}`"
+              class="chat-bubble"
+              :class="msg.role"
+            >
+              {{ msg.content }}
+            </div>
+          </div>
+
+          <div class="composer">
+            <div class="hero-input compact">
+              <textarea
+                v-model="taskInput"
+                rows="2"
+                placeholder="发送消息给 Manus"
+              />
+              <div class="input-actions">
+                <div class="input-icons">
+                  <button class="circle-btn">+</button>
+                  <button class="circle-btn">🔌</button>
+                  <button class="circle-btn">🧩</button>
+                </div>
+                <div class="input-right">
+                  <div class="input-voice">
+                    <button class="icon-btn ghost">💬</button>
+                    <button class="icon-btn ghost">🎤</button>
+                    <button
+                      class="send-btn"
+                      :class="{ muted: !taskInput.trim() || sending }"
+                      :disabled="!taskInput.trim() || sending"
+                      @click="sendChat"
+                    >
+                      ↑
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       </div>
@@ -331,6 +431,10 @@ onMounted(() => {
   width: 100%;
 }
 
+.main-center.active {
+  align-items: stretch;
+}
+
 .hero {
   display: grid;
   justify-items: center;
@@ -362,6 +466,14 @@ onMounted(() => {
   font-size: 15px;
   outline: none;
   min-height: 64px;
+}
+
+.hero-input.compact {
+  width: min(760px, 96%);
+}
+
+.hero-input.compact textarea {
+  min-height: 56px;
 }
 
 .input-actions {
@@ -418,6 +530,50 @@ onMounted(() => {
 .send-btn.muted {
   background: #e6e6e6;
   color: #9c9c9c;
+}
+
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(900px, 92%);
+  margin: 80px auto 0;
+  height: calc(100vh - 140px);
+}
+
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 8px 12px;
+}
+
+.chat-bubble {
+  max-width: min(72ch, 82%);
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  box-shadow: var(--shadow-mini);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.chat-bubble.user {
+  align-self: flex-end;
+}
+
+.chat-bubble.assistant {
+  align-self: flex-start;
+  background: #f7f6f4;
+}
+
+.composer {
+  display: flex;
+  justify-content: center;
+  padding-bottom: 10px;
 }
 
 

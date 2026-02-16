@@ -3,12 +3,10 @@
 > vite --host 0.0.0.0 --port 5173
 
 
-  VITE v5.4.21  ready in 215 ms
+  VITE v5.4.21  ready in 270 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: http://192.168.1.7:5173/
   ➜  Network: http://198.18.0.1:5173/
-5:55:36 PM [vite] http proxy error: /api/sessions
-AggregateError [ECONNREFUSED]: 
-    at internalConnectMultiple (node:net:1134:18)
-    at afterConnectMultiple (node:net:1715:7)
+8:36:48 PM [vite] hmr update /src/App.vue
+8:43:43 PM [vite] hmr update /src/App.vue, /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
