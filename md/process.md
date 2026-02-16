@@ -111,3 +111,85 @@
 **9. 配置集中化**
 1. `.env` 引入 `LAN_HOST`，统一局域网地址引用（Ollama/Qdrant/Neo4j 等）。
 2. `.env.example` 同步更新，避免多处硬编码 IP。
+
+**10. Chat API 与前端联动**
+1. 新增 `api/chat.py` 接口，接收 `user_id`、`session_id`、对话列表（`messages`/`dialogue` 兼容）。
+2. 前端发送按钮绑定 `POST /api/chat`，自动创建 session 并提交消息。
+3. 输入框在发送后进入对话态，UI 下沉到底部，增加基础消息气泡渲染。
+
+**11. 语义拉力算法（核心设计与实现）**
+1. 新增 `algorithm/semantic_pull_router.py`，实现语义拉力路由决策器。
+2. 核心信号：
+   - 惯性 `s_inertia`：当前输入向量 vs 会话向量。
+   - 偏移 `s_offset`：当前输入向量 vs 全局向量库 top1。
+3. 决策顺序：
+   - 短输入（<5 字）直接走会话缓存。
+   - 全局强命中（confidence >= 0.95）直接走全局缓存。
+   - 惯性阈值（>= 0.82）走会话缓存。
+   - 偏移阈值（>= 0.90）走全局缓存。
+   - 惯性 >= 偏移时优先会话。
+   - 兜底：`LLM_ARBITER` 或配置的 fallback。
+4. 输出包含 `route_type/cache_key/reason`，便于观测与排查。
+5. 关键默认阈值与理由已写入详细中文注释。
+
+```mermaid
+flowchart TD
+  A["输入：session_id + norm_input + current_vector + session_vector + global_match + global_cache"] --> B["短输入判断<br/>len(norm_input) < 5 ?"]
+  B -- 是 --> S1["SESSION_CACHE<br/>原因=short_input<br/>说明：短输入默认追问"]
+  B -- 否 --> C["全局缓存强命中？<br/>global_confidence >= 0.95"]
+  C -- 是 --> G1["GLOBAL_CACHE<br/>原因=global_cache_confident"]
+  C -- 否 --> D["计算惯性 s_inertia<br/>cos(current, session)"]
+  D --> E{"s_inertia >= 0.82 ?"}
+  E -- 是 --> S2["SESSION_CACHE<br/>原因=inertia_threshold<br/>说明：惯性强，延续会话"]
+  E -- 否 --> F["读取全局偏移 s_offset<br/>global_match.score"]
+  F --> G{"s_offset >= 0.90 ?"}
+  G -- 是 --> G2["GLOBAL_CACHE<br/>原因=offset_threshold<br/>说明：新意图明确"]
+  G -- 否 --> H{"s_inertia 与 s_offset 都存在？"}
+  H -- 否 --> Z["兜底路由<br/>默认=LLM_ARBITER"]
+  H -- 是 --> I{"s_inertia >= s_offset ?"}
+  I -- 是 --> S3["SESSION_CACHE<br/>原因=inertia_ge_offset<br/>说明：倾向保守"]
+  I -- 否 --> G3["GLOBAL_CACHE<br/>原因=offset_gt_inertia"]
+  Z --> L1["LLM_ARBITER / NO_CACHE / GLOBAL_CACHE / SESSION_CACHE"]
+```
+
+**12. 双轨存储设计与落地**
+1. 语义轨道（Vector Buffer）：
+   - Key: `agent:session:{id}:state`
+   - Fields: `current_domain/last_v/last_ts/turn_count/last_route`
+   - `last_v` 使用 float32 bytes 存储，减少带宽与内存占用。
+2. 记忆轨道（Message List）：
+   - Key: `agent:session:{id}:history`
+   - List 结构保存 `{role, content}` JSON
+   - 通过 `LPUSH + LTRIM` 控制窗口大小。
+3. 支持 TTL：
+   - `CHAT_SESSION_TTL` 语义轨道过期
+   - `CHAT_HISTORY_TTL` 记忆轨道过期（默认跟随 session）
+
+**13. Embedding 与向量检索接入**
+1. 新增 `service/chat/embedding_provider.py`：
+   - 支持 `Ollama /api/embeddings` 或 OpenAI 兼容 Embedding。
+   - 通过 `CHAT_EMBEDDING_PROVIDER` 切换。
+   - Embedding 失败则回退 hashing 向量，保证服务可用。
+2. 新增 `service/chat/vector_search.py`：
+   - Qdrant HTTP Top1 搜索生成 `global_match`。
+   - 支持 `QDRANT_VECTOR_NAME`（命名向量）与 `QDRANT_DOMAIN_FIELD`。
+
+**14. Chat 路由与存储编排**
+1. `service/chat/chat.py` 完整编排：
+   - 归一化 → Embedding → 读取语义状态 → Qdrant Top1 → 语义拉力决策
+   - 写入语义轨道与记忆轨道
+2. 增加 `turn_count` 与 `last_route` 持久化。
+3. 故障降级：Redis/向量库/Embedding 不可用时保持主流程可运行。
+
+**15. Redis 连接池与线程安全**
+1. 新增 `service/chat/redis_pool.py`：
+   - 启动时初始化连接池。
+   - 运行时从池中获取客户端（二进制/文本各一套）。
+   - 使用全局锁保证线程安全。
+
+**16. 测试与文档**
+1. 新增测试：
+   - `test/chat/semantic_store_test.py`
+   - `test/chat/semantic_pull_router_test.py`
+2. `.env.example` 增加 Chat/Embedding/Qdrant 相关配置项。
+3. `process.md` 记录完整设计与实现过程。
