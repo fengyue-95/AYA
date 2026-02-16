@@ -1,7 +1,7 @@
 **状态流程：**
 
     graph TD:
-    User((用户指令)) --> InputProcess[输入处理与意图识别]
+    User((用户指令)) --> 用户输入归一化处理  -->  InputProcess[输入处理与意图识别]
     InputProcess --> MemoryRead[读取长期记忆/上下文]
     MemoryRead --> Planner{大脑/规划器 (LLM)}
 

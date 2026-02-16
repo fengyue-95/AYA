@@ -1,0 +1,114 @@
+"""DAO and ORM model for prompt_templates."""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from sqlalchemy import (
+    BigInteger,
+    ForeignKey,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+    delete,
+    select,
+    update,
+)
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from dao.db import Base
+
+
+class PromptTemplate(Base):
+    """ORM model for prompt_templates."""
+
+    __tablename__ = "prompt_templates"
+    __table_args__ = (
+        UniqueConstraint("domain_id", "version", name="uq_prompt_templates_domain_version"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    domain_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("agent_domains.domain_id"), nullable=False, index=True
+    )
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    user_template: Mapped[str] = mapped_column(Text, nullable=False)
+    config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class PromptTemplatesDAO:
+    """DAO for CRUD and batch operations on prompt_templates."""
+
+    @staticmethod
+    def create(
+        session: Session,
+        domain_id: str,
+        version: str,
+        system_prompt: str,
+        user_template: str,
+        config_json: dict[str, Any] | None = None,
+    ) -> PromptTemplate:
+        template = PromptTemplate(
+            domain_id=domain_id,
+            version=version,
+            system_prompt=system_prompt,
+            user_template=user_template,
+            config_json=config_json,
+        )
+        session.add(template)
+        session.flush()
+        return template
+
+    @staticmethod
+    def get_by_id(session: Session, template_pk: int) -> PromptTemplate | None:
+        return session.execute(
+            select(PromptTemplate).where(PromptTemplate.id == template_pk)
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def get_by_domain_version(
+        session: Session, domain_id: str, version: str
+    ) -> PromptTemplate | None:
+        return session.execute(
+            select(PromptTemplate)
+            .where(PromptTemplate.domain_id == domain_id)
+            .where(PromptTemplate.version == version)
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def list_by_domain_ids(
+        session: Session, domain_ids: Iterable[str]
+    ) -> list[PromptTemplate]:
+        domain_ids = list(domain_ids)
+        if not domain_ids:
+            return []
+        result = session.execute(
+            select(PromptTemplate).where(PromptTemplate.domain_id.in_(domain_ids))
+        )
+        return list(result.scalars().all())
+
+    @staticmethod
+    def update_by_domain_version(
+        session: Session, domain_id: str, version: str, **fields
+    ) -> int:
+        if not fields:
+            return 0
+        result = session.execute(
+            update(PromptTemplate)
+            .where(PromptTemplate.domain_id == domain_id)
+            .where(PromptTemplate.version == version)
+            .values(**fields)
+        )
+        return result.rowcount or 0
+
+    @staticmethod
+    def delete_by_domain_version(
+        session: Session, domain_id: str, version: str
+    ) -> int:
+        result = session.execute(
+            delete(PromptTemplate)
+            .where(PromptTemplate.domain_id == domain_id)
+            .where(PromptTemplate.version == version)
+        )
+        return result.rowcount or 0
