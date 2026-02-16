@@ -82,3 +82,32 @@
 **5. 遇到的问题与处理**
 1. Qwen 多模态测试报错：图片太小（1x1），Qwen 要求最小 10x10；需使用正常图片。
 2. browser_use 输出仍可能带 `<think>`，原因是默认 `use_thinking=True`，已在 env 中关闭。
+
+**6. 向量数据库与嵌入链路**
+1. 增加 Ollama Embedding 配置（局域网机器）与 Qdrant 配置；支持 `nomic-embed-text:latest`（768 维）。
+2. 新增 Qdrant Demo：文本向量化→写入→检索；适配不同 Qdrant 版本的 collection 创建与 upsert 格式（PointsList/PointsBatch）。
+3. 处理 Qdrant 常见问题：
+   - 维度不一致（已有 512，当前 768）
+   - 创建 collection JSON 格式不兼容
+   - upsert 缺少 `ids` 字段
+4. 处理 Ollama 问题：
+   - 局域网访问不通：确认 `OLLAMA_HOST=0.0.0.0:11434` + 重启服务
+   - 500：输入超长导致上下文溢出
+
+**7. Neo4j 图数据库链路**
+1. 新增 Neo4j Demo：Ollama 向量化→Neo4j 节点写入→向量检索（不支持索引则降级本地余弦）。
+2. 修改 `.env` 中 Neo4j 连接为 `bolt://`（避免路由模式）。
+3. 处理 Neo4j 启动/连通问题：
+   - 仅监听 localhost 导致外部不可达
+   - RAFT 端口 7000 被占用导致启动失败
+   - 需要配置 `server.default_listen_address` 和 `server.bolt.listen_address`
+4. 最终链路验证成功：向量写入 Neo4j 并检索返回。
+
+**8. 工厂化与可插拔**
+1. 新增 LLM AgentFactory（可插拔注册 provider）。
+2. 支持 `openai`、`openai_tools`、`deepseek`、`deepseek_tools`、`qwen`。
+3. 新增真实 API 的工厂测试用例。
+
+**9. 配置集中化**
+1. `.env` 引入 `LAN_HOST`，统一局域网地址引用（Ollama/Qdrant/Neo4j 等）。
+2. `.env.example` 同步更新，避免多处硬编码 IP。

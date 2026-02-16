@@ -5,3 +5,4 @@ browser-use
 playwright
 fastapi
 uvicorn
+neo4j
