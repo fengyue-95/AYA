@@ -1,7 +1,46 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 
 const taskInput = ref("");
+const currentSessionId = ref<string | null>(null);
+const currentUserId = ref<number | null>(null);
+const creatingSession = ref(false);
+
+const createSession = async () => {
+  if (creatingSession.value) {
+    return;
+  }
+  creatingSession.value = true;
+  try {
+    const resp = await fetch("/api/sessions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ user_id: 19950617 }),
+    });
+    if (!resp.ok) {
+      throw new Error(`创建会话失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as {
+      session_id: string;
+      user_id: number;
+    };
+    currentSessionId.value = data.session_id;
+    currentUserId.value = data.user_id;
+    console.info("新建会话成功", data);
+  } catch (err) {
+    console.error("新建会话失败", err);
+  } finally {
+    creatingSession.value = false;
+  }
+};
+
+onMounted(() => {
+  if (!currentSessionId.value) {
+    createSession();
+  }
+});
 </script>
 
 <template>
@@ -9,10 +48,10 @@ const taskInput = ref("");
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-icon">✽</span>
-        <span>manus</span>
+        <span>AYA</span>
       </div>
       <div class="nav-group">
-        <button class="nav-item active">
+        <button class="nav-item active" @click="createSession" :disabled="creatingSession">
           <span class="nav-dot" />
           新建任务
         </button>
@@ -56,7 +95,7 @@ const taskInput = ref("");
     <main class="main">
       <header class="topbar">
         <div class="top-left">
-          <span class="plan-name">Manus 1.6 Lite</span>
+          <span class="plan-name">AYA 1.6 Lite</span>
           <span class="chev">▾</span>
         </div>
         <div class="top-actions">

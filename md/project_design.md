@@ -33,7 +33,8 @@
 
 **short_memory:**
 
-`{
+```angular2html
+{
   "user_intent": "分析 Apple 财报并画图",
   "plan_snapshot": [ // 动态更新的计划表
     {"id": 1, "task": "搜索财报", "status": "done", "result_summary": "已下载 PDF"},
@@ -45,7 +46,8 @@
   ],
   "scratchpad": "目前我拿到了 PDF，但是 PyMuPDF 读取失败，我准备尝试 PDFPlumber...", // 思维链草稿
   "retry_count": 1 // 当前步骤重试次数
-}`
+}
+```
     
 
 **long_memory**

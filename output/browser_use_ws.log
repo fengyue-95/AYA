@@ -1,6 +1,11 @@
-/Users/fengyue/PycharmProjects/AYA/service/browser_use_ws.py:46: UserWarning: Field name "schema" in "StartRequest" shadows an attribute in parent "BaseModel"
+/Users/fengyue/PycharmProjects/AYA/service/browser_use_ws.py:48: UserWarning: Field name "schema" in "StartRequest" shadows an attribute in parent "BaseModel"
   class StartRequest(BaseModel):
-INFO:     Started server process [37729]
+INFO:     Started server process [49853]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:50400 - "POST /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50404 - "POST /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50408 - "POST /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50410 - "POST /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50412 - "POST /api/sessions HTTP/1.1" 200 OK
