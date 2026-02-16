@@ -3,10 +3,29 @@
 > vite --host 0.0.0.0 --port 5173
 
 
-  VITE v5.4.21  ready in 1710 ms
+  VITE v5.4.21  ready in 281 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: http://192.168.1.7:5173/
   ➜  Network: http://198.18.0.1:5173/
   ➜  Network: http://192.168.64.1:5173/
-8:41:37 PM [vite] hmr update /src/App.vue
+1:08:01 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:08:13 AM [vite] hmr update /src/App.vue
+1:08:45 AM [vite] hmr update /src/App.vue, /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:08:48 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:11:31 AM [vite] hmr update /src/App.vue
+1:12:26 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:12:47 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:15:31 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css, /src/App.vue
+1:16:47 AM [vite] hmr update /src/App.vue
+1:18:22 AM [vite] hmr update /src/App.vue
+1:18:36 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:22:32 AM [vite] hmr update /src/App.vue
+1:24:14 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:24:56 AM [vite] hmr update /src/App.vue
+1:26:19 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:31:59 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css, /src/App.vue
+1:34:09 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css, /src/App.vue
+1:36:22 AM [vite] hmr update /src/App.vue
+1:37:39 AM [vite] hmr update /src/App.vue, /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css
+1:38:41 AM [vite] hmr update /src/App.vue?vue&type=style&index=0&scoped=7a7a37b1&lang.css

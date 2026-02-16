@@ -52,3 +52,33 @@
 **9. 当前遗留风险**
 1. browser_use 输出仍可能出现 `<think>...</think>` 导致 JSON 解析失败，需要进一步增强清洗或更换支持 `response_format` 的模型。
 2. 结构化输出依赖模型能力，建议在生产使用 OpenAI 官方模型进行稳定输出。
+
+## 2026-02-16（一）
+
+今天完成的工作记录（按模块整理）：
+
+**1. Qwen 全模态封装**
+1. 新增 `llm/qwen_agent.py` 封装类 `QwenOmniAgent`，支持 OpenAI 兼容方式调用。
+2. 支持文本/音频多模态输出、流式/非流式调用。
+3. 新增多模态输入封装：文本 + 图片 URL/本地图片路径/base64 图片/音频输入。
+
+**2. Qwen 测试用例**
+1. 新增文本调用测试：`test/llm_invoke_test/qwen_agent_test.py`。
+2. 新增多模态输入测试：`test/llm_invoke_test/qwen_agent_multimodal_test.py`（含 base64 示例）。
+
+**3. browser_use JSON 输出稳定性**
+1. 增加 `<think>` 标签清洗逻辑：`util/browser_use_schema.py` 中 `_sanitize_output`。
+2. 任务提示增强为“只输出 JSON，不输出思考标签”。
+3. 新增 env 开关：`BROWSER_USE_USE_THINKING`、`BROWSER_USE_FORCE_JSON_SCHEMA`、`BROWSER_USE_SCHEMA_IN_SYSTEM`。
+4. JSON 重试次数提升为 3。
+
+**4. 前端 Manus 风格 UI（Landing + Active）**
+1. 重构前端布局为 Manus 风格三栏布局。
+2. 移除不需要的模块（项目区、分享区、底部输入等）。
+3. 增强整体视觉（间距、圆角、阴影、字体、按钮样式）。
+4. Landing 版块居中对齐；顶部栏改为绝对定位，避免影响居中。
+5. 对齐参考图：免费计划胶囊、输入框、按钮、芯片与功能卡片。
+
+**5. 遇到的问题与处理**
+1. Qwen 多模态测试报错：图片太小（1x1），Qwen 要求最小 10x10；需使用正常图片。
+2. browser_use 输出仍可能带 `<think>`，原因是默认 `use_thinking=True`，已在 env 中关闭。

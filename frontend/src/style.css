@@ -1,13 +1,17 @@
 :root {
   color-scheme: light;
-  --bg: #f6f3ef;
+  --bg: #f6f6f4;
   --panel: #ffffff;
-  --ink: #151515;
-  --muted: #6c6c6c;
-  --accent: #2f7dff;
-  --accent-2: #ff7d54;
-  --line: rgba(15, 15, 15, 0.12);
-  --shadow: 0 20px 60px rgba(13, 13, 13, 0.12);
+  --ink: #1f1f1f;
+  --muted: #7a7a7a;
+  --accent: #3b6ff6;
+  --line: rgba(22, 22, 22, 0.12);
+  --shadow-soft: 0 12px 30px rgba(0, 0, 0, 0.08);
+  --shadow-card: 0 6px 24px rgba(18, 18, 18, 0.08);
+  --shadow-mini: 0 4px 12px rgba(10, 10, 10, 0.06);
+  --radius-lg: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
 }
 
 * {
@@ -16,9 +20,10 @@
 
 body {
   margin: 0;
-  background: radial-gradient(circle at 15% 10%, #fff4e5 0, #f6f3ef 45%, #f1f4ff 100%);
+  background: var(--bg);
   color: var(--ink);
-  font-family: "Space Grotesk", "Noto Sans SC", sans-serif;
+  font-family: "Noto Sans SC", "Space Grotesk", sans-serif;
+  letter-spacing: 0.01em;
 }
 
 #app {

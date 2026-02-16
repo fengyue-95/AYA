@@ -1,479 +1,486 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRefs } from "vue";
+import { ref } from "vue";
 
-type StepEvent = {
-  type: "step";
-  step: number;
-  url?: string | null;
-  title?: string | null;
-  thinking?: string | null;
-  next_goal?: string | null;
-  actions?: Array<Record<string, unknown>> | null;
-};
-
-type FrameEvent = {
-  type: "frame";
-  step: number;
-  image_base64: string;
-  url?: string | null;
-};
-
-type StatusEvent = {
-  type: "status";
-  status: "ready" | "running" | "done" | "error";
-  message?: string | null;
-};
-
-type DoneEvent = {
-  type: "done";
-  result?: Record<string, unknown> | null;
-};
-
-type WsEvent = StepEvent | FrameEvent | StatusEvent | DoneEvent;
-
-const wsUrl = import.meta.env.VITE_BROWSER_USE_WS_URL || "ws://localhost:8000/ws/browser-use";
-
-const taskInput = ref(
-  "打开 https://cn.vuejs.org/guide/essentials/computed，获取页面里所有的 h2 标签文本及所有的 a 标签文本（以及它的 href）。"
-);
-
-const schema = {
-  type: "object",
-  properties: {
-    h2: { type: "array", items: { type: "string" } },
-    links: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          text: { type: "string" },
-          href: { type: "string" }
-        },
-        required: ["text", "href"],
-        additionalProperties: false
-      }
-    }
-  },
-  required: ["h2", "links"],
-  additionalProperties: false
-};
-
-const state = reactive({
-  connected: false,
-  status: "ready" as StatusEvent["status"],
-  statusMessage: "",
-  steps: [] as StepEvent[],
-  frame: "" as string,
-  result: null as DoneEvent["result"]
-});
-
-const { result, statusMessage, steps } = toRefs(state);
-
-let ws: WebSocket | null = null;
-
-const frameUrl = computed(() =>
-  state.frame ? `data:image/png;base64,${state.frame}` : ""
-);
-
-const connectionLabel = computed(() =>
-  state.connected ? "已连接" : "未连接"
-);
-
-const statusLabel = computed(() => {
-  switch (state.status) {
-    case "running":
-      return "执行中";
-    case "done":
-      return "完成";
-    case "error":
-      return "异常";
-    default:
-      return "就绪";
-  }
-});
-
-const connect = () => {
-  ws = new WebSocket(wsUrl);
-  ws.onopen = () => {
-    state.connected = true;
-    state.statusMessage = "等待任务";
-  };
-  ws.onclose = () => {
-    state.connected = false;
-  };
-  ws.onerror = () => {
-    state.status = "error";
-    state.statusMessage = "连接失败";
-  };
-  ws.onmessage = (event) => {
-    const payload = JSON.parse(event.data) as WsEvent;
-    if (payload.type === "status") {
-      state.status = payload.status;
-      state.statusMessage = payload.message || "";
-      return;
-    }
-    if (payload.type === "frame") {
-      state.frame = payload.image_base64;
-      return;
-    }
-    if (payload.type === "step") {
-      state.steps.unshift(payload);
-      return;
-    }
-    if (payload.type === "done") {
-      state.result = payload.result || null;
-    }
-  };
-};
-
-const runTask = () => {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  state.steps = [];
-  state.frame = "";
-  state.result = null;
-  const request = {
-    type: "start",
-    task: taskInput.value,
-    schema
-  };
-  ws.send(JSON.stringify(request));
-};
-
-onMounted(connect);
-onBeforeUnmount(() => {
-  if (ws) ws.close();
-});
+const taskInput = ref("");
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="nav">
-      <div class="nav-logo">AYA</div>
-      <div class="nav-item active">任务</div>
-      <div class="nav-item">历史</div>
-      <div class="nav-item">设置</div>
+  <div class="manus-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">✽</span>
+        <span>manus</span>
+      </div>
+      <div class="nav-group">
+        <button class="nav-item active">
+          <span class="nav-dot" />
+          新建任务
+        </button>
+        <button class="nav-item">
+          <span class="nav-dot" />
+          Agents
+        </button>
+        <button class="nav-item">
+          <span class="nav-dot" />
+          搜索
+        </button>
+        <button class="nav-item">
+          <span class="nav-dot" />
+          库
+        </button>
+      </div>
+
+      <div class="section">
+        <div class="section-header">
+          <span>所有任务</span>
+          <button class="icon-btn">≡</button>
+        </div>
+        <div class="task-list">
+          <div class="task-item active">
+            <span class="task-dot active" />
+            5天新疆旅行计划
+          </div>
+          <div class="task-item">
+            <span class="task-dot" />
+            我想买一台笔记本电脑
+          </div>
+          <div class="task-item">
+            <span class="task-dot" />
+            南京到杭州自驾或高铁4-5日游计划
+          </div>
+        </div>
+      </div>
+
     </aside>
 
-    <main class="workspace">
-      <header class="header">
-        <div>
-          <h1>Browser-use 控制台</h1>
-          <p>在右侧实时观察自动化过程</p>
+    <main class="main">
+      <header class="topbar">
+        <div class="top-left">
+          <span class="plan-name">Manus 1.6 Lite</span>
+          <span class="chev">▾</span>
         </div>
-        <div class="header-actions">
-          <div class="badge">{{ connectionLabel }}</div>
-          <div class="badge accent">{{ statusLabel }}</div>
+        <div class="top-actions">
+          <button class="icon-btn circle">🔔</button>
+          <div class="credit-pill">✦ 1,230</div>
+          <div class="avatar">月</div>
         </div>
       </header>
 
-      <section class="chat">
-        <div class="chat-card">
-          <h2>任务描述</h2>
-          <textarea v-model="taskInput" rows="5" />
-          <div class="actions">
-            <button class="primary" @click="runTask">执行任务</button>
-            <span class="hint">{{ statusMessage }}</span>
+      <div class="main-center">
+        <section class="hero">
+          <div class="hero-badge">
+            <span>免费计划</span>
+            <span class="divider" />
+            <button>开始免费试用</button>
           </div>
-        </div>
-        <div class="chat-card muted">
-          <h2>结构化结果</h2>
-          <pre>{{ result || "暂无结果" }}</pre>
-        </div>
-      </section>
-    </main>
 
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h3>实时浏览器画面</h3>
-          <span class="sub">browser-use 画面帧流</span>
-        </div>
-        <div class="status-dot" :class="statusLabel"></div>
-      </div>
+          <h1>我能为你做什么？</h1>
 
-      <div class="frame">
-        <img v-if="frameUrl" :src="frameUrl" alt="browser frame" />
-        <div v-else class="frame-placeholder">
-          <span>等待画面...</span>
-        </div>
-      </div>
-
-      <div class="timeline">
-        <div class="timeline-header">
-          <h4>步骤轨迹</h4>
-          <span>{{ steps.length }} steps</span>
-        </div>
-        <div class="timeline-list">
-          <div v-for="item in steps" :key="item.step" class="timeline-item">
-            <div class="step-index">#{{ item.step }}</div>
-            <div class="step-content">
-              <div class="step-title">{{ item.title || "页面" }}</div>
-              <div class="step-url">{{ item.url || "—" }}</div>
-              <div class="step-action">
-                {{ item.next_goal || item.thinking || "执行动作..." }}
+          <div class="hero-input">
+            <textarea
+              v-model="taskInput"
+              rows="2"
+              placeholder="分配一个任务或提出任何问题"
+            />
+            <div class="input-actions">
+              <div class="input-icons">
+                <button class="circle-btn">+</button>
+                <button class="circle-btn">🔌</button>
+                <button class="circle-btn">🧩</button>
+              </div>
+              <div class="input-right">
+                <div class="input-voice">
+                  <button class="icon-btn ghost">💬</button>
+                  <button class="icon-btn ghost">🎤</button>
+                  <button class="send-btn muted">↑</button>
+                </div>
               </div>
             </div>
           </div>
-          <div v-if="steps.length === 0" class="timeline-empty">
-            尚未开始执行
+
+          <div class="chip-row">
+            <button class="chip">
+              <span>🧳</span>
+              制作幻灯片
+            </button>
+            <button class="chip">
+              <span>🧩</span>
+              创建网站
+            </button>
+            <button class="chip">
+              <span>📱</span>
+              开发应用
+            </button>
+            <button class="chip">
+              <span>✏️</span>
+              设计
+            </button>
+            <button class="chip">更多</button>
           </div>
-        </div>
+        </section>
       </div>
-    </section>
+
+    </main>
   </div>
 </template>
 
 <style scoped>
-.shell {
+.manus-shell {
   display: grid;
-  grid-template-columns: 90px 1fr 420px;
+  grid-template-columns: 260px minmax(0, 1fr);
   min-height: 100vh;
 }
 
-.nav {
-  background: #111;
-  color: #fff;
+.sidebar {
+  background: #f3f2ef;
+  border-right: 1px solid rgba(22, 22, 22, 0.08);
+  padding: 24px 18px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 24px 12px;
   gap: 16px;
 }
 
-.nav-logo {
+.brand {
   font-weight: 700;
-  letter-spacing: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 18px;
+}
+
+.brand-icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  box-shadow: var(--shadow-mini);
+}
+
+.nav-group {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 .nav-item {
-  width: 100%;
-  text-align: center;
-  padding: 10px 0;
-  border-radius: 18px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.7);
+  background: transparent;
+  border: none;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #2a2a2a;
+  cursor: pointer;
+  font-size: 14px;
 }
 
 .nav-item.active {
-  background: #fff;
-  color: #111;
+  background: #ffffff;
+  box-shadow: var(--shadow-mini);
   font-weight: 600;
 }
 
-.workspace {
-  padding: 32px 40px;
+.nav-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #a0a0a0;
 }
 
-.header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 24px;
-}
-
-.header h1 {
-  margin: 0 0 6px;
-  font-size: 28px;
-}
-
-.header p {
-  margin: 0;
-  color: var(--muted);
-}
-
-.header-actions {
-  display: flex;
-  gap: 12px;
-}
-
-.badge {
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: var(--shadow);
-  font-size: 12px;
-}
-
-.badge.accent {
-  background: #111;
-  color: #fff;
-}
-
-.chat {
+.section {
   display: grid;
-  gap: 20px;
+  gap: 8px;
+  color: #6a6a6a;
+  margin-top: 8px;
 }
 
-.chat-card {
-  background: var(--panel);
-  border-radius: 18px;
-  padding: 20px;
-  box-shadow: var(--shadow);
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #909090;
 }
 
-.chat-card.muted {
-  background: rgba(255, 255, 255, 0.7);
+.task-list {
+  display: grid;
+  gap: 8px;
 }
 
-.chat-card h2 {
-  margin: 0 0 12px;
+.task-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #333;
+  font-size: 13px;
+}
+
+.task-item.active {
+  background: #ffffff;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  box-shadow: var(--shadow-mini);
+}
+
+.task-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #c8c8c8;
+}
+
+.task-dot.active {
+  border-color: var(--accent);
+}
+
+.main {
+  padding: 22px 42px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 100vh;
+  position: relative;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: absolute;
+  top: 22px;
+  left: 42px;
+  right: 42px;
+}
+
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
   font-size: 18px;
 }
 
-textarea {
-  width: 100%;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  padding: 12px;
-  font-family: inherit;
+.chev {
   font-size: 14px;
-  resize: vertical;
-}
-
-.actions {
-  margin-top: 12px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.primary {
-  border: none;
-  background: linear-gradient(120deg, var(--accent), var(--accent-2));
-  color: #fff;
-  padding: 10px 18px;
-  border-radius: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hint {
-  font-size: 12px;
   color: var(--muted);
 }
 
-.panel {
+.icon-btn {
+  border: 1px solid rgba(22, 22, 22, 0.12);
   background: #fff;
-  border-left: 1px solid var(--line);
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  cursor: pointer;
+  box-shadow: var(--shadow-mini);
 }
 
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.panel-header h3 {
-  margin: 0 0 4px;
-}
-
-.sub {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.status-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 6px rgba(47, 125, 255, 0.2);
-}
-
-.frame {
-  background: #0d0d0f;
-  border-radius: 18px;
-  overflow: hidden;
-  min-height: 240px;
+.main-center {
+  min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.frame img {
   width: 100%;
-  display: block;
-  object-fit: cover;
 }
 
-.frame-placeholder {
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 14px;
-}
-
-.timeline {
-  background: #f7f7f8;
-  border-radius: 18px;
-  padding: 16px;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.timeline-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.timeline-list {
-  overflow-y: auto;
-  padding-right: 4px;
-  flex: 1;
-}
-
-.timeline-item {
+.hero {
   display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 10px;
-  padding: 10px;
-  border-radius: 12px;
-  background: #fff;
-  margin-bottom: 10px;
-  border: 1px solid var(--line);
-}
-
-.step-index {
-  font-weight: 700;
-  font-size: 12px;
-  color: var(--accent);
-}
-
-.step-title {
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.step-url {
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
-
-.step-action {
-  font-size: 13px;
-}
-
-.timeline-empty {
+  justify-items: center;
   text-align: center;
-  color: var(--muted);
-  font-size: 13px;
-  padding: 20px 0;
+  gap: 18px;
+  width: min(720px, 92%);
 }
+
+.hero h1 {
+  font-size: 36px;
+  margin: 0;
+  letter-spacing: 0.02em;
+}
+
+.hero-input {
+  width: min(620px, 92%);
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: var(--radius-lg);
+  padding: 18px 18px 14px;
+  box-shadow: var(--shadow-card);
+}
+
+.hero-input textarea {
+  width: 100%;
+  border: none;
+  resize: none;
+  font-family: inherit;
+  font-size: 15px;
+  outline: none;
+  min-height: 64px;
+}
+
+.input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.input-icons {
+  display: flex;
+  gap: 8px;
+}
+
+.circle-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  background: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-mini);
+}
+
+.input-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.input-voice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.send-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  font-weight: 700;
+  box-shadow: var(--shadow-mini);
+}
+
+.send-btn.muted {
+  background: #e6e6e6;
+  color: #9c9c9c;
+}
+
 
 @media (max-width: 1200px) {
-  .shell {
-    grid-template-columns: 70px 1fr;
+  .manus-shell {
+    grid-template-columns: 220px 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .manus-shell {
+    grid-template-columns: 1fr;
   }
 
-  .panel {
+  .sidebar {
     display: none;
   }
 }
+
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #5a5a5a;
+  box-shadow: var(--shadow-mini);
+}
+
+.hero-badge .divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(22, 22, 22, 0.12);
+}
+
+.hero-badge button {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.icon-btn.circle {
+  border-radius: 50%;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+
+.icon-btn.ghost {
+  background: #fff;
+  border-color: rgba(22, 22, 22, 0.1);
+  box-shadow: none;
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.credit-pill {
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #2f7dff;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+
+.chip-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.chip {
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  background: #fff;
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: var(--shadow-mini);
+}
+
 </style>
