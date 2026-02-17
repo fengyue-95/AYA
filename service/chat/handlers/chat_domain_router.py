@@ -72,8 +72,8 @@ def resolve_domain_for_chat(
     session_id: str,
     messages: Sequence[MessageLike],
     domain: str = "default",
-) -> tuple[str, list[float]]:
-    """处理聊天请求并返回解析后的 domain_id 和 current_vector。
+) -> tuple[str, list[float], float | None]:
+    """处理聊天请求并返回解析后的 domain_id、current_vector 和 s_inertia。
 
     双轨存储 + 语义拉力路由：
     1) 语义轨道（Hash）：agent:session:{id}:state
@@ -85,7 +85,7 @@ def resolve_domain_for_chat(
     # 1) 归一化输入（只对最近一条用户消息）
     normalized, latest_msg = _normalize_latest_user_message(messages, domain=domain)
     if not normalized:
-        return domain or "general", []
+        return domain or "general", [], None
 
     # 2) 初始化 Redis 客户端
     redis_semantic, redis_memory = get_redis_clients()
@@ -237,11 +237,10 @@ def resolve_domain_for_chat(
                 session_id=session_id,
                 role=latest_msg.role,
                 content=latest_msg.content,
-                domian=resolved_domain_id,
                 max_len=history_max,
                 ttl_seconds=history_ttl,
             )
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)
 
-    return resolved_domain_id,current_vector
+    return resolved_domain_id, list(current_vector), decision.inertia

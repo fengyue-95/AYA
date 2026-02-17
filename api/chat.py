@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.entity.chat_context import ChatContext
 from service.chat.chat import handle_chat
 
 router = APIRouter()
@@ -38,27 +39,21 @@ class ChatResponse(BaseModel):
     session_id: str = Field(description="会话 ID（UUID 字符串）")
     user_id: int = Field(description="用户 ID（long）")
     message_count: int = Field(description="本次请求对话条数")
-    domain_id: str = Field(description="命中的领域 ID")
-    system_prompt: str = Field(description="组装后的 system prompt")
-    tools: list[str] = Field(description="可用工具列表")
-    mcp_servers: list[str] = Field(description="可用MCP服务列表")
+    context: ChatContext = Field(description="聊天链路上下文（封装字段）")
 
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(payload: ChatRequest) -> ChatResponse:
     """接收聊天请求。"""
-    session_id, user_id, message_count, domain_id, system_prompt, tools, mcp_servers = handle_chat(
+    result = handle_chat(
         payload.user_id,
         payload.session_id,
         payload.messages,
     )
 
     return ChatResponse(
-        session_id=session_id,
-        user_id=user_id,
-        message_count=message_count,
-        domain_id=domain_id,
-        system_prompt=system_prompt,
-        tools=tools,
-        mcp_servers=mcp_servers,
+        session_id=result.session_id,
+        user_id=result.user_id,
+        message_count=result.message_count,
+        context=result.context,
     )

@@ -1,7 +1,8 @@
 """向量库检索封装（Qdrant HTTP）。
 
 环境变量：
-- QDRANT_URL / QDRANT_COLLECTION（必须）
+- QDRANT_URL / QDRANT_COLLECTION（全局匹配）
+- QDRANT_DOMAIN_COLLECTION（领域知识库，默认 domain_knowledge）
 - QDRANT_API_KEY（可选）
 - QDRANT_VECTOR_NAME（可选，命名向量）
 - QDRANT_DOMAIN_FIELD（默认 domain_id）
@@ -12,6 +13,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
 from algorithm.semantic_pull_router import VectorMatch
@@ -127,3 +129,208 @@ def search_global_match(vector: Sequence[float]) -> Optional[VectorMatch]:
 
     # 返回路由所需的全局匹配结果
     return VectorMatch(score=float(score), domain_id=str(domain_id))
+
+
+def search_domain_knowledge(
+    vector: Sequence[float],
+    domain_id: str,
+    limit: int = 3,
+) -> List[Dict[str, Any]]:
+    """在领域知识库中检索 TopK 结果。
+
+    - 强制带 domain_id 过滤，避免跨域污染
+    - 返回包含 score/payload 的列表
+    """
+    # 向量为空直接返回，避免无意义请求
+    if not vector:
+        return []
+
+    # 读取 Qdrant 配置（未配置则直接降级）
+    qdrant_url = os.getenv("QDRANT_URL", "").strip()
+    collection = os.getenv("QDRANT_DOMAIN_COLLECTION", "domain_knowledge").strip()
+    if not qdrant_url or not collection:
+        return []
+
+    # 可选 API Key
+    api_key = os.getenv("QDRANT_API_KEY", "").strip()
+    headers = {"api-key": api_key} if api_key else {}
+
+    # 处理命名向量（没有显式配置则探测）
+    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
+    if vector_name is None:
+        try:
+            vector_name = _detect_vector_name(qdrant_url, collection, headers)
+        except Exception:
+            vector_name = None
+
+    # 组装向量字段（命名向量 / 单向量两种格式）
+    vector_field: Any = vector if not vector_name else {vector_name: vector}
+    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
+    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    payload = {
+        "vector": vector_field,
+        "limit": limit,
+        "with_payload": True,
+        "filter": {
+            "must": [
+                {
+                    "key": domain_field,
+                    "match": {"value": domain_id},
+                }
+            ]
+        },
+    }
+
+    resp = _http_json("POST", search_url, payload, headers=headers)
+    results = resp.get("result") or []
+    if not results:
+        return []
+
+    docs: List[Dict[str, Any]] = []
+    for item in results:
+        docs.append(
+            {
+                "score": item.get("score"),
+                "payload": item.get("payload") or {},
+            }
+        )
+    return docs
+
+
+def search_user_memory(
+    vector: Sequence[float],
+    domain_id: str,
+    user_id: int,
+    limit: int = 2,
+) -> List[Dict[str, Any]]:
+    """在长期记忆库中检索 TopK 结果。
+
+    - 强制带 domain_id + user_id 过滤
+    - 返回包含 score/payload 的列表
+    """
+    # 向量为空直接返回
+    if not vector:
+        return []
+
+    # 读取 Qdrant 配置
+    qdrant_url = os.getenv("QDRANT_URL", "").strip()
+    collection = os.getenv("QDRANT_MEMORY_COLLECTION", "memory").strip()
+    if not qdrant_url or not collection:
+        return []
+
+    # 可选 API Key
+    api_key = os.getenv("QDRANT_API_KEY", "").strip()
+    headers = {"api-key": api_key} if api_key else {}
+
+    # 处理命名向量
+    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
+    if vector_name is None:
+        try:
+            vector_name = _detect_vector_name(qdrant_url, collection, headers)
+        except Exception:
+            vector_name = None
+
+    # 组装向量字段
+    vector_field: Any = vector if not vector_name else {vector_name: vector}
+    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
+    user_field = os.getenv("QDRANT_USER_FIELD", "user_id").strip() or "user_id"
+    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    payload = {
+        "vector": vector_field,
+        "limit": limit,
+        "with_payload": True,
+        "filter": {
+            "must": [
+                {"key": domain_field, "match": {"value": domain_id}},
+                {"key": user_field, "match": {"value": user_id}},
+            ]
+        },
+    }
+
+    resp = _http_json("POST", search_url, payload, headers=headers)
+    results = resp.get("result") or []
+    if not results:
+        return []
+
+    docs: List[Dict[str, Any]] = []
+    for item in results:
+        docs.append(
+            {
+                "score": item.get("score"),
+                "payload": item.get("payload") or {},
+            }
+        )
+    return docs
+
+
+def upsert_user_memory(
+    vector: Sequence[float],
+    domain_id: str,
+    user_id: int,
+    payload: Dict[str, Any] | None = None,
+    point_id: str | None = None,
+) -> None:
+    """向长期记忆库写入一条向量（assistant/user 都可用）。
+
+    - 强制补齐 domain_id / user_id 字段
+    - 支持命名向量与单向量两种格式
+    - 兼容 PointsList/PointsBatch 写入格式
+    """
+    if not vector:
+        return
+
+    qdrant_url = os.getenv("QDRANT_URL", "").strip()
+    collection = os.getenv("QDRANT_MEMORY_COLLECTION", "memory").strip()
+    if not qdrant_url or not collection:
+        return
+
+    api_key = os.getenv("QDRANT_API_KEY", "").strip()
+    headers = {"api-key": api_key} if api_key else {}
+
+    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
+    if vector_name is None:
+        try:
+            vector_name = _detect_vector_name(qdrant_url, collection, headers)
+        except Exception:
+            vector_name = None
+
+    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
+    user_field = os.getenv("QDRANT_USER_FIELD", "user_id").strip() or "user_id"
+
+    merged_payload = dict(payload or {})
+    merged_payload[domain_field] = domain_id
+    merged_payload[user_field] = user_id
+
+    point_id = point_id or uuid.uuid4().hex
+    vector_field: Any = vector if not vector_name else {vector_name: vector}
+    url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points?wait=true"
+
+    body_list = {
+        "points": [
+            {
+                "id": point_id,
+                "vector": vector_field,
+                "payload": merged_payload,
+            }
+        ]
+    }
+
+    if vector_name:
+        vectors_batch: Any = {vector_name: [vector]}
+    else:
+        vectors_batch = [vector]
+    body_batch = {
+        "ids": [point_id],
+        "vectors": vectors_batch,
+        "payloads": [merged_payload],
+    }
+
+    try:
+        _http_json("PUT", url, body_list, headers=headers)
+        return
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "missing field `ids`" not in msg:
+            raise
+
+    _http_json("PUT", url, body_batch, headers=headers)

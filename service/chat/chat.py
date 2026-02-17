@@ -2,14 +2,84 @@
 from __future__ import annotations
 
 import logging
-from typing import Sequence, Tuple
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Sequence
 
+from api.entity.chat_context import ChatContext, ChatHandleResult
 from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
 from dao.prompt_templates_dao import PromptTemplatesDAO
 from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
+from service.chat.llm_generation import generate_answer
+from service.chat.rag_pipeline import (
+    build_llm_rewriter_from_env,
+    retrieve_rag_context,
+)
+from service.chat.store import memory_store
+from service.common.embedding_provider import get_embedding
+from service.common.redis_pool import get_redis_clients
+from service.common.vector_search import upsert_user_memory
 
 logger = logging.getLogger(__name__)
+# 异步写入线程池：用于将 assistant 回复写入 Redis + 向量库，避免阻塞主流程
+_MEMORY_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, int(os.getenv("CHAT_MEMORY_ASYNC_WORKERS", "2")))
+)
+
+
+def _persist_assistant_reply(
+    session_id: str,
+    user_id: int,
+    domain_id: str,
+    assistant_reply: str,
+) -> None:
+    """将 assistant 回复异步写入 Redis List 与长期记忆库。
+
+    注意：
+    - 该函数在后台线程执行，不影响主链路延迟
+    - 任一写入失败仅记录日志，不抛出异常
+    """
+    if not assistant_reply:
+        return
+
+    # 1) 写入 Redis List（记忆轨道）：用于会话短期历史展示与 Prompt 拼接
+    try:
+        _, redis_memory = get_redis_clients()
+        history_max = int(os.getenv("CHAT_HISTORY_MAX", "10"))
+        history_ttl = int(os.getenv("CHAT_HISTORY_TTL", "0"))
+        if history_ttl <= 0:
+            history_ttl = int(os.getenv("CHAT_SESSION_TTL", "1800"))
+        memory_store.append_message(
+            redis_memory,
+            session_id=session_id,
+            role="assistant",
+            content=assistant_reply,
+            max_len=history_max,
+            ttl_seconds=history_ttl,
+        )
+    except Exception as exc:
+        logger.warning("异步写入 assistant 到记忆轨道失败: %s", exc)
+
+    # 2) 写入长期记忆向量库（Qdrant）：用于后续跨轮次检索
+    try:
+        reply_vector = get_embedding(assistant_reply)
+        payload = {
+            "text": assistant_reply,
+            "role": "assistant",
+            "session_id": session_id,
+            "source": "assistant_reply",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        upsert_user_memory(
+            vector=reply_vector,
+            domain_id=domain_id,
+            user_id=user_id,
+            payload=payload,
+        )
+    except Exception as exc:
+        logger.warning("异步写入 assistant 到长期记忆库失败: %s", exc)
 
 
 def _resolve_prompt_template(domain_id: str):
@@ -37,33 +107,206 @@ def _resolve_prompt_template(domain_id: str):
         return template
 
 
-def _build_system_prompt(domain_id: str) -> tuple[str, list[str], list[str]]:
-    """组装 system_prompt（从模板中读取，必要时兜底）。"""
+def _build_domain_hint(domain_id: str) -> str:
+    """构建领域关键词，用于关键词拼接重写。"""
+    with session_scope() as session:
+        domain_meta = AgentDomainsDAO.get_by_domain_id(session, domain_id)
+        if domain_meta is None:
+            return domain_id
+        routing = domain_meta.routing_config or {}
+        seed_queries = routing.get("seed_queries")
+        if isinstance(seed_queries, list):
+            for item in seed_queries:
+                if isinstance(item, str) and item.strip():
+                    return item.strip()
+        if domain_meta.domain_name:
+            return domain_meta.domain_name
+        return domain_meta.domain_id or domain_id
+
+
+def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]]:
+    """组装 Prompt 相关字段（从模板中读取，必要时兜底）。"""
     try:
         template = _resolve_prompt_template(domain_id)
     except Exception as exc:
         logger.warning("读取 prompt_templates 失败，使用兜底 system_prompt: %s", exc)
-        return "You are a helpful assistant.", [], []
+        return "You are a helpful assistant.", "{{input}}", [], []
 
     if template and template.system_prompt:
         tools = template.tools or []
         mcp_servers = template.mcp_servers or []
-        return template.system_prompt, tools, mcp_servers
-    return "You are a helpful assistant.", [], []
+        user_template = template.user_template or "{{input}}"
+        return template.system_prompt, user_template, tools, mcp_servers
+    return "You are a helpful assistant.", "{{input}}", [], []
+
+
+def _build_history_snapshot(messages: Sequence[MessageLike], limit: int = 5) -> list[str]:
+    """构造用于 Prompt 的最近 N 轮历史快照。"""
+    if not messages:
+        return []
+    snapshot: list[str] = []
+    for msg in messages[-limit:]:
+        role = getattr(msg, "role", "")
+        content = getattr(msg, "content", "")
+        if role and content:
+            snapshot.append(f"{role}: {content}")
+    return snapshot
+
+
+def _format_refs(refs: list[dict]) -> str:
+    """将结构化引用列表格式化为可读文本。"""
+    if not refs:
+        return ""
+    lines: list[str] = []
+    for idx, ref in enumerate(refs, 1):
+        score = ref.get("score")
+        score_text = f"{float(score):.3f}" if score is not None else "NA"
+        source = ref.get("source") or "unknown"
+        title = ref.get("title") or ""
+        header = f"[{idx}] 置信度:{score_text} 来源:{source}"
+        if title:
+            header += f" 标题:{title}"
+        lines.append(header)
+        lines.append(f"内容: {ref.get('text') or ''}")
+    return "\n".join(lines)
+
+
+def _build_augmented_user_prompt(
+    user_template: str,
+    standalone_query: str,
+    domain_refs: list[dict],
+    memory_refs: list[dict],
+    history_snapshot: list[str],
+) -> str:
+    """将 RAG 召回结果直接拼入用户 Prompt 模板。
+
+    输出结构：
+    - 权威知识（带来源/置信度）
+    - 长期记忆（带来源/置信度）
+    - 冲突处理规则（权威优先）
+    - 最近对话
+    - 当前问题
+    """
+    blocks: list[str] = []
+    # 1) 权威知识（领域知识库）
+    domain_block = _format_refs(domain_refs)
+    if domain_block:
+        blocks.append(f"【权威知识】\n{domain_block}")
+    # 2) 长期记忆（用户历史）
+    memory_block = _format_refs(memory_refs)
+    if memory_block:
+        blocks.append(f"【长期记忆】\n{memory_block}")
+        blocks.append("【冲突处理规则】\n若长期记忆与权威知识冲突，请以权威知识为准，并提醒用户政策已更新。")
+    # 3) 最近对话（增强语境）
+    if history_snapshot:
+        blocks.append("【最近对话】\n" + "\n".join(history_snapshot))
+    # 4) 当前问题（standalone_query 是压缩后的检索问题）
+    blocks.append(f"【当前问题】\n{standalone_query}")
+
+    merged = "\n\n".join(blocks)
+    if "{{input}}" in user_template:
+        return user_template.replace("{{input}}", merged)
+    if user_template:
+        return f"{user_template}\n{merged}"
+    return merged
 
 def handle_chat(
     user_id: int,
     session_id: str,
     messages: Sequence[MessageLike],
     domain: str = "default",
-) -> Tuple[str, int, int, str, str, list[str], list[str]]:
+) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
-    #重点，语义拉力算法返回domain
-    domain_id, _current_vector = resolve_domain_for_chat(
+    logger.info(
+        "handle_chat start: session_id=%s user_id=%s messages=%d",
+        session_id,
+        user_id,
+        len(messages),
+    )
+    # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
+    domain_id, current_vector, s_inertia = resolve_domain_for_chat(
         user_id, session_id, messages, domain=domain
     )
+    logger.info("domain resolved: domain_id=%s s_inertia=%s", domain_id, s_inertia)
 
-    # 组装 system_prompt
-    system_prompt, tools, mcp_servers = _build_system_prompt(domain_id)
+    # 2) 组装 system_prompt + user_template（模板来自 prompt_templates）
+    system_prompt, user_template, tools, mcp_servers = _build_prompt_bundle(domain_id)
+    logger.info(
+        "prompt bundle loaded: domain_id=%s tools=%d mcp_servers=%d",
+        domain_id,
+        len(tools),
+        len(mcp_servers),
+    )
 
-    return session_id, user_id, len(messages), domain_id, system_prompt, tools, mcp_servers
+    # 3) 领域关键词（用于关键词拼接重写）
+    domain_hint = _build_domain_hint(domain_id)
+
+    # 4) 构建 LLM 重写器对象（若环境变量未配置则为 None）
+    rewriter = build_llm_rewriter_from_env()
+
+    # 5) RAG 检索（查询压缩 + 领域知识 + 长期记忆）
+    rewrite_result, domain_refs, memory_refs = retrieve_rag_context(
+        domain_id=domain_id,
+        user_id=user_id,
+        messages=messages,
+        current_vector=current_vector,
+        domain_hint=domain_hint,
+        s_inertia=s_inertia,
+        rewriter=rewriter,
+    )
+    logger.info(
+        "rag retrieved: strategy=%s domain_docs=%d memory_docs=%d",
+        rewrite_result.strategy,
+        len(domain_refs),
+        len(memory_refs),
+    )
+    # 6) 将结构化引用拼到用户模板中，形成最终 user_prompt
+    history_snapshot = _build_history_snapshot(messages)
+    user_prompt = _build_augmented_user_prompt(
+        user_template=user_template,
+        standalone_query=rewrite_result.standalone_query,
+        domain_refs=domain_refs,
+        memory_refs=memory_refs,
+        history_snapshot=history_snapshot,
+    )
+    logger.info("user_prompt built: length=%d", len(user_prompt))
+    # 7) 最终调用 LLM 生成回答（system_prompt + user_prompt）
+    assistant_reply = generate_answer(system_prompt, user_prompt)
+    logger.info("assistant reply generated: length=%d", len(assistant_reply))
+
+    if assistant_reply:
+        try:
+            # 异步写入：避免主链路在 Redis/Qdrant IO 上阻塞
+            _MEMORY_EXECUTOR.submit(
+                _persist_assistant_reply,
+                session_id,
+                user_id,
+                domain_id,
+                assistant_reply,
+            )
+        except Exception as exc:
+            logger.warning("提交异步记忆写入任务失败: %s", exc)
+
+
+    # 8) 将中间变量封装成上下文实体，避免多返回值
+    context = ChatContext(
+        domain_id=domain_id,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        tools=tools,
+        mcp_servers=mcp_servers,
+        current_vector=list(current_vector),
+        s_inertia=s_inertia,
+        rewrite_strategy=rewrite_result.strategy,
+        standalone_query=rewrite_result.standalone_query,
+        rag_docs=domain_refs,
+        memory_docs=memory_refs,
+        domain_hint=domain_hint,
+        assistant_reply=assistant_reply,
+    )
+    return ChatHandleResult(
+        session_id=session_id,
+        user_id=user_id,
+        message_count=len(messages),
+        context=context,
+    )
