@@ -87,14 +87,14 @@ def handle_chat(
     # 2) 初始化 Redis 客户端
     redis_semantic, redis_memory = get_redis_clients()
 
-    # 3) 读取会话语义状态（若 Redis 不可用则降级为空状态）
+    # 3) 读取当前会话语义状态（若 Redis 不可用则降级为空状态）
     try:
         state = semantic_store.load_state(redis_semantic, session_id)
     except Exception as exc:
         logger.warning("读取语义状态失败，降级为空状态: %s", exc)
         state = semantic_store.SemanticState(None, None, None, None, None)
 
-    # 4) 生成当前输入向量（优先真实 Embedding，失败则回退到 hashing）
+    # 4) 生成当前输入【最近一句话的向量】向量（优先真实 Embedding，失败则回退到 hashing）
     try:
         current_vector = get_embedding(normalized)
         if not current_vector:
@@ -107,21 +107,30 @@ def handle_chat(
 
 
     # 5) 全局缓存强命中（Redis）与向量库 Top1（Qdrant）
+    # 初始化语义拉力路由器（使用默认阈值配置）
     router = SemanticPullRouter(RouterConfig())
+    # 全局缓存命中结果（用于“强命中”直接路由）
     global_domain = None
     global_confidence = None
     try:
+        # 计算全局缓存 key（基于归一化输入的 MD5）
         global_key = router.global_cache_key(normalized)
+        # 从 Redis 读取全局缓存内容（可能为空）
         global_cache = redis_memory.hgetall(global_key) or {}
+        # 读取缓存里的 domain_id
         global_domain = global_cache.get("domain_id")
+        # 读取缓存里的 confidence（若存在则转 float）
         if "confidence" in global_cache:
             global_confidence = float(global_cache["confidence"])
     except Exception as exc:
+        # 读取失败不影响主链路，直接跳过强命中逻辑
         logger.warning("读取全局缓存失败，跳过强命中: %s", exc)
 
     try:
+        # 访问向量库获取全局 top1 匹配（用于计算偏移 s_offset）
         global_match = search_global_match(current_vector)
     except Exception as exc:
+        # 向量库异常时，降级为无 global_match
         logger.warning("向量库检索失败，跳过 global_match: %s", exc)
         global_match = None
 
@@ -136,6 +145,37 @@ def handle_chat(
         global_cache_domain=global_domain,
         global_cache_confidence=global_confidence,
     )
+
+    # 6.1) 全局意图写入（规则1）
+    # 条件：s_offset >= 0.95 且 s_inertia <= 0.70
+    # s_offset：偏移
+    # s_inertia：惯性
+    # confidence：置信度
+    # 说明：
+    # - 仅在置信度更高时覆盖（避免低质量污染）
+    # - 只写入 domain_id 与 confidence（此处表示“全局意图置信度”）
+    if global_match and decision.offset is not None and decision.inertia is not None:
+        if decision.offset >= 0.95 and decision.inertia <= 0.70:
+            try:
+                global_key = router.global_cache_key(normalized)
+                existing = redis_memory.hgetall(global_key) or {}
+                existing_conf = None
+                if "confidence" in existing:
+                    try:
+                        existing_conf = float(existing["confidence"])
+                    except (TypeError, ValueError):
+                        existing_conf = None
+                if existing_conf is None or decision.offset > existing_conf:
+                    redis_memory.hset(
+                        global_key,
+                        mapping={
+                            "domain_id": global_match.domain_id,
+                            "confidence": f"{decision.offset:.6f}",
+                        },
+                    )
+                    redis_memory.expire(global_key, 7 * 24 * 3600)
+            except Exception as exc:
+                logger.warning("写入全局意图缓存失败: %s", exc)
 
     # 7) 写入语义轨道（last_v / current_domain / last_ts / turn_count / last_route）
     try:

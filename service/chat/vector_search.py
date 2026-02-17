@@ -72,17 +72,21 @@ def _detect_vector_name(qdrant_url: str, collection: str, headers: Dict[str, str
 
 def search_global_match(vector: Sequence[float]) -> Optional[VectorMatch]:
     """使用 Qdrant 搜索全局最相似向量（Top1）。"""
+    # 向量为空时直接返回
     if not vector:
         return None
 
+    # 读取 Qdrant 基本配置（无配置直接降级）
     qdrant_url = os.getenv("QDRANT_URL", "").strip()
     collection = os.getenv("QDRANT_COLLECTION", "").strip()
     if not qdrant_url or not collection:
         return None
 
+    # 可选 API Key（私有部署或云端会用到）
     api_key = os.getenv("QDRANT_API_KEY", "").strip()
     headers = {"api-key": api_key} if api_key else {}
 
+    # 获取向量字段名称（如果 Qdrant 使用命名向量）
     vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
     if vector_name is None:
         try:
@@ -90,25 +94,36 @@ def search_global_match(vector: Sequence[float]) -> Optional[VectorMatch]:
         except Exception:
             vector_name = None
 
+    # 构造搜索用的 vector 字段（命名/非命名两种格式）
     vector_field: Any = vector if not vector_name else {vector_name: vector}
+    # Qdrant 搜索接口 URL
     search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    # 搜索 payload：仅取 top1，并携带 payload 便于解析 domain_id
     payload = {
         "vector": vector_field,
         "limit": 1,
         "with_payload": True,
     }
 
+    # 发起 HTTP 搜索请求
     resp = _http_json("POST", search_url, payload, headers=headers)
+    # 提取结果列表
     results = resp.get("result") or []
     if not results:
         return None
 
+    # 取 top1 结果
     top = results[0]
+    # 相似度分数
     score = top.get("score")
+    # 结果 payload（包含业务字段）
     payload_data = top.get("payload") or {}
+    # domain_id 字段名可配置，默认 domain_id
     domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
+    # 从 payload 里取 domain_id
     domain_id = payload_data.get(domain_field)
     if score is None or domain_id is None:
         return None
 
+    # 返回路由所需的全局匹配结果
     return VectorMatch(score=float(score), domain_id=str(domain_id))

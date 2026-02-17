@@ -1,11 +1,10 @@
 ## 1. Implementation
-- [ ] Add MySQL ORM dependencies and configuration
-- [ ] Define ORM models for `agent_domains` and `prompt_templates`
-- [ ] Add SQL DDL scripts under `sql/`
-- [ ] Implement DAO CRUD operations per table
-- [ ] Implement DAO batch query operations
-- [ ] Add basic tests or usage examples (if test scaffolding exists)
+- [x] Update ORM models for redesigned `agent_domains` and `prompt_templates`
+- [x] Update SQL DDL under `sql/` for new schema
+- [x] Update DAO CRUD operations per table
+- [x] Update DAO batch query operations
+- [x] Update MySQL tests to validate new fields
 
 ## 2. Validation
-- [ ] Verify DDL matches ORM models
+- [x] Verify DDL matches ORM models
 - [ ] Run or document minimal sanity checks

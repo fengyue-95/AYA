@@ -5,8 +5,13 @@ The system SHALL persist agent domain metadata with the following fields:
 - `id` (auto-increment primary key)
 - `domain_id` (unique business identifier)
 - `domain_name`
+- `description`
+- `routing_config`
+- `default_prompt_version`
 - `is_active`
 - `priority`
+- `created_at`
+- `updated_at`
 
 #### Scenario: Create a domain
 - **WHEN** a new domain with a unique `domain_id` is created
@@ -21,9 +26,14 @@ The system SHALL persist prompt templates with the following fields:
 - `id` (auto-increment primary key)
 - `domain_id` (foreign key to `agent_domains.domain_id`)
 - `version` (string)
+- `template_name`
+- `status`
+- `is_default`
 - `system_prompt`
 - `user_template`
 - `config_json`
+- `created_at`
+- `updated_at`
 
 #### Scenario: Create a prompt template
 - **WHEN** a prompt template is created for an existing domain

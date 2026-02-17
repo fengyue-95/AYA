@@ -5,12 +5,15 @@ from typing import Any, Iterable
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
+    DateTime,
     ForeignKey,
     JSON,
     String,
     Text,
     UniqueConstraint,
     delete,
+    func,
     select,
     update,
 )
@@ -32,9 +35,18 @@ class PromptTemplate(Base):
         String(64), ForeignKey("agent_domains.domain_id"), nullable=False, index=True
     )
     version: Mapped[str] = mapped_column(String(32), nullable=False)
+    template_name: Mapped[str] = mapped_column(String(64), nullable=False, default="default")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     user_template: Mapped[str] = mapped_column(Text, nullable=False)
     config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class PromptTemplatesDAO:
@@ -47,11 +59,17 @@ class PromptTemplatesDAO:
         version: str,
         system_prompt: str,
         user_template: str,
+        template_name: str = "default",
+        status: str = "active",
+        is_default: bool = False,
         config_json: dict[str, Any] | None = None,
     ) -> PromptTemplate:
         template = PromptTemplate(
             domain_id=domain_id,
             version=version,
+            template_name=template_name,
+            status=status,
+            is_default=is_default,
             system_prompt=system_prompt,
             user_template=user_template,
             config_json=config_json,

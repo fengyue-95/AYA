@@ -15,6 +15,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             domain_name="Finance",
+            description="Finance domain",
+            routing_config={"collection": "finance"},
+            default_prompt_version="v1.0.0",
             is_active=True,
             priority=1,
         )
@@ -30,6 +33,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
             config_json={"temperature": 0.2, "top_p": 0.9},
@@ -44,6 +50,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
             config_json={"temperature": 0.2, "top_p": 0.9},
@@ -55,6 +64,8 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
         )
         self.assertIsNotNone(fetched)
         self.assertEqual(fetched.system_prompt, "You are a finance assistant.")
+        self.assertEqual(fetched.template_name, "default")
+        self.assertTrue(fetched.is_default)
         self.assertEqual(fetched.config_json["temperature"], 0.2)
 
     def test_update_template(self) -> None:
@@ -63,6 +74,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
             config_json={"temperature": 0.2, "top_p": 0.9},
@@ -74,6 +88,8 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             "finance",
             "v1.0.0",
             system_prompt="You are a helpful finance assistant.",
+            status="deprecated",
+            is_default=False,
         )
         self.session.commit()
         self.assertEqual(updated_count, 1)
@@ -82,6 +98,8 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session, "finance", "v1.0.0"
         )
         self.assertEqual(fetched.system_prompt, "You are a helpful finance assistant.")
+        self.assertEqual(fetched.status, "deprecated")
+        self.assertFalse(fetched.is_default)
 
     def test_delete_template(self) -> None:
         self.require_write()
@@ -89,6 +107,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
             config_json={"temperature": 0.2, "top_p": 0.9},
@@ -110,6 +131,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="finance",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
             config_json={"temperature": 0.2, "top_p": 0.9},
@@ -118,6 +142,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="it_support",
             domain_name="IT Support",
+            description="IT domain",
+            routing_config={"collection": "it_support"},
+            default_prompt_version="v1.0.0",
             is_active=True,
             priority=2,
         )
@@ -125,6 +152,9 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             self.session,
             domain_id="it_support",
             version="v1.0.0",
+            template_name="default",
+            status="active",
+            is_default=True,
             system_prompt="You are an IT assistant.",
             user_template="Help: {{input}}",
             config_json=None,
