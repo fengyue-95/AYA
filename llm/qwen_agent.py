@@ -19,7 +19,7 @@ import mimetypes
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from service.common.langfuse_integration import get_openai_client_class
 
 load_dotenv()
 
@@ -75,7 +75,8 @@ class QwenOmniAgent:
         self.max_tokens = max_tokens
         self.stream_options = stream_options or {"include_usage": True}
 
-        self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+        openai_client_cls = get_openai_client_class()
+        self.client = openai_client_cls(api_key=self.api_key, base_url=self.base_url)
 
     @staticmethod
     def _build_messages(

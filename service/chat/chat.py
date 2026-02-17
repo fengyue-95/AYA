@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Sequence
 
-from api.entity.chat_context import ChatContext, ChatHandleResult
+from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
 from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
 from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
@@ -36,6 +36,7 @@ def _persist_assistant_reply(
     domain_id: str,
     user_content: str,
     assistant_reply: str,
+    decision_meta: DecisionMeta,
 ) -> None:
     """将 assistant 回复异步写入 Redis List 与长期记忆库。
 
@@ -94,6 +95,7 @@ def _persist_assistant_reply(
                     role="user",
                     content=user_content,
                     domain_id=domain_id,
+                    extra_info=decision_meta.model_dump(),
                 )
             # 助手回答
             ChatMessagesDAO.create(
@@ -102,6 +104,7 @@ def _persist_assistant_reply(
                 role="assistant",
                 content=assistant_reply,
                 domain_id=domain_id,
+                extra_info=decision_meta.model_dump(),
             )
     except Exception as exc:
         logger.warning("异步写入 chat_messages 失败: %s", exc)
@@ -285,10 +288,21 @@ def handle_chat(
     latest_user_content = _get_latest_user_content(messages)
 
     # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
-    domain_id, current_vector, s_inertia = resolve_domain_for_chat(
-        user_id, session_id, messages, domain=domain
+    (
+        domain_id,
+        current_vector,
+        s_inertia,
+        s_offset,
+        route_type,
+        reason,
+    ) = resolve_domain_for_chat(user_id, session_id, messages, domain=domain)
+    logger.info(
+        "domain resolved: domain_id=%s s_inertia=%s s_offset=%s route=%s",
+        domain_id,
+        s_inertia,
+        s_offset,
+        route_type,
     )
-    logger.info("domain resolved: domain_id=%s s_inertia=%s", domain_id, s_inertia)
 
     # 用户第一次 chat 时创建会话记录（若已存在则忽略）
     _ensure_chat_session(
@@ -311,7 +325,7 @@ def handle_chat(
     domain_hint = _build_domain_hint(domain_id)
 
     # 4) 构建 LLM 重写器对象（若环境变量未配置则为 None）
-    rewriter = build_llm_rewriter_from_env()
+    rewriter = build_llm_rewriter_from_env(session_id=session_id)
 
     # 5) RAG 检索（查询压缩 + 领域知识 + 长期记忆）
     rewrite_result, domain_refs, memory_refs = retrieve_rag_context(
@@ -340,8 +354,30 @@ def handle_chat(
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
     # 7) 最终调用 LLM 生成回答（system_prompt + user_prompt）
-    assistant_reply = generate_answer(system_prompt, user_prompt)
+    assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
     logger.info("assistant reply generated: length=%d", len(assistant_reply))
+
+    # 8) 构建决策元数据（便于观测与审计）
+    hit_count = len(domain_refs)
+    scores = [ref.get("score") for ref in domain_refs if ref.get("score") is not None]
+    max_score = max(scores) if scores else None
+    doc_ids = [
+        str(ref.get("id"))
+        for ref in domain_refs
+        if ref.get("id") is not None
+    ]
+    decision_meta = DecisionMeta(
+        domain_id=domain_id,
+        s_inertia=s_inertia,
+        s_offset=s_offset,
+        route_type=route_type,
+        reason=reason,
+        domain_hint=domain_hint,
+        standalone_query=rewrite_result.standalone_query,
+        hit_count=hit_count,
+        max_score=max_score,
+        doc_ids=doc_ids,
+    )
 
     if assistant_reply:
         try:
@@ -353,12 +389,12 @@ def handle_chat(
                 domain_id,
                 latest_user_content,
                 assistant_reply,
+                decision_meta,
             )
         except Exception as exc:
             logger.warning("提交异步记忆写入任务失败: %s", exc)
 
-
-    # 8) 将中间变量封装成上下文实体，避免多返回值
+    # 9) 将中间变量封装成上下文实体，避免多返回值
     context = ChatContext(
         domain_id=domain_id,
         system_prompt=system_prompt,
@@ -373,6 +409,7 @@ def handle_chat(
         memory_docs=memory_refs,
         domain_hint=domain_hint,
         assistant_reply=assistant_reply,
+        decision_meta=decision_meta,
     )
     return ChatHandleResult(
         session_id=session_id,

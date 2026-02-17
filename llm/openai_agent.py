@@ -17,6 +17,8 @@ from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
+from service.common.langfuse_integration import get_langchain_callback
+
 from util.openai_json_guard import (
     build_pydantic_parser,
     build_retry_input,
@@ -92,6 +94,10 @@ class OpenAIAgent:
         # JSON 解析失败时的重试次数（仅用于 invoke_json）
         self._json_max_retries = json_max_retries
 
+        # Langfuse 回调（若未配置则为空）
+        callback = get_langchain_callback()
+        callbacks = [callback] if callback else None
+
         # 构建模型参数（可选：response_format=json_schema）
         model_kwargs = None
         if json_schema is not None:
@@ -105,6 +111,7 @@ class OpenAIAgent:
                 base_url=base_url,
                 temperature=temperature,
                 model_kwargs=model_kwargs,
+                callbacks=callbacks,
             )
         else:
             # 创建 OpenAI 兼容 ChatOpenAI 客户端
@@ -112,7 +119,8 @@ class OpenAIAgent:
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
-                temperature=temperature
+                temperature=temperature,
+                callbacks=callbacks,
             )
 
 

@@ -72,7 +72,7 @@ def resolve_domain_for_chat(
     session_id: str,
     messages: Sequence[MessageLike],
     domain: str = "default",
-) -> tuple[str, list[float], float | None]:
+) -> tuple[str, list[float], float | None, float | None, str, str]:
     """处理聊天请求并返回解析后的 domain_id、current_vector 和 s_inertia。
 
     双轨存储 + 语义拉力路由：
@@ -129,7 +129,7 @@ def resolve_domain_for_chat(
 
     try:
         # 访问向量库获取全局 top1 匹配（用于计算偏移 s_offset）
-        global_match = search_global_match(current_vector)
+        global_match = search_global_match(current_vector,"domain")
     except Exception as exc:
         # 向量库异常时，降级为无 global_match
         logger.warning("向量库检索失败，跳过 global_match: %s", exc)
@@ -243,4 +243,11 @@ def resolve_domain_for_chat(
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)
 
-    return resolved_domain_id, list(current_vector), decision.inertia
+    return (
+        resolved_domain_id,
+        list(current_vector),
+        decision.inertia,
+        decision.offset,
+        decision.route_type,
+        decision.reason,
+    )

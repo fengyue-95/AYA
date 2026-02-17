@@ -12,7 +12,7 @@ import logging
 import os
 from typing import Any, Callable, Iterable, Sequence
 
-from openai import OpenAI
+from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
 
 from algorithm.query_rewrite_common import RewriteResult
 from algorithm.query_rewrite_keyword import rewrite_with_keyword
@@ -53,7 +53,9 @@ def _contains_pronoun(text: str) -> bool:
     return False
 
 
-def build_llm_rewriter_from_env() -> Callable[[str, str], str] | None:
+def build_llm_rewriter_from_env(
+    session_id: str | None = None,
+) -> Callable[[str, str], str] | None:
     """根据环境变量构建 LLM 重写器。
 
     参数来源（环境变量）：
@@ -77,7 +79,8 @@ def build_llm_rewriter_from_env() -> Callable[[str, str], str] | None:
         return None
 
     logger.info("rag_pipeline: LLM 重写器启用 provider=%s model=%s", provider or "openai", model)
-    client = OpenAI(api_key=api_key, base_url=base_url)
+    openai_client_cls = get_openai_client_class()
+    client = openai_client_cls(api_key=api_key, base_url=base_url)
 
     def _rewriter(history_snapshot: str, norm_input: str) -> str:
         """调用轻量模型进行查询重写。"""
@@ -89,6 +92,7 @@ def build_llm_rewriter_from_env() -> Callable[[str, str], str] | None:
             "输出查询："
         )
         # 这里使用 OpenAI 兼容接口（DeepSeek/OpenAI 均可）
+        langfuse_kwargs = build_langfuse_kwargs(client, session_id)
         resp = client.chat.completions.create(
             model=model,
             messages=[
@@ -97,6 +101,7 @@ def build_llm_rewriter_from_env() -> Callable[[str, str], str] | None:
             ],
             temperature=0.2,
             max_tokens=64,
+            **langfuse_kwargs,
         )
         content = resp.choices[0].message.content or ""
         return content.strip()

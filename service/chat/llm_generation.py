@@ -7,12 +7,12 @@
 from __future__ import annotations
 
 import os
-from typing import Tuple
+from typing import Any, Tuple
 
-from openai import OpenAI
+from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
 
 
-def _build_chat_client_from_env() -> Tuple[OpenAI, str, float, int | None] | None:
+def _build_chat_client_from_env() -> Tuple[Any, str, float, int | None] | None:
     """从环境变量构建 LLM 客户端。
 
     支持：
@@ -48,11 +48,12 @@ def _build_chat_client_from_env() -> Tuple[OpenAI, str, float, int | None] | Non
     if not api_key:
         return None
 
-    client = OpenAI(api_key=api_key, base_url=base_url)
+    openai_client_cls = get_openai_client_class()
+    client = openai_client_cls(api_key=api_key, base_url=base_url)
     return client, model, temperature, max_tokens
 
 
-def generate_answer(system_prompt: str, user_prompt: str) -> str:
+def generate_answer(system_prompt: str, user_prompt: str, session_id: str | None = None) -> str:
     """调用 LLM 生成最终回答。
 
     若未配置 API Key，则返回空字符串。
@@ -63,6 +64,7 @@ def generate_answer(system_prompt: str, user_prompt: str) -> str:
 
     client, model, temperature, max_tokens = config
     # 直接提交 system + user 两段 prompt
+    langfuse_kwargs = build_langfuse_kwargs(client, session_id)
     resp = client.chat.completions.create(
         model=model,
         messages=[
@@ -71,6 +73,7 @@ def generate_answer(system_prompt: str, user_prompt: str) -> str:
         ],
         temperature=temperature,
         max_tokens=max_tokens,
+        **langfuse_kwargs,
     )
     content = resp.choices[0].message.content or ""
     return content.strip()

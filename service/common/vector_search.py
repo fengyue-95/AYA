@@ -72,7 +72,7 @@ def _detect_vector_name(qdrant_url: str, collection: str, headers: Dict[str, str
     return None
 
 
-def search_global_match(vector: Sequence[float]) -> Optional[VectorMatch]:
+def search_global_match(vector: Sequence[float],collection: str) -> Optional[VectorMatch]:
     """使用 Qdrant 搜索全局最相似向量（Top1）。"""
     # 向量为空时直接返回
     if not vector:
@@ -80,7 +80,7 @@ def search_global_match(vector: Sequence[float]) -> Optional[VectorMatch]:
 
     # 读取 Qdrant 基本配置（无配置直接降级）
     qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    collection = os.getenv("QDRANT_COLLECTION", "").strip()
+    collection = os.getenv("QDRANT_COLLECTION", collection).strip()
     if not qdrant_url or not collection:
         return None
 

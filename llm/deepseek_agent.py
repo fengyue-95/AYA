@@ -28,6 +28,8 @@ from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
+from service.common.langfuse_integration import get_langchain_callback
+
 from util.deepseek_json_guard import (
     append_json_enforce_to_input,
     build_pydantic_parser,
@@ -86,6 +88,10 @@ class DeepSeekAgent:
         # JSON 解析失败时的重试次数（仅用于 invoke_json）
         self._json_max_retries = json_max_retries
 
+        # Langfuse 回调（若未配置则为空）
+        callback = get_langchain_callback()
+        callbacks = [callback] if callback else None
+
         # 使用 OpenAI 兼容客户端 ChatOpenAI 访问 DeepSeek 接口
         # 关键点：base_url 指向 DeepSeek 的 API 地址，model 指定模型名
         llm = ChatOpenAI(
@@ -95,6 +101,7 @@ class DeepSeekAgent:
             temperature=temperature,
             # 强制 DeepSeek 以 JSON 对象返回
             model_kwargs={"response_format": {"type": "json_object"}},
+            callbacks=callbacks,
         )
 
         # 默认不配置任何工具（tools），后续需要时可扩展
