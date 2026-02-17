@@ -79,6 +79,31 @@ class TestAgentDomainsDAO(MySQLDaoTestCase):
         self.assertEqual(fetched.priority, 5)
         self.assertEqual(fetched.default_prompt_version, "v2.0.0")
 
+    def test_update_domain_description(self) -> None:
+        self.require_write()
+        self.dao.create(
+            self.session,
+            domain_id="finance",
+            domain_name="Finance",
+            description="Old description",
+            routing_config=None,
+            default_prompt_version="v1.0.0",
+            is_active=True,
+            priority=1,
+        )
+        self.session.commit()
+
+        updated_count = self.dao.update_by_domain_id(
+            self.session,
+            "finance",
+            description="New description for finance domain",
+        )
+        self.session.commit()
+        self.assertEqual(updated_count, 1)
+
+        fetched = self.dao.get_by_domain_id(self.session, "finance")
+        self.assertEqual(fetched.description, "New description for finance domain")
+
     def test_delete_domain(self) -> None:
         self.require_write()
         self.dao.create(

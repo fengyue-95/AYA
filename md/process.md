@@ -166,11 +166,11 @@ flowchart TD
    - `CHAT_HISTORY_TTL` 记忆轨道过期（默认跟随 session）
 
 **13. Embedding 与向量检索接入**
-1. 新增 `service/chat/embedding_provider.py`：
+1. 新增 `service/common/embedding_provider.py`：
    - 支持 `Ollama /api/embeddings` 或 OpenAI 兼容 Embedding。
    - 通过 `CHAT_EMBEDDING_PROVIDER` 切换。
    - Embedding 失败则回退 hashing 向量，保证服务可用。
-2. 新增 `service/chat/vector_search.py`：
+2. 新增 `service/common/vector_search.py`：
    - Qdrant HTTP Top1 搜索生成 `global_match`。
    - 支持 `QDRANT_VECTOR_NAME`（命名向量）与 `QDRANT_DOMAIN_FIELD`。
 
@@ -182,7 +182,7 @@ flowchart TD
 3. 故障降级：Redis/向量库/Embedding 不可用时保持主流程可运行。
 
 **15. Redis 连接池与线程安全**
-1. 新增 `service/chat/redis_pool.py`：
+1. 新增 `service/common/redis_pool.py`：
    - 启动时初始化连接池。
    - 运行时从池中获取客户端（二进制/文本各一套）。
    - 使用全局锁保证线程安全。

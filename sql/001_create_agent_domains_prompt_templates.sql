@@ -47,14 +47,14 @@ INSERT INTO agent_domains (
     is_active,
     priority
 ) VALUES
-    ('general', '通用', '默认兜底领域', JSON_OBJECT('collection', 'general'), 'v1.0.0', 1, 0),
-    ('finance', '财务', '开票/税务/报销/支付', JSON_OBJECT('collection', 'finance'), 'v1.0.0', 1, 5),
-    ('travel', '旅行', '行程/机酒/攻略', JSON_OBJECT('collection', 'travel'), 'v1.0.0', 1, 5),
-    ('weather', '天气', '天气/气象', JSON_OBJECT('collection', 'weather'), 'v1.0.0', 1, 5),
-    ('health', '健康', '医疗/症状/用药', JSON_OBJECT('collection', 'health'), 'v1.0.0', 1, 5),
-    ('tech', '技术', '开发/代码/系统', JSON_OBJECT('collection', 'tech'), 'v1.0.0', 1, 5),
-    ('education', '教育', '学习/课程/题目', JSON_OBJECT('collection', 'education'), 'v1.0.0', 1, 5),
-    ('productivity', '效率', '写作/总结/规划', JSON_OBJECT('collection', 'productivity'), 'v1.0.0', 1, 5)
+    ('general', '通用', '通用兜底与多领域切换，适合未明确领域的提问与综合问题，覆盖闲聊、概念解释、跨领域整合、通用流程指导。关键词：常见问答、综合查询、跨领域、解释说明、对话闲聊、指令规划、对比分析。', JSON_OBJECT('collection', 'general', 'seed_queries', JSON_ARRAY('常见问题', '综合查询', '跨领域对比', '概念解释', '操作流程', '对话闲聊', '指令规划')), 'v1.0.0', 1, 0),
+    ('finance', '财务', '开票/税务/报销/支付/对账/成本/预算/资金流管理等财务问题，强调合规与流程性说明。关键词：发票、税号、报销流程、税率、个税/增值税、付款、账单、对账、预算、成本核算、合同款项、财务制度。', JSON_OBJECT('collection', 'finance', 'seed_queries', JSON_ARRAY('开票流程', '发票抬头', '税号填写', '报销流程', '付款对账', '税率查询', '增值税', '个税', '预算控制', '成本核算')), 'v1.0.0', 1, 5),
+    ('travel', '旅行', '行程规划、机酒预订建议、目的地攻略、交通与预算安排，覆盖日程安排、路线优化与出行注意事项。关键词：行程安排、机票、酒店、攻略、路线、景点、交通、预算、签证、天气、当地禁忌。', JSON_OBJECT('collection', 'travel', 'seed_queries', JSON_ARRAY('行程规划', '机票推荐', '酒店预订', '景点攻略', '交通路线', '预算安排', '签证办理', '出行注意事项')), 'v1.0.0', 1, 5),
+    ('weather', '天气', '天气与气象信息查询、未来预报、出行提醒与安全提示。关键词：实时天气、预报、温度、降水、风力、穿衣建议、空气质量、台风/暴雨、极端天气、预警。', JSON_OBJECT('collection', 'weather', 'seed_queries', JSON_ARRAY('实时天气', '未来预报', '降水概率', '风力风向', '空气质量', '穿衣建议', '台风预警', '暴雨预警')), 'v1.0.0', 1, 5),
+    ('health', '健康', '健康咨询与常见症状科普，提供风险提示与就医建议，不替代专业诊疗。关键词：症状、用药、体检、就医建议、风险提示、饮食运动、慢病管理、禁忌、用药注意。', JSON_OBJECT('collection', 'health', 'seed_queries', JSON_ARRAY('症状咨询', '用药注意', '体检建议', '就医建议', '饮食运动', '慢病管理', '禁忌提示')), 'v1.0.0', 1, 5),
+    ('tech', '技术', '开发、代码、系统与工具类问题诊断与解决，涵盖调试、部署、性能与安全。关键词：编程、报错、调试、架构、数据库、API、部署、运维、性能优化、安全加固、日志分析。', JSON_OBJECT('collection', 'tech', 'seed_queries', JSON_ARRAY('报错排查', '代码调试', '接口设计', '数据库优化', '部署运维', '性能优化', '日志分析', '安全加固')), 'v1.0.0', 1, 5),
+    ('education', '教育', '学习规划、课程推荐、知识讲解与题目解析，支持阶段性目标与评估。关键词：学习计划、课程、作业、题目解析、知识点、备考、学习方法、错题整理、复习策略。', JSON_OBJECT('collection', 'education', 'seed_queries', JSON_ARRAY('学习计划', '课程推荐', '题目解析', '知识点讲解', '备考策略', '错题整理', '复习方法')), 'v1.0.0', 1, 5),
+    ('productivity', '效率', '写作、总结、规划与任务管理类需求，强调结构化输出与效率提升。关键词：写作、文案、总结、计划、OKR、时间管理、流程优化、模板整理、会议纪要、复盘。', JSON_OBJECT('collection', 'productivity', 'seed_queries', JSON_ARRAY('写作润色', '总结复盘', '计划制定', '时间管理', '流程优化', '会议纪要', 'OKR制定', '模板整理')), 'v1.0.0', 1, 5)
 ON DUPLICATE KEY UPDATE
     domain_name = VALUES(domain_name),
     description = VALUES(description),
