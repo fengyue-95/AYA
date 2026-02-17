@@ -241,7 +241,7 @@ class DomainVectorUpsertTest(MySQLDaoTestCase):
             )
 
         qdrant_url = os.getenv("QDRANT_URL", "").strip()
-        collection = os.getenv("QDRANT_COLLECTION", "").strip()
+        collection = os.getenv("QDRANT_COLLECTION", "domain").strip()
         distance = os.getenv("QDRANT_DISTANCE", "Cosine").strip()
         vector_name_env = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
         if not qdrant_url or not collection:

@@ -59,7 +59,11 @@ def handle_chat(
 ) -> Tuple[str, int, int, str, str, list[str], list[str]]:
     """处理聊天请求（封装到业务处理方法）。"""
     #重点，语义拉力算法返回domain
-    domain_id = resolve_domain_for_chat(user_id, session_id, messages, domain=domain)
+    domain_id, _current_vector = resolve_domain_for_chat(
+        user_id, session_id, messages, domain=domain
+    )
+
+    # 组装 system_prompt
     system_prompt, tools, mcp_servers = _build_system_prompt(domain_id)
 
     return session_id, user_id, len(messages), domain_id, system_prompt, tools, mcp_servers

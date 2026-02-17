@@ -72,8 +72,8 @@ def resolve_domain_for_chat(
     session_id: str,
     messages: Sequence[MessageLike],
     domain: str = "default",
-) -> str:
-    """处理聊天请求并返回解析后的 domain_id。
+) -> tuple[str, list[float]]:
+    """处理聊天请求并返回解析后的 domain_id 和 current_vector。
 
     双轨存储 + 语义拉力路由：
     1) 语义轨道（Hash）：agent:session:{id}:state
@@ -85,7 +85,7 @@ def resolve_domain_for_chat(
     # 1) 归一化输入（只对最近一条用户消息）
     normalized, latest_msg = _normalize_latest_user_message(messages, domain=domain)
     if not normalized:
-        return domain or "general"
+        return domain or "general", []
 
     # 2) 初始化 Redis 客户端
     redis_semantic, redis_memory = get_redis_clients()
@@ -165,11 +165,11 @@ def resolve_domain_for_chat(
             resolved_domain_id = "general"
 
     # 预留：未来用于向量检索/Prompt 组装
-    _routing_config = domain_meta.routing_config if domain_meta else None
-    _default_prompt_version = (
-        domain_meta.default_prompt_version if domain_meta else None
-    )
-    _ = (_routing_config, _default_prompt_version)
+    # _routing_config = domain_meta.routing_config if domain_meta else None
+    # _default_prompt_version = (
+    #     domain_meta.default_prompt_version if domain_meta else None
+    # )
+    # _ = (_routing_config, _default_prompt_version)
 
     # 6.1) 全局意图写入（规则1）
     # 条件：s_offset >= 0.95 且 s_inertia <= 0.70
@@ -244,4 +244,4 @@ def resolve_domain_for_chat(
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)
 
-    return resolved_domain_id
+    return resolved_domain_id,current_vector
