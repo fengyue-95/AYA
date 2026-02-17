@@ -1,0 +1,156 @@
+"""DAO and ORM models for chat_sessions / chat_messages."""
+from __future__ import annotations
+
+import random
+import time
+from typing import Any, Iterable
+
+from sqlalchemy import BigInteger, DateTime, Integer, JSON, String, Text, func, select, update
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from dao.db import Base
+
+
+class ChatSession(Base):
+    """ORM model for chat_sessions."""
+
+    __tablename__ = "chat_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_domain: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    app_id: Mapped[str] = mapped_column(String(32), nullable=False, default="default")
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ChatMessage(Base):
+    """ORM model for chat_messages."""
+
+    __tablename__ = "chat_messages"
+
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    domain_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    extra_info: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+def _generate_message_id() -> int:
+    """生成 message_id（雪花风格：毫秒时间 + 12bit 随机尾缀）。"""
+    # 说明：不依赖外部雪花服务，保证在单机/多线程下大概率唯一
+    millis = int(time.time() * 1000)
+    suffix = random.randint(0, 4095)
+    return (millis << 12) | suffix
+
+
+class ChatSessionsDAO:
+    """DAO for chat_sessions."""
+
+    @staticmethod
+    def get_by_session_id(session: Session, session_id: str) -> ChatSession | None:
+        return session.execute(
+            select(ChatSession).where(ChatSession.session_id == session_id)
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def create(
+        session: Session,
+        session_id: str,
+        user_id: str,
+        title: str | None = None,
+        last_domain: str | None = None,
+        status: int = 1,
+        app_id: str = "default",
+    ) -> ChatSession:
+        entity = ChatSession(
+            session_id=session_id,
+            user_id=user_id,
+            title=title,
+            last_domain=last_domain,
+            status=status,
+            app_id=app_id,
+        )
+        session.add(entity)
+        session.flush()
+        return entity
+
+    @staticmethod
+    def ensure_session(
+        session: Session,
+        session_id: str,
+        user_id: str,
+        title: str | None = None,
+        last_domain: str | None = None,
+        app_id: str = "default",
+    ) -> ChatSession:
+        """确保会话存在，若不存在则创建；若存在则必要时更新。"""
+        # 1) 不存在：创建
+        existing = ChatSessionsDAO.get_by_session_id(session, session_id)
+        if existing is None:
+            return ChatSessionsDAO.create(
+                session=session,
+                session_id=session_id,
+                user_id=user_id,
+                title=title,
+                last_domain=last_domain,
+                app_id=app_id,
+            )
+
+        # 2) 已存在会话：仅在 title 为空时补齐；last_domain 有值就更新
+        updates: dict[str, Any] = {}
+        if title and not existing.title:
+            updates["title"] = title
+        if last_domain:
+            updates["last_domain"] = last_domain
+        if updates:
+            session.execute(
+                update(ChatSession)
+                .where(ChatSession.session_id == session_id)
+                .values(**updates)
+            )
+        return existing
+
+
+class ChatMessagesDAO:
+    """DAO for chat_messages."""
+
+    @staticmethod
+    def create(
+        session: Session,
+        session_id: str,
+        role: str,
+        content: str,
+        domain_id: str | None = None,
+        parent_id: int | None = None,
+        tokens: int = 0,
+        extra_info: dict[str, Any] | None = None,
+    ) -> ChatMessage:
+        entity = ChatMessage(
+            message_id=_generate_message_id(),
+            session_id=session_id,
+            role=role,
+            content=content,
+            domain_id=domain_id,
+            parent_id=parent_id,
+            tokens=tokens,
+            extra_info=extra_info,
+        )
+        session.add(entity)
+        return entity
+
+    @staticmethod
+    def create_many(session: Session, items: Iterable[ChatMessage]) -> None:
+        session.add_all(list(items))

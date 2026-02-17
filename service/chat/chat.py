@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Sequence
 
 from api.entity.chat_context import ChatContext, ChatHandleResult
+from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
 from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
 from dao.prompt_templates_dao import PromptTemplatesDAO
@@ -33,6 +34,7 @@ def _persist_assistant_reply(
     session_id: str,
     user_id: int,
     domain_id: str,
+    user_content: str,
     assistant_reply: str,
 ) -> None:
     """将 assistant 回复异步写入 Redis List 与长期记忆库。
@@ -80,6 +82,62 @@ def _persist_assistant_reply(
         )
     except Exception as exc:
         logger.warning("异步写入 assistant 到长期记忆库失败: %s", exc)
+
+    # 3) 写入数据库消息表（chat_messages）
+    try:
+        with session_scope() as session:
+            # 用户提问
+            if user_content:
+                ChatMessagesDAO.create(
+                    session=session,
+                    session_id=session_id,
+                    role="user",
+                    content=user_content,
+                    domain_id=domain_id,
+                )
+            # 助手回答
+            ChatMessagesDAO.create(
+                session=session,
+                session_id=session_id,
+                role="assistant",
+                content=assistant_reply,
+                domain_id=domain_id,
+            )
+    except Exception as exc:
+        logger.warning("异步写入 chat_messages 失败: %s", exc)
+
+
+def _get_latest_user_content(messages: Sequence[MessageLike]) -> str:
+    """获取最近一条用户消息内容（原始文本）。"""
+    if not messages:
+        return ""
+    latest_user = next(
+        (msg for msg in reversed(messages) if getattr(msg, "role", "") == "user"),
+        messages[-1],
+    )
+    return getattr(latest_user, "content", "") or ""
+
+
+def _ensure_chat_session(
+    session_id: str,
+    user_id: int,
+    title: str,
+    last_domain: str,
+) -> None:
+    """在首轮对话时创建会话记录（若已存在则仅更新必要字段）。"""
+    try:
+        app_id = os.getenv("CHAT_APP_ID", "default")
+        with session_scope() as session:
+            ChatSessionsDAO.ensure_session(
+                session=session,
+                session_id=session_id,
+                user_id=str(user_id),
+                title=title,
+                last_domain=last_domain,
+                app_id=app_id,
+            )
+    except Exception as exc:
+        logger.warning("创建/更新 chat_sessions 失败: %s", exc)
 
 
 def _resolve_prompt_template(domain_id: str):
@@ -223,11 +281,22 @@ def handle_chat(
         user_id,
         len(messages),
     )
+    # 提取最新用户消息（用于会话标题与消息落库）
+    latest_user_content = _get_latest_user_content(messages)
+
     # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
     domain_id, current_vector, s_inertia = resolve_domain_for_chat(
         user_id, session_id, messages, domain=domain
     )
     logger.info("domain resolved: domain_id=%s s_inertia=%s", domain_id, s_inertia)
+
+    # 用户第一次 chat 时创建会话记录（若已存在则忽略）
+    _ensure_chat_session(
+        session_id=session_id,
+        user_id=user_id,
+        title=latest_user_content,
+        last_domain=domain_id,
+    )
 
     # 2) 组装 system_prompt + user_template（模板来自 prompt_templates）
     system_prompt, user_template, tools, mcp_servers = _build_prompt_bundle(domain_id)
@@ -282,6 +351,7 @@ def handle_chat(
                 session_id,
                 user_id,
                 domain_id,
+                latest_user_content,
                 assistant_reply,
             )
         except Exception as exc:
