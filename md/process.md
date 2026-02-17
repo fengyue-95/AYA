@@ -193,3 +193,34 @@ flowchart TD
    - `test/chat/semantic_pull_router_test.py`
 2. `.env.example` 增加 Chat/Embedding/Qdrant 相关配置项。
 3. `process.md` 记录完整设计与实现过程。
+
+## 2026-02-17（二）
+
+今天完成的工作记录（按模块整理）：
+
+**1. 领域数据与种子配置**
+1. 扩展 `agent_domains.routing_config`，新增 `seed_queries`，作为领域向量库的多样化语义种子。
+2. 在 SQL 初始化数据中为 `general/finance/travel/weather/health/tech/education/productivity` 配置多条 `seed_queries`（JSON_ARRAY）。
+3. 丰富领域描述（description），使其可拆分为更稳定的短语样本。
+4. 更新 `prompt_templates.system_prompt` 为业务内抽象化描述，去除“你是XX助手”的刻意引导式语气。
+
+**2. 向量库写入测试（多种子）**
+1. 新增测试 `test/chat/domain_vector_upsert_test.py`。
+2. 从 `agent_domains` 全表读取数据：
+   - 优先使用 `routing_config.seed_queries`；
+   - 无种子时回退为 description 分句拆分。
+3. 每个 seed 生成独立向量点写入 Qdrant：
+   - point_id 采用 `domain.id * 1000 + idx`，避免同域多点冲突。
+   - payload 追加 `seed_text` 便于追踪。
+
+**3. 通用能力下沉到 service/common**
+1. 将 `embedding_provider.py`、`vector_search.py`、`redis_pool.py` 从 `service/chat` 迁移至 `service/common`。
+2. 业务与测试引用统一更新至 `service/common` 路径。
+
+**4. 业务路由拆分**
+1. 将 `handle_chat` 业务逻辑抽出为 `resolve_domain_for_chat`。
+2. 新文件：`service/chat/handlers/chat_domain_router.py`，封装语义路由与双轨存储完整流程。
+3. `handle_chat` 保持轻量封装，只负责调用路由方法并返回请求统计。
+
+**5. 配置注释完善**
+1. `.env.example` 为 embedding/TTL/衰减权重等配置项补充中文注释，便于交付与协作。

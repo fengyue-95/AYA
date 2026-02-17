@@ -38,20 +38,27 @@ class ChatResponse(BaseModel):
     session_id: str = Field(description="会话 ID（UUID 字符串）")
     user_id: int = Field(description="用户 ID（long）")
     message_count: int = Field(description="本次请求对话条数")
+    domain_id: str = Field(description="命中的领域 ID")
+    system_prompt: str = Field(description="组装后的 system prompt")
+    tools: list[str] = Field(description="可用工具列表")
+    mcp_servers: list[str] = Field(description="可用MCP服务列表")
 
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(payload: ChatRequest) -> ChatResponse:
     """接收聊天请求。"""
-    session_id, user_id, message_count = handle_chat(
+    session_id, user_id, message_count, domain_id, system_prompt, tools, mcp_servers = handle_chat(
         payload.user_id,
         payload.session_id,
         payload.messages,
     )
 
-
     return ChatResponse(
         session_id=session_id,
         user_id=user_id,
         message_count=message_count,
+        domain_id=domain_id,
+        system_prompt=system_prompt,
+        tools=tools,
+        mcp_servers=mcp_servers,
     )

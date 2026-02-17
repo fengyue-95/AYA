@@ -40,6 +40,8 @@ class PromptTemplate(Base):
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     user_template: Mapped[str] = mapped_column(Text, nullable=False)
+    tools: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    mcp_servers: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[DateTime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
@@ -62,6 +64,8 @@ class PromptTemplatesDAO:
         template_name: str = "default",
         status: str = "active",
         is_default: bool = False,
+        tools: list[str] | None = None,
+        mcp_servers: list[str] | None = None,
         config_json: dict[str, Any] | None = None,
     ) -> PromptTemplate:
         template = PromptTemplate(
@@ -72,6 +76,8 @@ class PromptTemplatesDAO:
             is_default=is_default,
             system_prompt=system_prompt,
             user_template=user_template,
+            tools=tools,
+            mcp_servers=mcp_servers,
             config_json=config_json,
         )
         session.add(template)
@@ -92,6 +98,19 @@ class PromptTemplatesDAO:
             select(PromptTemplate)
             .where(PromptTemplate.domain_id == domain_id)
             .where(PromptTemplate.version == version)
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def get_default_by_domain(
+        session: Session, domain_id: str
+    ) -> PromptTemplate | None:
+        return session.execute(
+            select(PromptTemplate)
+            .where(PromptTemplate.domain_id == domain_id)
+            .where(PromptTemplate.is_default.is_(True))
+            .where(PromptTemplate.status == "active")
+            .order_by(PromptTemplate.updated_at.desc())
+            .limit(1)
         ).scalar_one_or_none()
 
     @staticmethod

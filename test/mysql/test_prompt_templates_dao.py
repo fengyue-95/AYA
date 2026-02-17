@@ -38,11 +38,15 @@ class TestPromptTemplatesDAO(MySQLDaoTestCase):
             is_default=True,
             system_prompt="You are a finance assistant.",
             user_template="Question: {{input}}",
+            tools=["calculator", "web.search"],
+            mcp_servers=["notion"],
             config_json={"temperature": 0.2, "top_p": 0.9},
         )
         self.session.commit()
 
         self.assertIsNotNone(created.id)
+        self.assertEqual(created.tools, ["calculator", "web.search"])
+        self.assertEqual(created.mcp_servers, ["notion"])
 
     def test_read_template(self) -> None:
         self.require_write()

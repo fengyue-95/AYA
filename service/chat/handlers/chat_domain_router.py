@@ -237,6 +237,7 @@ def resolve_domain_for_chat(
                 session_id=session_id,
                 role=latest_msg.role,
                 content=latest_msg.content,
+                domian=resolved_domain_id,
                 max_len=history_max,
                 ttl_seconds=history_ttl,
             )
