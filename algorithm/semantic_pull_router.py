@@ -49,8 +49,9 @@ class RouterConfig:
     # 建议范围：0.80 ~ 0.88
     inertia_threshold: float = 0.82
     # 偏移阈值：当前输入与全局最优向量相似度超过该值，判定为独立意图
-    # 建议范围：0.88 ~ 0.93
-    offset_threshold: float = 0.90
+    # 高 建议范围：0.88 ~ 0.93
+    # 宽泛语义 0.85～0.88
+    offset_threshold: float = 0.85
     # 全局缓存强命中阈值：若命中且置信度超过该值，直接走全局缓存
     # 该值通常比 offset_threshold 更高，避免误命中
     global_confidence_threshold: float = 0.95
@@ -261,8 +262,6 @@ class SemanticPullRouter:
                 offset=offset,
             )
         #兜底策略为 LLM 仲裁
-
-
         return RouterDecision(
             route_type="LLM_ARBITER",
             cache_key=None,

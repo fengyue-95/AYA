@@ -403,6 +403,7 @@ def handle_chat(
         mcp_servers=mcp_servers,
         current_vector=list(current_vector),
         s_inertia=s_inertia,
+        s_offset=s_offset,
         rewrite_strategy=rewrite_result.strategy,
         standalone_query=rewrite_result.standalone_query,
         rag_docs=domain_refs,

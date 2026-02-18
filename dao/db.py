@@ -17,8 +17,8 @@ class Base(DeclarativeBase):
 
 def _build_mysql_dsn() -> str:
     user = os.getenv("MYSQL_USER", "root")
-    password = os.getenv("MYSQL_PASSWORD", "")
-    host = os.getenv("MYSQL_HOST", "127.0.0.1")
+    password = os.getenv("MYSQL_PASSWORD", "19950617")
+    host = os.getenv("MYSQL_HOST", "192.168.1.25")
     port = os.getenv("MYSQL_PORT", "3306")
     database = os.getenv("MYSQL_DB", "aya")
     charset = os.getenv("MYSQL_CHARSET", "utf8mb4")

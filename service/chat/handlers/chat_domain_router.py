@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -11,8 +12,10 @@ from typing import Protocol, Sequence
 from dotenv import load_dotenv
 
 from algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter
-from dao.agent_domains_dao import AgentDomainsDAO
+from dao.agent_domains_dao import AgentDomain, AgentDomainsDAO
 from dao.db import session_scope
+from sqlalchemy import select
+from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
 from service.chat.store import memory_store, semantic_store
@@ -85,7 +88,7 @@ def resolve_domain_for_chat(
     # 1) 归一化输入（只对最近一条用户消息）
     normalized, latest_msg = _normalize_latest_user_message(messages, domain=domain)
     if not normalized:
-        return domain or "general", [], None
+        return domain or "general", [], None, None, "NO_CACHE", "empty_input"
 
     # 2) 初始化 Redis 客户端
     redis_semantic, redis_memory = get_redis_clients()
@@ -114,6 +117,8 @@ def resolve_domain_for_chat(
     global_domain = None
     global_confidence = None
     try:
+        # 从 Redis 读取全局缓存 做一层关键词匹配
+
         # 计算全局缓存 key（基于归一化输入的 MD5）
         global_key = router.global_cache_key(normalized)
         # 从 Redis 读取全局缓存内容（可能为空）
@@ -129,7 +134,7 @@ def resolve_domain_for_chat(
 
     try:
         # 访问向量库获取全局 top1 匹配（用于计算偏移 s_offset）
-        global_match = search_global_match(current_vector,"domain")
+        global_match = search_global_match(current_vector)
     except Exception as exc:
         # 向量库异常时，降级为无 global_match
         logger.warning("向量库检索失败，跳过 global_match: %s", exc)
@@ -147,10 +152,26 @@ def resolve_domain_for_chat(
         global_cache_confidence=global_confidence,
     )
 
-    # 6.05) 解析 domain 并做默认回填（优先决策域，其次会话域，最后 general）
+    # 6.05) 兜底策略为 LLM 仲裁时，尝试用 LLM 在现有域里做选择
+    llm_domain_id = None
+    llm_reason = None
+    if decision.route_type == "LLM_ARBITER":
+        try:
+            llm_domain_id = _llm_arbiter_domain(
+                normalized=normalized,
+                session_id=session_id,
+            )
+            if llm_domain_id:
+                llm_reason = "llm_arbiter"
+        except Exception as exc:
+            logger.warning("LLM 仲裁失败，继续兜底: %s", exc)
+
+    # 6.05) 解析 domain 并做默认回填（优先 LLM 结果，其次决策域，其次会话域，最后 general）
     # - 目标：拿到 domain 元信息（routing_config / default_prompt_version）
     # - 若目标域不存在，则回退到 general
-    resolved_domain_id = decision.domain_id or state.current_domain or domain or "general"
+    resolved_domain_id = (
+        llm_domain_id or decision.domain_id or state.current_domain or domain or "general"
+    )
     domain_meta = None
     try:
         with session_scope() as session:
@@ -243,11 +264,114 @@ def resolve_domain_for_chat(
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)
 
+    reason = llm_reason or decision.reason
     return (
         resolved_domain_id,
         list(current_vector),
         decision.inertia,
         decision.offset,
         decision.route_type,
-        decision.reason,
+        reason,
     )
+
+
+def _list_active_domains() -> list[tuple[str, str, str | None]]:
+    """读取当前可用域列表（domain_id, domain_name, description）。"""
+    with session_scope() as session:
+        result = session.execute(
+            select(AgentDomain)
+            .where(AgentDomain.is_active.is_(True))
+            .order_by(AgentDomain.priority.desc(), AgentDomain.id.asc())
+        )
+        domains = list(result.scalars().all())
+    return [(item.domain_id, item.domain_name, item.description) for item in domains]
+
+
+def _extract_domain_id(raw_text: str) -> str:
+    """从 LLM 输出中提取 domain_id。"""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return ""
+
+    # 尝试解析 JSON 输出
+    try:
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            domain_value = data.get("domain_id")
+            if isinstance(domain_value, str):
+                return domain_value.strip()
+    except Exception:
+        pass
+
+    # 普通文本：取第一行，允许 "domain_id: xxx"
+    first_line = cleaned.splitlines()[0].strip()
+    if ":" in first_line:
+        first_line = first_line.split(":", 1)[1].strip()
+    return first_line.strip("`\"' ").strip()
+
+
+def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
+    """兜底策略：使用 LLM 在现有 domain 列表中做选择。"""
+    if not normalized:
+        return None
+
+    domains = _list_active_domains()
+    if not domains:
+        return None
+
+    domain_ids = {item[0] for item in domains}
+    lines = []
+    for domain_id, domain_name, desc in domains:
+        desc_text = f" - {desc}" if desc else ""
+        lines.append(f"- {domain_id}: {domain_name}{desc_text}")
+
+    system_prompt = (
+        "你是路由分类器，只能从给定 domain_id 列表中选择一个最匹配的域。"
+        "如果无法判断，返回 general。仅输出 domain_id。"
+    )
+    user_prompt = (
+        f"用户问题：{normalized}\n"
+        "可选域：\n"
+        f"{chr(10).join(lines)}\n"
+        "请输出最匹配的 domain_id："
+    )
+
+    provider = os.getenv("ROUTER_LLM_PROVIDER", "").strip().lower()
+    if not provider:
+        provider = os.getenv("REWRITE_PROVIDER", "openai").strip().lower()
+
+    if provider == "deepseek":
+        api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        base_url = os.getenv("DEEPSEEK_BASE_URL", "").strip() or None
+        model = os.getenv("ROUTER_LLM_MODEL", "").strip() or os.getenv(
+            "DEEPSEEK_MODEL", "deepseek-chat"
+        )
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
+        model = os.getenv("ROUTER_LLM_MODEL", "").strip() or os.getenv(
+            "OPENAI_MODEL", "gpt-4o-mini"
+        )
+
+    if not api_key:
+        return None
+
+    openai_client_cls = get_openai_client_class()
+    client = openai_client_cls(api_key=api_key, base_url=base_url)
+    langfuse_kwargs = build_langfuse_kwargs(client, session_id)
+
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.0,
+        max_tokens=16,
+        **langfuse_kwargs,
+    )
+    content = resp.choices[0].message.content or ""
+    candidate = _extract_domain_id(content)
+    if candidate in domain_ids:
+        return candidate
+    return None

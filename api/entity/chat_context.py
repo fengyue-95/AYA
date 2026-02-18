@@ -32,6 +32,7 @@ class ChatContext(BaseModel):
     mcp_servers: list[str] = Field(description="可用MCP服务列表")
     current_vector: list[float] = Field(description="当前输入的向量表示")
     s_inertia: float | None = Field(description="语义拉力惯性分值")
+    s_offset: float | None = Field(description="语义拉力偏移分值")
     rewrite_strategy: str = Field(description="查询重写策略（none/keyword/llm）")
     standalone_query: str = Field(description="查询压缩后的独立检索语句")
     rag_docs: list[dict] = Field(description="领域知识结构化引用（TopK）")

@@ -12,6 +12,15 @@ type ChatMessage = {
   content: string;
 };
 
+type ChatResponse = {
+  session_id: string;
+  user_id: number;
+  message_count: number;
+  context?: {
+    assistant_reply?: string;
+  };
+};
+
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
 
@@ -83,7 +92,12 @@ const sendChat = async () => {
     if (!resp.ok) {
       throw new Error(`请求失败: ${resp.status}`);
     }
+    const data = (await resp.json()) as ChatResponse;
+    const assistantReply = data.context?.assistant_reply?.trim();
     messages.value = payload.messages;
+    if (assistantReply) {
+      messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
+    }
     taskInput.value = "";
   } catch (err) {
     console.error("发送失败", err);

@@ -224,3 +224,36 @@ flowchart TD
 
 **5. 配置注释完善**
 1. `.env.example` 为 embedding/TTL/衰减权重等配置项补充中文注释，便于交付与协作。
+
+**6. Chat 链路与上下文封装**
+1. 新增 `api/entity/chat_context.py`，将大量返回字段封装为 `ChatContext/ChatHandleResult`。
+2. `api/chat.py` 响应结构收敛为 `session_id/user_id/message_count/context`。
+3. `handle_chat` 增加关键链路日志输出，便于排查与观测。
+
+**7. RAG 检索与查询压缩**
+1. 新增查询压缩链路（LLM 重写 / 关键词拼接 / 不重写），支持惯性分触发与 fallback。
+2. 增加领域知识 + 长期记忆检索，结构化引用（来源/置信度）。
+3. Prompt 组装加入权威知识、长期记忆、最近对话与当前问题。
+4. 加入冲突处理规则：长期记忆与权威知识冲突时以权威为准。
+
+**8. 决策元数据与审计**
+1. 新增 `DecisionMeta`，记录 `domain_id/s_inertia/s_offset/route_type/reason` 等字段。
+2. 追加检索统计：`hit_count/max_score/doc_ids/standalone_query/domain_hint`。
+3. 决策元数据写入 `chat_messages.extra_info` 便于审计追踪。
+
+**9. 会话与消息落库**
+1. 新增 `chat_sessions/chat_messages` ORM 与 DAO。
+2. 首次对话创建会话记录，后续更新 `last_domain` 与 `title`。
+3. LLM 回复后异步写入消息表（用户问题 + 助手回答），同时写入 Redis List 与长期记忆库。
+
+**10. 路由兜底增强**
+1. 当 fallback 为 `LLM_ARBITER` 时，基于“用户问题 + 域列表”调用 LLM 选择 domain。
+2. LLM 仲裁结果优先于传统兜底路径，失败则回退原策略。
+
+**11. Langfuse 全链路追踪**
+1. 新增 Langfuse 可选集成封装，OpenAI 兼容调用自动接入。
+2. LangChain ChatOpenAI 注入 Langfuse Callback。
+3. LLM 调用点绑定 `session_id`，支持全链路追踪。
+
+**12. 配置补充**
+1. `.env` 增加 Ollama DeepSeek-R1 备用配置（暂不启用）。
