@@ -15,7 +15,9 @@ from algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter
 from dao.agent_domains_dao import AgentDomain, AgentDomainsDAO
 from dao.db import session_scope
 from sqlalchemy import select
-from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from service.common.langchain_factory import build_chat_llm
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
 from service.chat.store import memory_store, semantic_store
@@ -102,7 +104,7 @@ def resolve_domain_for_chat(
 
     # 4) 生成当前输入【最近一句话的向量】向量（优先真实 Embedding，失败则回退到 hashing）
     try:
-        current_vector = get_embedding(normalized)
+        current_vector = get_embedding(normalized, session_id=session_id)
         if not current_vector:
             raise RuntimeError("embedding 为空")
     except Exception as exc:
@@ -356,21 +358,31 @@ def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
     if not api_key:
         return None
 
-    openai_client_cls = get_openai_client_class()
-    client = openai_client_cls(api_key=api_key, base_url=base_url)
-    langfuse_kwargs = build_langfuse_kwargs(client, session_id)
-
-    resp = client.chat.completions.create(
+    llm = build_chat_llm(
         model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
+        api_key=api_key,
+        base_url=base_url,
         temperature=0.0,
         max_tokens=16,
-        **langfuse_kwargs,
+        session_id=session_id,
     )
-    content = resp.choices[0].message.content or ""
+    if llm is None:
+        return None
+
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", system_prompt),
+            ("user", "{user_prompt}"),
+        ]
+    )
+    chain = prompt | llm | StrOutputParser()
+    # Langfuse v3 需要使用 langfuse_session_id 才能写入顶层 session_id
+    config = (
+        {"metadata": {"langfuse_session_id": session_id, "session_id": session_id}}
+        if session_id
+        else None
+    )
+    content = chain.invoke({"user_prompt": user_prompt}, config=config) or ""
     candidate = _extract_domain_id(content)
     if candidate in domain_ids:
         return candidate

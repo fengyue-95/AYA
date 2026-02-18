@@ -75,11 +75,11 @@ class SmartInputNormalizer:
 
 
 # --- 测试 ---
-normalizer = SmartInputNormalizer()
-
-# 场景：财务领域，用户输入了错别字
-raw_input = "请问 帮我开一张发漂 嘛？"
-norm_result = normalizer.normalize(raw_input, domain="finance")
-
-print(f"原始: {raw_input}")
-print(f"归一化 (Finance): {norm_result}")  # 预期输出: "开 一张 发票"
+# normalizer = SmartInputNormalizer()
+#
+# # 场景：财务领域，用户输入了错别字
+# raw_input = "请问 帮我开一张发漂 嘛？"
+# norm_result = normalizer.normalize(raw_input, domain="finance")
+#
+# print(f"原始: {raw_input}")
+# print(f"归一化 (Finance): {norm_result}")  # 预期输出: "开 一张 发票"

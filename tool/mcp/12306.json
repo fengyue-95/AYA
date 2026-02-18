@@ -1,0 +1,10 @@
+{
+  "server_id": "12306",
+  "transport": "stdio",
+  "command": "uv",
+  "args": ["run", "python", "-m", "mcp_12306.cli"],
+  "cwd": "/Users/fengyue/PycharmProjects/remote_mcp_server/mcp-server-12306",
+  "timeout": 15,
+  "tools": [],
+  "comment": "12306 MCP（stdio），需在 cwd 目录下存在 mcp_12306.cli 模块。"
+}

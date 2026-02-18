@@ -13,7 +13,7 @@ from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
 from dao.prompt_templates_dao import PromptTemplatesDAO
 from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
-from service.chat.llm_generation import generate_answer
+from service.chat.llm_generation import generate_answer, generate_answer_with_tools
 from service.chat.rag_pipeline import (
     build_llm_rewriter_from_env,
     retrieve_rag_context,
@@ -21,6 +21,7 @@ from service.chat.rag_pipeline import (
 from service.chat.store import memory_store
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
+from service.common.langchain_tool_loader import build_langchain_toolset
 from service.common.vector_search import upsert_user_memory
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def _persist_assistant_reply(
 
     # 2) 写入长期记忆向量库（Qdrant）：用于后续跨轮次检索
     try:
-        reply_vector = get_embedding(assistant_reply)
+        reply_vector = get_embedding(assistant_reply, session_id=session_id)
         payload = {
             "text": assistant_reply,
             "role": "assistant",
@@ -320,6 +321,16 @@ def handle_chat(
         len(tools),
         len(mcp_servers),
     )
+    # 动态加载本次请求可用工具集合（本地工具 + MCP 服务）
+    # 根据模板配置动态加载本次请求可用工具（本地 + MCP）
+    tool_bundle = build_langchain_toolset(tools, mcp_servers, session_id=session_id)
+    runtime_tools = tool_bundle.all_tools
+    logger.info(
+        "runtime tools loaded: total=%d local=%d mcp=%d",
+        len(runtime_tools),
+        len(tool_bundle.local_tools),
+        len(tool_bundle.mcp_tools),
+    )
 
     # 3) 领域关键词（用于关键词拼接重写）
     domain_hint = _build_domain_hint(domain_id)
@@ -336,6 +347,7 @@ def handle_chat(
         domain_hint=domain_hint,
         s_inertia=s_inertia,
         rewriter=rewriter,
+        session_id=session_id,
     )
     logger.info(
         "rag retrieved: strategy=%s domain_docs=%d memory_docs=%d",
@@ -354,7 +366,16 @@ def handle_chat(
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
     # 7) 最终调用 LLM 生成回答（system_prompt + user_prompt）
-    assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
+    # 若存在工具，走带工具调用的 LLM；否则走普通生成
+    if runtime_tools:
+        assistant_reply = generate_answer_with_tools(
+            system_prompt,
+            user_prompt,
+            runtime_tools,
+            session_id=session_id,
+        )
+    else:
+        assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
     logger.info("assistant reply generated: length=%d", len(assistant_reply))
 
     # 8) 构建决策元数据（便于观测与审计）

@@ -12,12 +12,14 @@ import logging
 import os
 from typing import Any, Callable, Iterable, Sequence
 
-from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
 from algorithm.query_rewrite_common import RewriteResult
 from algorithm.query_rewrite_keyword import rewrite_with_keyword
 from algorithm.query_rewrite_llm import rewrite_with_llm
 from service.common.embedding_provider import get_embedding
+from service.common.langchain_factory import build_chat_llm
 from service.common.vector_search import search_domain_knowledge, search_user_memory
 from tool.InputNormalizer import SmartInputNormalizer
 
@@ -79,8 +81,24 @@ def build_llm_rewriter_from_env(
         return None
 
     logger.info("rag_pipeline: LLM 重写器启用 provider=%s model=%s", provider or "openai", model)
-    openai_client_cls = get_openai_client_class()
-    client = openai_client_cls(api_key=api_key, base_url=base_url)
+    llm = build_chat_llm(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        temperature=0.2,
+        max_tokens=64,
+        session_id=session_id,
+    )
+    if llm is None:
+        return None
+
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", _REWRITE_SYSTEM_PROMPT),
+            ("user", "{user_prompt}"),
+        ]
+    )
+    chain = prompt | llm | StrOutputParser()
 
     def _rewriter(history_snapshot: str, norm_input: str) -> str:
         """调用轻量模型进行查询重写。"""
@@ -91,20 +109,15 @@ def build_llm_rewriter_from_env(
             f"最新问题：{norm_input}\n"
             "输出查询："
         )
-        # 这里使用 OpenAI 兼容接口（DeepSeek/OpenAI 均可）
-        langfuse_kwargs = build_langfuse_kwargs(client, session_id)
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _REWRITE_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.2,
-            max_tokens=64,
-            **langfuse_kwargs,
+        # Langfuse v3 需要使用 metadata.langfuse_session_id 才会落到顶层 session_id
+        # 同时保留 session_id 作为业务侧调试字段。
+        config = (
+            {"metadata": {"langfuse_session_id": session_id, "session_id": session_id}}
+            if session_id
+            else None
         )
-        content = resp.choices[0].message.content or ""
-        return content.strip()
+        content = chain.invoke({"user_prompt": user_prompt}, config=config)
+        return (content or "").strip()
 
     return _rewriter
 
@@ -238,6 +251,7 @@ def retrieve_rag_context(
     domain_hint: str,
     s_inertia: float | None = None,
     rewriter: Callable[[str, str], str] | None = None,
+    session_id: str | None = None,
     top_k: int = 3,
 ) -> tuple[RewriteResult, list[dict[str, Any]], list[dict[str, Any]]]:
     """执行“查询压缩 + 向量检索”完整链路。
@@ -283,7 +297,7 @@ def retrieve_rag_context(
         logger.info("rag_pipeline: 复用 current_vector 进行检索")
     else:
         try:
-            query_vector = get_embedding(standalone_query)
+            query_vector = get_embedding(standalone_query, session_id=session_id)
             logger.info("rag_pipeline: 重新向量化 standalone_query 完成")
         except Exception:
             # 向量化失败时降级到 current_vector（可能为空）

@@ -1,0 +1,12 @@
+{
+  "server_id": "amap-maps",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@amap/amap-maps-mcp-server"],
+  "env": {
+    "AMAP_MAPS_API_KEY": "a59b7d12b4c4fed7e18fae2b835fd0ec"
+  },
+  "timeout": 15,
+  "tools": [],
+  "comment": "高德地图 MCP（stdio）。tools 为空时代表工具列表由服务端自描述。"
+}

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Dict
 
 
 def _langfuse_enabled() -> bool:
@@ -15,6 +15,29 @@ def _langfuse_enabled() -> bool:
     return bool(
         os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")
     )
+
+
+_LANGFUSE_CLIENT: Any | None = None
+
+
+def _get_langfuse_client() -> Any | None:
+    """获取 Langfuse 客户端（惰性初始化）。"""
+    global _LANGFUSE_CLIENT
+    if _LANGFUSE_CLIENT is not None:
+        return _LANGFUSE_CLIENT
+    if not _langfuse_enabled():
+        return None
+    try:
+        from langfuse import Langfuse  # type: ignore
+
+        _LANGFUSE_CLIENT = Langfuse(
+            public_key=os.getenv("LANGFUSE_PUBLIC_KEY"),
+            secret_key=os.getenv("LANGFUSE_SECRET_KEY"),
+            host=os.getenv("LANGFUSE_BASE_URL"),
+        )
+        return _LANGFUSE_CLIENT
+    except Exception:
+        return None
 
 
 def get_openai_client_class() -> type:
@@ -38,15 +61,32 @@ def get_openai_client_class() -> type:
         return OpenAI
 
 
-def get_langchain_callback() -> Any | None:
+def get_langchain_callback(session_id: str | None = None) -> Any | None:
     """获取 Langfuse LangChain 回调（用于 ChatOpenAI 等组件）。"""
     if not _langfuse_enabled():
         return None
 
     try:
         from langfuse.langchain import CallbackHandler  # type: ignore
+        import inspect
 
-        return CallbackHandler()
+        # 优先向回调注入 session_id（若 SDK 支持）
+        kwargs = {}
+        try:
+            signature = inspect.signature(CallbackHandler)
+            if session_id and "session_id" in signature.parameters:
+                kwargs["session_id"] = session_id
+        except Exception:
+            # 解析失败时保持空参数
+            pass
+        handler = CallbackHandler(**kwargs)
+        # 兜底：若回调实例暴露 session_id 属性，则显式赋值
+        if session_id and hasattr(handler, "session_id"):
+            try:
+                setattr(handler, "session_id", session_id)
+            except Exception:
+                pass
+        return handler
     except Exception:
         return None
 
@@ -60,3 +100,92 @@ def build_langfuse_kwargs(client: Any, session_id: str | None) -> dict[str, Any]
         return {}
     # Langfuse OpenAI wrapper 支持 session_id 作为追踪字段
     return {"session_id": session_id}
+
+
+def log_tool_call(
+    *,
+    session_id: str | None,
+    tool_name: str,
+    tool_source: str,
+    tool_server_id: str | None,
+    tool_args: Dict[str, Any],
+    tool_result: Any,
+    error: str | None = None,
+) -> None:
+    """记录工具调用到 Langfuse（失败静默）。"""
+    if not session_id:
+        return
+    client = _get_langfuse_client()
+    if client is None:
+        return
+
+    metadata = {
+        "tool_name": tool_name,
+        "tool_source": tool_source,
+        "tool_server_id": tool_server_id,
+    }
+    if error:
+        metadata["error"] = error
+
+    try:
+        trace = client.trace(
+            name="tool_call",
+            session_id=session_id,
+            input=tool_args,
+            output=tool_result,
+            metadata=metadata,
+        )
+        # 如果 SDK 支持 event/span，则做一次补充埋点
+        if hasattr(trace, "event"):
+            trace.event(
+                name="tool_call",
+                input=tool_args,
+                output=tool_result,
+                metadata=metadata,
+            )
+    except Exception:
+        # 失败不影响主流程
+        return
+
+
+def log_embedding_call(
+    *,
+    session_id: str | None,
+    provider: str,
+    model: str,
+    input_text: str,
+    vector_dim: int | None,
+    error: str | None = None,
+) -> None:
+    """记录 embedding 调用到 Langfuse（失败静默）。"""
+    if not session_id:
+        return
+    client = _get_langfuse_client()
+    if client is None:
+        return
+
+    metadata = {
+        "provider": provider,
+        "model": model,
+        "vector_dim": vector_dim,
+    }
+    if error:
+        metadata["error"] = error
+
+    try:
+        trace = client.trace(
+            name="embedding_call",
+            session_id=session_id,
+            input={"text": input_text},
+            output={"vector_dim": vector_dim},
+            metadata=metadata,
+        )
+        if hasattr(trace, "event"):
+            trace.event(
+                name="embedding_call",
+                input={"text": input_text},
+                output={"vector_dim": vector_dim},
+                metadata=metadata,
+            )
+    except Exception:
+        return

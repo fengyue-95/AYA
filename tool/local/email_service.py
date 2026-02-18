@@ -5,6 +5,8 @@ from email.utils import getaddresses
 from pathlib import Path
 from typing import Iterable, Optional
 
+from service.common.tool_loader import ToolSpec
+
 try:
     from mcp.server.fastmcp import FastMCP
 except ModuleNotFoundError:  # Allows importing this module in minimal envs (e.g. unit tests)
@@ -61,6 +63,71 @@ class EmailService:
 
             _send_via_smtp(msg, settings, recipients=all_recipients)
             return f"邮件发送成功：{', '.join(all_recipients)}"
+
+
+def send_email_tool(
+    to: str,
+    subject: str,
+    content: str,
+    attachment_paths: Optional[list[str]] = None,
+    cc: Optional[str] = None,
+    bcc: Optional[str] = None,
+    provider: Optional[str] = None,
+) -> dict:
+    """本地工具：发送邮件（同步）。
+
+    说明：
+    - 该方法用于 OpenAI tools 调用（同步执行）
+    - 失败返回 error 字段，避免抛异常打断主流程
+    """
+    if not subject or not content:
+        return {"error": "参数错误：subject/content 不能为空。"}
+
+    to_list = _parse_recipients(to)
+    cc_list = _parse_recipients(cc or "")
+    bcc_list = _parse_recipients(bcc or "")
+    all_recipients = _dedupe_preserve_order([*to_list, *cc_list, *bcc_list])
+    if not all_recipients:
+        return {"error": "参数错误：收件人不能为空（to/cc/bcc 至少一个）。"}
+
+    settings = _resolve_smtp_settings(provider_override=provider)
+    msg = _build_message(
+        sender=settings["from_addr"],
+        to=to_list,
+        cc=cc_list,
+        subject=subject,
+        content=content,
+        attachment_paths=attachment_paths or [],
+    )
+    _send_via_smtp(msg, settings, recipients=all_recipients)
+    return {"status": "ok", "recipients": all_recipients}
+
+
+TOOL_SPECS = [
+    ToolSpec(
+        name="send_email",
+        description="发送邮件（支持附件）。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "收件人（支持逗号/分号分隔）"},
+                "subject": {"type": "string", "description": "邮件主题"},
+                "content": {"type": "string", "description": "邮件正文"},
+                "attachment_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "附件路径列表",
+                },
+                "cc": {"type": "string", "description": "抄送（可选）"},
+                "bcc": {"type": "string", "description": "密送（可选）"},
+                "provider": {"type": "string", "description": "SMTP 提供商（可选）"},
+            },
+            "required": ["to", "subject", "content"],
+            "additionalProperties": False,
+        },
+        handler=send_email_tool,
+    )
+]
 
 
 def _resolve_smtp_settings(provider_override: Optional[str] = None) -> dict:
