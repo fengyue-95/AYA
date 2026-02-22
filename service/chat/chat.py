@@ -234,43 +234,56 @@ def _format_refs(refs: list[dict]) -> str:
 
 
 def _build_augmented_user_prompt(
-    user_template: str,
-    standalone_query: str,
-    domain_refs: list[dict],
-    memory_refs: list[dict],
-    history_snapshot: list[str],
+        user_template: str,
+        standalone_query: str,
+        domain_refs: list[dict],
+        memory_refs: list[dict],
+        history_snapshot: list[str],
 ) -> str:
-    """将 RAG 召回结果直接拼入用户 Prompt 模板。
+    """将 RAG 召回结果与对话上下文深度融合。
 
-    输出结构：
-    - 权威知识（带来源/置信度）
-    - 长期记忆（带来源/置信度）
-    - 冲突处理规则（权威优先）
-    - 最近对话
-    - 当前问题
+    优化重点：
+    1. 引入“上下文约束”：强制 LLM 关注近期对话中的用户偏好。
+    2. 区分“重写问题”与“原始语境”：防止 LLM 丢掉对话的语气。
     """
     blocks: list[str] = []
-    # 1) 权威知识（领域知识库）
+
+    # 1. 约束指令（最核心的逻辑引导）
+    blocks.append(
+        "### 任务指令\n"
+        "请结合以下提供的【参考资料】与【近期对话】回答用户的【当前问题】。\n"
+        "1. 如果【近期对话】中用户提到了特定的偏好、禁忌或之前讨论过的细节，回答时必须优先参考这些细节。\n"
+        "2. 若【参考资料】与【近期对话】的最新事实冲突，请以【参考资料】为准，但需委婉说明原因。"
+    )
+
+    # 2. 权威知识与长期记忆（知识层）
     domain_block = _format_refs(domain_refs)
     if domain_block:
-        blocks.append(f"【权威知识】\n{domain_block}")
-    # 2) 长期记忆（用户历史）
+        blocks.append(f"### 权威知识 (RAG)\n{domain_block}")
+
     memory_block = _format_refs(memory_refs)
     if memory_block:
-        blocks.append(f"【长期记忆】\n{memory_block}")
-        blocks.append("【冲突处理规则】\n若长期记忆与权威知识冲突，请以权威知识为准，并提醒用户政策已更新。")
-    # 3) 最近对话（增强语境）
-    if history_snapshot:
-        blocks.append("【最近对话】\n" + "\n".join(history_snapshot))
-    # 4) 当前问题（standalone_query 是压缩后的检索问题）
-    blocks.append(f"【当前问题】\n{standalone_query}")
+        blocks.append(f"### 长期记忆 (用户历史背景)\n{memory_block}")
 
-    merged = "\n\n".join(blocks)
+    # 3. 近期对话（即时语境层 - 这是“记忆回答”的关键）
+    if history_snapshot:
+        # 这里给模型一个清晰的对话流视图
+        history_text = "\n".join(history_snapshot)
+        blocks.append(f"### 近期对话 (短期记忆)\n{history_text}")
+
+    # 4. 当前意图（输入层）
+    # 注意：这里我们明确告诉模型，这是根据上下文整理出的真实意图
+    blocks.append(f"### 用户当前真实意图\n{standalone_query}")
+
+    # 组装
+    merged_context = "\n\n".join(blocks)
+
+    # 模板填充逻辑
     if "{{input}}" in user_template:
-        return user_template.replace("{{input}}", merged)
-    if user_template:
-        return f"{user_template}\n{merged}"
-    return merged
+        return user_template.replace("{{input}}", merged_context)
+
+    # 如果没有占位符，建议将 merged_context 放在前面，user_template 放在最后（通常 user_template 包含“请回答：”等指令）
+    return f"{merged_context}\n\n{user_template or '请根据以上信息给出专业回答：'}"
 
 def handle_chat(
     user_id: int,

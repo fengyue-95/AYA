@@ -136,7 +136,7 @@ def resolve_domain_for_chat(
 
     try:
         # 访问向量库获取全局 top1 匹配（用于计算偏移 s_offset）
-        global_match = search_global_match(current_vector)
+        global_match = search_global_match(current_vector,"domain")
     except Exception as exc:
         # 向量库异常时，降级为无 global_match
         logger.warning("向量库检索失败，跳过 global_match: %s", exc)
