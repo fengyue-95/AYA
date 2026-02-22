@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 const taskInput = ref("");
 const currentSessionId = ref<string | null>(null);
@@ -12,17 +12,93 @@ type ChatMessage = {
   content: string;
 };
 
-type ChatResponse = {
-  session_id: string;
-  user_id: number;
-  message_count: number;
-  context?: {
-    assistant_reply?: string;
-  };
+type AgentStepRecord = {
+  step: number;
+  command: string;
+  action: string;
+  success: boolean;
+  message: string;
+  page_changed: boolean;
+  before_url: string;
+  after_url: string;
+  reflection_hint_used: boolean;
 };
+
+type AgentRunResult = {
+  status: string;
+  answer: string | null;
+  steps: number;
+  history: AgentStepRecord[];
+  negative_memory: string[];
+};
+
+type AgentWsStatusEvent = {
+  type: "status";
+  status: string;
+  message?: string;
+};
+
+type AgentWsStepEvent = {
+  type: "step";
+  step: number;
+  command: string;
+  action: string;
+  success: boolean;
+  message: string;
+  page_changed: boolean;
+  before_url: string;
+  after_url: string;
+  reflection_hint_used: boolean;
+};
+
+type AgentWsFrameEvent = {
+  type: "frame";
+  step: number;
+  image_base64: string;
+  url?: string;
+};
+
+type AgentWsDoneEvent = {
+  type: "done";
+  result: AgentRunResult;
+};
+
+type AgentWsEvent = AgentWsStatusEvent | AgentWsStepEvent | AgentWsFrameEvent | AgentWsDoneEvent;
 
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
+
+const browserPanelOpen = ref(false);
+const browserAgentGoal = ref("我想知道 playwright 的安装方式");
+const browserAgentUseStartUrl = ref(false);
+const browserAgentStartUrl = ref("https://playwright.dev");
+const browserAgentMaxSteps = ref(15);
+const browserAgentHeadless = ref(true);
+const browserAgentKeepWindowSeconds = ref(1);
+const browserAgentRunning = ref(false);
+const browserAgentStatus = ref("idle");
+const browserAgentError = ref("");
+const browserAgentFrame = ref<string | null>(null);
+const browserAgentLogs = ref<AgentStepRecord[]>([]);
+const browserAgentResult = ref<AgentRunResult | null>(null);
+const browserAgentSocket = ref<WebSocket | null>(null);
+const browserAgentStartedFromChat = ref(false);
+
+const wsEndpoint = computed(() => {
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${window.location.host}/ws/playwright-agent`;
+});
+
+const currentPreviewUrl = computed(() => {
+  const logs = browserAgentLogs.value;
+  if (logs.length > 0) {
+    return logs[logs.length - 1].after_url;
+  }
+  if (browserAgentUseStartUrl.value && browserAgentStartUrl.value.trim()) {
+    return browserAgentStartUrl.value.trim();
+  }
+  return "自动从搜索页起步";
+});
 
 const createSession = async () => {
   if (creatingSession.value) {
@@ -54,16 +130,12 @@ const createSession = async () => {
   }
 };
 
-onMounted(() => {
-  if (!currentSessionId.value) {
-    createSession();
+const appendAssistantMessage = (content: string) => {
+  const text = content.trim();
+  if (!text) {
+    return;
   }
-});
-
-const ensureSession = async () => {
-  if (!currentSessionId.value) {
-    await createSession();
-  }
+  messages.value = [...messages.value, { role: "assistant", content: text }];
 };
 
 const sendChat = async () => {
@@ -73,31 +145,10 @@ const sendChat = async () => {
   }
   sending.value = true;
   try {
-    await ensureSession();
-    if (!currentSessionId.value) {
-      throw new Error("会话未初始化");
-    }
-    const payload = {
-      user_id: currentUserId.value ?? 19950617,
-      session_id: currentSessionId.value,
-      messages: [...messages.value, { role: "user", content }],
-    };
-    const resp = await fetch("/api/chat", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      throw new Error(`请求失败: ${resp.status}`);
-    }
-    const data = (await resp.json()) as ChatResponse;
-    const assistantReply = data.context?.assistant_reply?.trim();
-    messages.value = payload.messages;
-    if (assistantReply) {
-      messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
-    }
+    messages.value = [...messages.value, { role: "user", content }];
+    // 当前阶段：聊天发送后默认直接触发浏览器 Agent 执行。
+    // 后续可在这里加入“是否需要工具调用”的判断分流逻辑。
+    startBrowserAgent(content, true);
     taskInput.value = "";
   } catch (err) {
     console.error("发送失败", err);
@@ -105,6 +156,161 @@ const sendChat = async () => {
     sending.value = false;
   }
 };
+
+const resetBrowserAgentRuntime = () => {
+  browserAgentStatus.value = "idle";
+  browserAgentError.value = "";
+  browserAgentFrame.value = null;
+  browserAgentLogs.value = [];
+  browserAgentResult.value = null;
+};
+
+const autoCloseBrowserPanelAfterFinish = () => {
+  browserPanelOpen.value = false;
+  if (browserAgentSocket.value) {
+    browserAgentSocket.value.close();
+    browserAgentSocket.value = null;
+  }
+};
+
+const stopBrowserAgent = () => {
+  if (browserAgentSocket.value) {
+    browserAgentSocket.value.close();
+    browserAgentSocket.value = null;
+  }
+  browserAgentRunning.value = false;
+  browserAgentStartedFromChat.value = false;
+};
+
+const handleBrowserAgentEvent = (event: AgentWsEvent) => {
+  if (event.type === "status") {
+    browserAgentStatus.value = event.status;
+    if (event.status === "running") {
+      browserAgentRunning.value = true;
+    }
+    if (event.status === "error") {
+      browserAgentRunning.value = false;
+      const rawMessage = event.message || "浏览器任务执行失败";
+      browserAgentError.value = rawMessage.includes("Target page, context or browser has been closed")
+        ? "浏览器页面已关闭，任务已中断。"
+        : rawMessage;
+      if (browserAgentStartedFromChat.value) {
+        appendAssistantMessage(`浏览器任务失败：${browserAgentError.value}`);
+        browserAgentStartedFromChat.value = false;
+      }
+      autoCloseBrowserPanelAfterFinish();
+    }
+    if (event.status === "done") {
+      browserAgentRunning.value = false;
+    }
+    return;
+  }
+
+  if (event.type === "step") {
+    browserAgentLogs.value = [...browserAgentLogs.value, event];
+    return;
+  }
+
+  if (event.type === "frame") {
+    browserAgentFrame.value = `data:image/jpeg;base64,${event.image_base64}`;
+    return;
+  }
+
+  browserAgentResult.value = event.result;
+  browserAgentRunning.value = false;
+  if (browserAgentStartedFromChat.value) {
+    const answer = event.result.answer || "浏览器任务已结束，但未生成最终答案。";
+    appendAssistantMessage(answer);
+    browserAgentStartedFromChat.value = false;
+  }
+  autoCloseBrowserPanelAfterFinish();
+};
+
+const startBrowserAgent = (goalInput?: string, startedFromChat = false) => {
+  const goal = (goalInput ?? browserAgentGoal.value).trim();
+  if (!goal) {
+    return;
+  }
+  if (browserAgentRunning.value) {
+    stopBrowserAgent();
+  }
+  browserAgentGoal.value = goal;
+  browserAgentStartedFromChat.value = startedFromChat;
+  resetBrowserAgentRuntime();
+  browserPanelOpen.value = true;
+
+  const socket = new WebSocket(wsEndpoint.value);
+  browserAgentSocket.value = socket;
+
+  socket.onopen = () => {
+    // 聊天自动触发时，强制使用无头模式，避免弹出真实浏览器窗口。
+    const requestHeadless = startedFromChat ? true : browserAgentHeadless.value;
+    // 聊天自动触发时不额外保留浏览器窗口。
+    const keepWindowSeconds = startedFromChat ? 0 : browserAgentKeepWindowSeconds.value;
+    const payload: Record<string, unknown> = {
+      type: "start",
+      goal,
+      max_steps: browserAgentMaxSteps.value,
+      headless: requestHeadless,
+      keep_window_open_seconds: keepWindowSeconds,
+      use_stealth: true,
+      use_human_like: true,
+      min_action_delay_seconds: 1.0,
+      max_action_delay_seconds: 3.0,
+    };
+
+    const startUrl = browserAgentStartUrl.value.trim();
+    if (browserAgentUseStartUrl.value && startUrl) {
+      payload.start_url = startUrl;
+    } else {
+      payload.search_fallback = true;
+    }
+    socket.send(JSON.stringify(payload));
+  };
+
+  socket.onmessage = (messageEvent: MessageEvent<string>) => {
+    try {
+      const data = JSON.parse(messageEvent.data) as AgentWsEvent;
+      handleBrowserAgentEvent(data);
+    } catch (error) {
+      browserAgentError.value = `WebSocket 消息解析失败: ${String(error)}`;
+      browserAgentRunning.value = false;
+    }
+  };
+
+  socket.onerror = () => {
+    browserAgentError.value = "WebSocket 连接异常";
+    browserAgentRunning.value = false;
+    if (browserAgentStartedFromChat.value) {
+      appendAssistantMessage(browserAgentError.value);
+      browserAgentStartedFromChat.value = false;
+    }
+  };
+
+  socket.onclose = () => {
+    browserAgentSocket.value = null;
+    browserAgentRunning.value = false;
+  };
+};
+
+const openBrowserPanel = () => {
+  browserPanelOpen.value = true;
+};
+
+const closeBrowserPanel = () => {
+  browserPanelOpen.value = false;
+  stopBrowserAgent();
+};
+
+onMounted(() => {
+  if (!currentSessionId.value) {
+    createSession();
+  }
+});
+
+onBeforeUnmount(() => {
+  stopBrowserAgent();
+});
 </script>
 
 <template>
@@ -156,19 +362,24 @@ const sendChat = async () => {
 
     </aside>
 
-    <main class="main">
+    <main class="main" :class="{ 'with-agent': browserPanelOpen }">
       <header class="topbar">
         <div class="top-left">
           <span class="plan-name">AYA 1.6 Lite</span>
           <span class="chev">▾</span>
         </div>
         <div class="top-actions">
+          <button class="agent-launch-btn" @click="openBrowserPanel">
+            浏览器预览
+          </button>
           <button class="icon-btn circle">🔔</button>
           <div class="credit-pill">✦ 1,230</div>
           <div class="avatar">月</div>
         </div>
       </header>
 
+      <div class="workspace" :class="{ 'with-agent': browserPanelOpen }">
+      <div class="workspace-main">
       <div class="main-center" :class="{ active: hasMessages }">
         <section v-if="!hasMessages" class="hero">
           <div class="hero-badge">
@@ -272,7 +483,128 @@ const sendChat = async () => {
           </div>
         </section>
       </div>
+      </div>
 
+      <aside v-if="browserPanelOpen" class="agent-drawer">
+        <div class="agent-panel">
+          <div class="agent-panel-head">
+            <div>
+              <div class="agent-panel-title">Playwright 实时操作面板</div>
+              <div class="agent-panel-subtitle">
+                状态：{{ browserAgentStatus }}
+              </div>
+            </div>
+            <button class="icon-btn" @click="closeBrowserPanel">
+              关闭
+            </button>
+          </div>
+
+          <div class="agent-form">
+            <label class="agent-field">
+              <span>任务目标</span>
+              <textarea v-model="browserAgentGoal" rows="2" />
+            </label>
+
+            <div class="agent-form-row">
+              <label class="agent-check">
+                <input v-model="browserAgentUseStartUrl" type="checkbox" />
+                <span>指定 start_url</span>
+              </label>
+              <label class="agent-check">
+                <input v-model="browserAgentHeadless" type="checkbox" />
+                <span>无头模式</span>
+              </label>
+            </div>
+
+            <label v-if="browserAgentUseStartUrl" class="agent-field">
+              <span>起始页面</span>
+              <input
+                v-model="browserAgentStartUrl"
+                type="text"
+                placeholder="https://playwright.dev"
+              />
+            </label>
+
+            <div class="agent-form-row">
+              <label class="agent-field slim">
+                <span>最大步数</span>
+                <input v-model.number="browserAgentMaxSteps" type="number" min="1" max="100" />
+              </label>
+              <label class="agent-field slim">
+                <span>保留窗口秒数</span>
+                <input
+                  v-model.number="browserAgentKeepWindowSeconds"
+                  type="number"
+                  min="0"
+                  max="600"
+                />
+              </label>
+              <div class="agent-actions">
+                <button
+                  class="agent-run-btn"
+                  :disabled="browserAgentRunning || !browserAgentGoal.trim()"
+                  @click="startBrowserAgent"
+                >
+                  {{ browserAgentRunning ? "执行中..." : "开始执行" }}
+                </button>
+                <button
+                  class="agent-stop-btn"
+                  :disabled="!browserAgentRunning"
+                  @click="stopBrowserAgent"
+                >
+                  停止
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="agent-content">
+            <div class="agent-view">
+              <div class="agent-view-url">{{ currentPreviewUrl }}</div>
+              <div class="agent-view-body">
+                <img
+                  v-if="browserAgentFrame"
+                  :src="browserAgentFrame"
+                  alt="playwright browser preview"
+                />
+                <div v-else class="agent-view-placeholder">
+                  等待浏览器画面...
+                </div>
+              </div>
+            </div>
+
+            <div class="agent-log">
+              <div class="agent-log-title">步骤轨迹</div>
+              <div class="agent-log-list">
+                <div
+                  v-for="item in browserAgentLogs"
+                  :key="`agent-step-${item.step}`"
+                  class="agent-log-item"
+                  :class="{ fail: !item.success }"
+                >
+                  <div class="agent-log-line">
+                    <strong>#{{ item.step }}</strong>
+                    <span>{{ item.action }}</span>
+                  </div>
+                  <div class="agent-log-meta">
+                    {{ item.message }}
+                  </div>
+                  <div class="agent-log-meta">
+                    {{ item.after_url }}
+                  </div>
+                </div>
+              </div>
+              <div v-if="browserAgentResult?.answer" class="agent-answer">
+                {{ browserAgentResult.answer }}
+              </div>
+              <div v-if="browserAgentError" class="agent-error">
+                {{ browserAgentError }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+      </div>
     </main>
   </div>
 </template>
@@ -397,6 +729,7 @@ const sendChat = async () => {
 }
 
 .main {
+  --agent-drawer-width: min(980px, 54vw);
   padding: 22px 42px 36px;
   display: flex;
   flex-direction: column;
@@ -413,6 +746,22 @@ const sendChat = async () => {
   top: 22px;
   left: 42px;
   right: 42px;
+}
+
+.main.with-agent .topbar {
+  right: calc(42px + var(--agent-drawer-width));
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.workspace-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .top-left {
@@ -690,6 +1039,296 @@ const sendChat = async () => {
   align-items: center;
   gap: 6px;
   box-shadow: var(--shadow-mini);
+}
+
+.agent-launch-btn {
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  background: linear-gradient(135deg, #0e2d5c, #2268cc);
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.agent-drawer {
+  flex: 0 0 var(--agent-drawer-width);
+  width: var(--agent-drawer-width);
+  min-width: 360px;
+  max-width: 980px;
+  border-left: 1px solid rgba(33, 82, 150, 0.24);
+  box-shadow: -18px 0 40px rgba(12, 24, 46, 0.2);
+  animation: agentDrawerIn 0.22s ease-out;
+}
+
+.agent-panel {
+  width: 100%;
+  height: calc(100vh - 22px - 36px);
+  max-height: none;
+  background: linear-gradient(165deg, #f9fbff 0%, #f2f6ff 48%, #f7f7fa 100%);
+  border-radius: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+@keyframes agentDrawerIn {
+  from {
+    transform: translateX(100%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.agent-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 20px;
+  background: rgba(255, 255, 255, 0.8);
+  border-bottom: 1px solid rgba(22, 22, 22, 0.1);
+}
+
+.agent-panel-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.agent-panel-subtitle {
+  margin-top: 4px;
+  color: #556;
+  font-size: 13px;
+}
+
+.agent-form {
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid rgba(22, 22, 22, 0.08);
+  background: rgba(255, 255, 255, 0.65);
+  display: grid;
+  gap: 10px;
+}
+
+.agent-form-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.agent-field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #445;
+  width: 100%;
+}
+
+.agent-field textarea,
+.agent-field input {
+  width: 100%;
+  border: 1px solid rgba(22, 22, 22, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.agent-field.slim {
+  width: 150px;
+}
+
+.agent-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #334;
+}
+
+.agent-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 10px;
+}
+
+.agent-run-btn,
+.agent-stop-btn {
+  border: 1px solid rgba(22, 22, 22, 0.15);
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-run-btn {
+  background: #1f66d2;
+  color: #fff;
+}
+
+.agent-stop-btn {
+  background: #fff;
+  color: #2c2c2c;
+}
+
+.agent-run-btn:disabled,
+.agent-stop-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agent-content {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.agent-view {
+  padding: 16px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 10px;
+}
+
+.agent-view-url {
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.14);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #445;
+  word-break: break-all;
+}
+
+.agent-view-body {
+  border-radius: 12px;
+  border: 1px solid rgba(22, 22, 22, 0.14);
+  background: radial-gradient(circle at 20% 0%, #2d3950 0%, #161b2a 64%);
+  overflow: hidden;
+  min-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.agent-view-body img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.agent-view-placeholder {
+  color: rgba(245, 248, 255, 0.88);
+  font-size: 14px;
+}
+
+.agent-log {
+  border-left: 1px solid rgba(22, 22, 22, 0.08);
+  background: rgba(255, 255, 255, 0.74);
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  min-height: 0;
+}
+
+.agent-log-title {
+  padding: 14px 14px 10px;
+  font-size: 14px;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(22, 22, 22, 0.08);
+}
+
+.agent-log-list {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.agent-log-item {
+  background: #fff;
+  border: 1px solid rgba(22, 22, 22, 0.11);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 4px;
+}
+
+.agent-log-item.fail {
+  border-color: rgba(185, 72, 72, 0.48);
+  background: rgba(255, 241, 241, 0.88);
+}
+
+.agent-log-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.agent-log-meta {
+  font-size: 12px;
+  color: #576173;
+  word-break: break-all;
+}
+
+.agent-answer {
+  margin: 0 10px 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #e9f7ea;
+  border: 1px solid #9dd5a1;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.agent-error {
+  margin: 0 10px 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #ffecef;
+  border: 1px solid #e9a3ab;
+  color: #8a2e37;
+  font-size: 13px;
+}
+
+@media (max-width: 980px) {
+  .main.with-agent .topbar {
+    right: 42px;
+  }
+
+  .workspace {
+    flex-direction: column;
+  }
+
+  .agent-drawer {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    border-left: none;
+    border-top: 1px solid rgba(33, 82, 150, 0.24);
+    box-shadow: 0 -12px 28px rgba(12, 24, 46, 0.14);
+  }
+
+  .agent-panel {
+    height: auto;
+    min-height: 62vh;
+  }
+
+  .agent-content {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-log {
+    border-left: none;
+    border-top: 1px solid rgba(22, 22, 22, 0.08);
+  }
 }
 
 </style>
