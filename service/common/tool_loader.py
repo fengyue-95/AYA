@@ -142,12 +142,23 @@ def load_local_tool_registry(base_dir: str | None = None) -> dict[str, ToolSpec]
         # 跳过非 Python 文件或私有模块
         if item.suffix != ".py" or item.name.startswith("_"):
             continue
-        module = _load_module_from_path(item)
+        # 跳过常见基础模块（不包含 TOOL_SPECS）。
+        if item.stem in {"base", "logger"}:
+            continue
+        try:
+            module = _load_module_from_path(item)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("load local tool module failed: path=%s err=%s", item, exc)
+            continue
         specs: list[Any] = []
-        if hasattr(module, "TOOL_SPECS"):
-            specs = list(getattr(module, "TOOL_SPECS") or [])
-        elif hasattr(module, "get_tool_specs"):
-            specs = list(module.get_tool_specs() or [])
+        try:
+            if hasattr(module, "TOOL_SPECS"):
+                specs = list(getattr(module, "TOOL_SPECS") or [])
+            elif hasattr(module, "get_tool_specs"):
+                specs = list(module.get_tool_specs() or [])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("read TOOL_SPECS failed: module=%s err=%s", item, exc)
+            continue
         for raw in specs:
             spec = _spec_from_obj(raw)
             if spec is None:

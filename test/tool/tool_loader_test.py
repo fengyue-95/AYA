@@ -22,10 +22,40 @@ class ToolLoaderTest(unittest.TestCase):
         reset_tool_caches()
 
     def test_load_local_tool_registry(self) -> None:
-        # 本地工具注册表应包含 send_email 工具
+        # 本地工具注册表应包含邮箱和搜索工具
         registry = load_local_tool_registry()
         self.assertIn("send_email", registry)
         self.assertEqual(registry["send_email"].name, "send_email")
+        self.assertIn("web_search", registry)
+        self.assertIn("google_search", registry)
+        self.assertIn("duckduckgo_search", registry)
+        self.assertIn("bing_search", registry)
+        self.assertIn("baidu_search", registry)
+
+    def test_load_local_tool_registry_skip_broken_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            broken = Path(tmpdir) / "broken_tool.py"
+            broken.write_text('raise RuntimeError("boom")\n', encoding="utf-8")
+            good = Path(tmpdir) / "good_tool.py"
+            good.write_text(
+                "\n".join(
+                    [
+                        "from service.common.tool_loader import ToolSpec",
+                        "def echo(text: str):",
+                        "    return {'text': text}",
+                        "TOOL_SPECS = [ToolSpec(",
+                        "    name='echo',",
+                        "    description='echo',",
+                        "    input_schema={'type':'object','properties':{'text':{'type':'string'}},'required':['text']},",
+                        "    handler=echo,",
+                        ")]",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            registry = load_local_tool_registry(base_dir=tmpdir)
+            self.assertIn("echo", registry)
 
     def test_load_mcp_registry(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
