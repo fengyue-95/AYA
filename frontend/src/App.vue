@@ -12,24 +12,10 @@ type ChatMessage = {
   content: string;
 };
 
-type AgentStepRecord = {
+type BrowserStepRecord = {
   step: number;
-  command: string;
   action: string;
-  success: boolean;
-  message: string;
-  page_changed: boolean;
-  before_url: string;
-  after_url: string;
-  reflection_hint_used: boolean;
-};
-
-type AgentRunResult = {
-  status: string;
-  answer: string | null;
-  steps: number;
-  history: AgentStepRecord[];
-  negative_memory: string[];
+  url: string;
 };
 
 type AgentWsStatusEvent = {
@@ -41,26 +27,32 @@ type AgentWsStatusEvent = {
 type AgentWsStepEvent = {
   type: "step";
   step: number;
-  command: string;
-  action: string;
-  success: boolean;
-  message: string;
-  page_changed: boolean;
-  before_url: string;
-  after_url: string;
-  reflection_hint_used: boolean;
+  command?: string;
+  action?: string;
+  success?: boolean;
+  message?: string;
+  before_url?: string;
+  after_url?: string;
+  page_changed?: boolean;
+  reflection_hint_used?: boolean;
+  url?: string;
+  title?: string;
+  thinking?: string;
+  next_goal?: string;
+  actions?: Array<Record<string, unknown>>;
 };
 
 type AgentWsFrameEvent = {
   type: "frame";
   step: number;
   image_base64: string;
+  image_mime?: string;
   url?: string;
 };
 
 type AgentWsDoneEvent = {
   type: "done";
-  result: AgentRunResult;
+  result: Record<string, unknown> | null;
 };
 
 type AgentWsEvent = AgentWsStatusEvent | AgentWsStepEvent | AgentWsFrameEvent | AgentWsDoneEvent;
@@ -74,13 +66,12 @@ const browserAgentUseStartUrl = ref(false);
 const browserAgentStartUrl = ref("https://playwright.dev");
 const browserAgentMaxSteps = ref(15);
 const browserAgentHeadless = ref(true);
-const browserAgentKeepWindowSeconds = ref(1);
 const browserAgentRunning = ref(false);
 const browserAgentStatus = ref("idle");
 const browserAgentError = ref("");
 const browserAgentFrame = ref<string | null>(null);
-const browserAgentLogs = ref<AgentStepRecord[]>([]);
-const browserAgentResult = ref<AgentRunResult | null>(null);
+const browserAgentLogs = ref<BrowserStepRecord[]>([]);
+const browserAgentResult = ref<Record<string, unknown> | null>(null);
 const browserAgentSocket = ref<WebSocket | null>(null);
 const browserAgentStartedFromChat = ref(false);
 
@@ -92,12 +83,12 @@ const wsEndpoint = computed(() => {
 const currentPreviewUrl = computed(() => {
   const logs = browserAgentLogs.value;
   if (logs.length > 0) {
-    return logs[logs.length - 1].after_url;
+    return logs[logs.length - 1].url;
   }
   if (browserAgentUseStartUrl.value && browserAgentStartUrl.value.trim()) {
     return browserAgentStartUrl.value.trim();
   }
-  return "自动从搜索页起步";
+  return "等待页面加载";
 });
 
 const createSession = async () => {
@@ -182,6 +173,69 @@ const stopBrowserAgent = () => {
   browserAgentStartedFromChat.value = false;
 };
 
+const detectFrameMime = (imageBase64: string, hintedMime?: string) => {
+  if (hintedMime && hintedMime.trim()) {
+    return hintedMime;
+  }
+  if (imageBase64.startsWith("iVBOR")) {
+    return "image/png";
+  }
+  if (imageBase64.startsWith("/9j/")) {
+    return "image/jpeg";
+  }
+  if (imageBase64.startsWith("R0lGOD")) {
+    return "image/gif";
+  }
+  return "image/png";
+};
+
+const formatStepAction = (action?: string, actions?: Array<Record<string, unknown>>) => {
+  if (action && action.trim()) {
+    return action.trim();
+  }
+  if (!actions || actions.length === 0) {
+    return "执行动作";
+  }
+  const lines: string[] = [];
+  for (const item of actions) {
+    const entries = Object.entries(item || {});
+    if (entries.length === 0) {
+      continue;
+    }
+    const [actionName, actionPayload] = entries[0];
+    if (actionPayload && typeof actionPayload === "object") {
+      const payloadText = JSON.stringify(actionPayload);
+      lines.push(
+        `${actionName} ${payloadText.length > 72 ? `${payloadText.slice(0, 72)}...` : payloadText}`,
+      );
+      continue;
+    }
+    lines.push(actionName);
+  }
+  if (lines.length === 0) {
+    return "执行动作";
+  }
+  return lines.join(" | ");
+};
+
+const extractBrowserResultText = (result: Record<string, unknown> | null) => {
+  if (!result) {
+    return "浏览器任务已结束。";
+  }
+  const text = result.text;
+  if (typeof text === "string" && text.trim()) {
+    return text.trim();
+  }
+  const answer = result.answer;
+  if (typeof answer === "string" && answer.trim()) {
+    return answer.trim();
+  }
+  const compact = JSON.stringify(result);
+  return compact && compact !== "{}"
+    ? `浏览器任务已完成：${compact.slice(0, 600)}`
+    : "浏览器任务已结束。";
+};
+
 const handleBrowserAgentEvent = (event: AgentWsEvent) => {
   if (event.type === "status") {
     browserAgentStatus.value = event.status;
@@ -207,19 +261,27 @@ const handleBrowserAgentEvent = (event: AgentWsEvent) => {
   }
 
   if (event.type === "step") {
-    browserAgentLogs.value = [...browserAgentLogs.value, event];
+    browserAgentLogs.value = [
+      ...browserAgentLogs.value,
+      {
+        step: event.step,
+        action: formatStepAction(event.action, event.actions),
+        url: event.after_url || event.url || currentPreviewUrl.value,
+      },
+    ];
     return;
   }
 
   if (event.type === "frame") {
-    browserAgentFrame.value = `data:image/jpeg;base64,${event.image_base64}`;
+    const mime = detectFrameMime(event.image_base64, event.image_mime);
+    browserAgentFrame.value = `data:${mime};base64,${event.image_base64}`;
     return;
   }
 
   browserAgentResult.value = event.result;
   browserAgentRunning.value = false;
   if (browserAgentStartedFromChat.value) {
-    const answer = event.result.answer || "浏览器任务已结束，但未生成最终答案。";
+    const answer = extractBrowserResultText(event.result);
     appendAssistantMessage(answer);
     browserAgentStartedFromChat.value = false;
   }
@@ -243,27 +305,17 @@ const startBrowserAgent = (goalInput?: string, startedFromChat = false) => {
   browserAgentSocket.value = socket;
 
   socket.onopen = () => {
-    // 聊天自动触发时，强制使用无头模式，避免弹出真实浏览器窗口。
     const requestHeadless = startedFromChat ? true : browserAgentHeadless.value;
-    // 聊天自动触发时不额外保留浏览器窗口。
-    const keepWindowSeconds = startedFromChat ? 0 : browserAgentKeepWindowSeconds.value;
+    const startUrl = browserAgentStartUrl.value.trim();
     const payload: Record<string, unknown> = {
       type: "start",
       goal,
       max_steps: browserAgentMaxSteps.value,
       headless: requestHeadless,
-      keep_window_open_seconds: keepWindowSeconds,
-      use_stealth: true,
-      use_human_like: true,
-      min_action_delay_seconds: 1.0,
-      max_action_delay_seconds: 3.0,
+      search_fallback: true,
     };
-
-    const startUrl = browserAgentStartUrl.value.trim();
     if (browserAgentUseStartUrl.value && startUrl) {
       payload.start_url = startUrl;
-    } else {
-      payload.search_fallback = true;
     }
     socket.send(JSON.stringify(payload));
   };
@@ -530,15 +582,6 @@ onBeforeUnmount(() => {
                 <span>最大步数</span>
                 <input v-model.number="browserAgentMaxSteps" type="number" min="1" max="100" />
               </label>
-              <label class="agent-field slim">
-                <span>保留窗口秒数</span>
-                <input
-                  v-model.number="browserAgentKeepWindowSeconds"
-                  type="number"
-                  min="0"
-                  max="600"
-                />
-              </label>
               <div class="agent-actions">
                 <button
                   class="agent-run-btn"
@@ -565,7 +608,7 @@ onBeforeUnmount(() => {
                 <img
                   v-if="browserAgentFrame"
                   :src="browserAgentFrame"
-                  alt="playwright browser preview"
+                  alt="browser-use preview"
                 />
                 <div v-else class="agent-view-placeholder">
                   等待浏览器画面...
@@ -580,22 +623,15 @@ onBeforeUnmount(() => {
                   v-for="item in browserAgentLogs"
                   :key="`agent-step-${item.step}`"
                   class="agent-log-item"
-                  :class="{ fail: !item.success }"
                 >
                   <div class="agent-log-line">
                     <strong>#{{ item.step }}</strong>
                     <span>{{ item.action }}</span>
                   </div>
                   <div class="agent-log-meta">
-                    {{ item.message }}
-                  </div>
-                  <div class="agent-log-meta">
-                    {{ item.after_url }}
+                    {{ item.url }}
                   </div>
                 </div>
-              </div>
-              <div v-if="browserAgentResult?.answer" class="agent-answer">
-                {{ browserAgentResult.answer }}
               </div>
               <div v-if="browserAgentError" class="agent-error">
                 {{ browserAgentError }}

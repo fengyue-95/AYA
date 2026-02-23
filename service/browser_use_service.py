@@ -4,15 +4,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
+import random
 from typing import Any, Type
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
-
-from browser_use import Agent
-from browser_use.browser.profile import BrowserProfile
-from browser_use.llm.models import ChatOpenAI as BrowserChatOpenAI
 
 from util.browser_use_schema import (
     build_extraction_schema,
@@ -23,11 +21,9 @@ from util.browser_use_schema import (
 
 load_dotenv()
 
-DEFAULT_MODEL = os.getenv("BROWSER_USE_MODEL", "gpt-4o")
-DEFAULT_BASE_URL = os.getenv("BROWSER_USE_BASE_URL") or os.getenv(
-    "OPENAI_BASE_URL", "https://api.gpt.ge/v1/"
-)
-DEFAULT_API_KEY = os.getenv("BROWSER_USE_API_KEY") or os.getenv("OPENAI_API_KEY")
+DEFAULT_MODEL = (os.getenv("BROWSER_USE_MODEL") or "").strip() or None
+DEFAULT_BASE_URL = (os.getenv("BROWSER_USE_BASE_URL") or "").strip() or None
+DEFAULT_API_KEY = (os.getenv("BROWSER_USE_API_KEY") or "").strip() or None
 DEFAULT_HEADLESS = os.getenv("BROWSER_USE_HEADLESS", "true").lower() in (
     "1",
     "true",
@@ -38,18 +34,66 @@ DEFAULT_MAX_STEPS = int(os.getenv("BROWSER_USE_MAX_STEPS", "200"))
 DEFAULT_JSON_RETRIES = int(os.getenv("BROWSER_USE_JSON_MAX_RETRIES", "1"))
 
 
+def _load_browser_use_sdk() -> tuple[Any, Any, Any]:
+    """懒加载 browser-use SDK，避免在模块导入阶段硬失败。"""
+    try:
+        from browser_use import Agent  # type: ignore
+        from browser_use.browser.profile import BrowserProfile  # type: ignore
+        from browser_use.llm.models import ChatOpenAI as BrowserChatOpenAI  # type: ignore
+    except Exception as exc:
+        raise ValueError(
+            "browser-use SDK is unavailable. Please install and verify package `browser-use`."
+        ) from exc
+    return Agent, BrowserProfile, BrowserChatOpenAI
+
+
+def resolve_browser_use_llm_config(
+    *,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> tuple[str, str, str]:
+    """解析 browser-use 的 LLM 配置。
+
+    仅使用 browser-use 专用配置：
+    - 显式传入参数优先
+    - 否则读取 BROWSER_USE_MODEL / BROWSER_USE_BASE_URL / BROWSER_USE_API_KEY
+    - 不再回退到 OPENAI_* 环境变量
+    """
+    resolved_model = (model or DEFAULT_MODEL or "").strip()
+    resolved_base_url = (base_url or DEFAULT_BASE_URL or "").strip()
+    resolved_api_key = (api_key or DEFAULT_API_KEY or "").strip()
+
+    missing: list[str] = []
+    if not resolved_model:
+        missing.append("BROWSER_USE_MODEL")
+    if not resolved_base_url:
+        missing.append("BROWSER_USE_BASE_URL")
+    if not resolved_api_key:
+        missing.append("BROWSER_USE_API_KEY")
+    if missing:
+        raise ValueError(
+            "browser-use llm config missing: "
+            + ", ".join(missing)
+            + ". Only BROWSER_USE_* configs are supported."
+        )
+    return resolved_model, resolved_base_url, resolved_api_key
+
+
 async def run_browser_task(
     task: str,
     *,
     schema: Type[BaseModel] | BaseModel | None = None,
     extraction_schema: dict | None = None,
-    model: str = DEFAULT_MODEL,
-    base_url: str = DEFAULT_BASE_URL,
-    api_key: str | None = DEFAULT_API_KEY,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
     headless: bool = DEFAULT_HEADLESS,
     step_timeout: int = DEFAULT_STEP_TIMEOUT,
     max_steps: int = DEFAULT_MAX_STEPS,
     json_max_retries: int = DEFAULT_JSON_RETRIES,
+    min_action_delay_seconds: float = 1.0,
+    max_action_delay_seconds: float = 2.0,
 ) -> Any:
     """执行浏览器任务并返回结构化结果。
 
@@ -62,8 +106,12 @@ async def run_browser_task(
     - step_timeout: 单步超时（秒）
     - max_steps: 最大执行步数
     """
-    if not api_key:
-        raise ValueError("OPENAI_API_KEY or BROWSER_USE_API_KEY is not set")
+    resolved_model, resolved_base_url, resolved_api_key = resolve_browser_use_llm_config(
+        model=model,
+        base_url=base_url,
+        api_key=api_key,
+    )
+    Agent, BrowserProfile, BrowserChatOpenAI = _load_browser_use_sdk()
 
     # 优先使用显式的 extraction_schema；否则由 schema 自动生成
     if extraction_schema is None and schema is not None:
@@ -79,11 +127,15 @@ async def run_browser_task(
             f"{task}\n\n"
             "请使用结构化抽取工具输出符合 schema 的 JSON。"
         )
+    min_delay = max(0.0, float(min_action_delay_seconds))
+    max_delay = max(0.0, float(max_action_delay_seconds))
+    if max_delay < min_delay:
+        min_delay, max_delay = max_delay, min_delay
 
     llm = BrowserChatOpenAI(
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
+        model=resolved_model,
+        api_key=resolved_api_key,
+        base_url=resolved_base_url,
     )
 
     profile = BrowserProfile(headless=headless)
@@ -101,6 +153,10 @@ async def run_browser_task(
                 f"上一次输出：{last_output}"
             )
 
+        async def _step_callback(_browser_state: Any, _model_output: Any, _step_no: int) -> None:
+            if max_delay > 0:
+                await asyncio.sleep(random.uniform(min_delay, max_delay))
+
         agent = Agent(
             task=task,
             llm=llm,
@@ -108,10 +164,16 @@ async def run_browser_task(
             extraction_schema=extraction_schema,
             output_model_schema=output_model_schema,
             step_timeout=step_timeout,
+            register_new_step_callback=_step_callback,
         )
 
         history = await agent.run(max_steps=max_steps)
         result_text = history.final_result() or ""
+
+        # 无结构化要求时，直接返回 browser-use 的最终文本结果。
+        if extraction_schema is None and schema is None:
+            return result_text
+
         try:
             result_data = parse_structured_result(result_text)
         except Exception as exc:

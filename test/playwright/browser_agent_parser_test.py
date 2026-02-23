@@ -35,6 +35,19 @@ class ActionParserTest(unittest.TestCase):
         self.assertEqual(action.element_id, "element_3")
         self.assertEqual(action.text, "abc")
 
+    def test_parse_click_with_som_index(self) -> None:
+        action = self.parser.parse("CLICK(5)")
+        self.assertEqual(action.name, "CLICK")
+        self.assertIsNone(action.element_id)
+        self.assertEqual(action.som_index, 5)
+
+    def test_parse_json_type_with_som_index(self) -> None:
+        action = self.parser.parse('{"action":"TYPE","index":7,"text":"hello"}')
+        self.assertEqual(action.name, "TYPE")
+        self.assertIsNone(action.element_id)
+        self.assertEqual(action.som_index, 7)
+        self.assertEqual(action.text, "hello")
+
     def test_parse_invalid_action_raises(self) -> None:
         with self.assertRaises(browser_agent.ActionParseError):
             self.parser.parse("OPEN_URL(https://example.com)")

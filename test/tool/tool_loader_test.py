@@ -22,11 +22,13 @@ class ToolLoaderTest(unittest.TestCase):
         reset_tool_caches()
 
     def test_load_local_tool_registry(self) -> None:
-        # 本地工具注册表应包含基础工具与 playwright agent 工具
+        # 本地工具注册表应包含基础工具、playwright 工具与 browser-use 工具
         registry = load_local_tool_registry()
         self.assertIn("send_email", registry)
         self.assertIn("playwright_agent_run", registry)
         self.assertIn("playwright_agent_observe", registry)
+        self.assertIn("browser_use_run", registry)
+        self.assertIn("browser_use_observe", registry)
         self.assertEqual(registry["send_email"].name, "send_email")
 
     def test_load_mcp_registry(self) -> None:

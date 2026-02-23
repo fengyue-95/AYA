@@ -94,6 +94,31 @@ class FakePage:
         return FakeLocator(self, element_id)
 
 
+class FakeVisualPage(FakePage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.som_cleared = False
+
+    def evaluate(self, script: str, arg: dict | None = None):
+        if "__aya_som_overlay_root__" in script and "drawnIds" in script:
+            ids = list((arg or {}).get("ids") or [])
+            return ids[:2]
+        if "__aya_som_overlay_root__" in script and "removeChild" in script:
+            self.som_cleared = True
+            return None
+        return super().evaluate(script, arg)
+
+    def screenshot(self, type: str = "png", full_page: bool = False):
+        _ = (type, full_page)
+        return b"fake-image"
+
+
+class TimeoutWaitPage(FakePage):
+    def wait_for_load_state(self, state: str, timeout: int | None = None) -> None:
+        self.wait_calls.append((state, timeout))
+        raise RuntimeError("Timeout 5000ms exceeded.")
+
+
 class ObserverAndActorTest(unittest.TestCase):
     def setUp(self) -> None:
         self.page = FakePage()
@@ -138,6 +163,24 @@ class ObserverAndActorTest(unittest.TestCase):
         self.assertTrue(wait_feedback.success)
         self.assertEqual(self.page.scroll_calls, 1)
         self.assertEqual(self.page.timeout_calls, [800])
+
+    def test_observer_builds_som_indices_and_screenshot(self) -> None:
+        page = FakeVisualPage()
+        observer = browser_agent.DOMObserver(enable_set_of_mark=True, max_elements=5)
+        snapshot = observer.observe(page)
+        self.assertIsNotNone(snapshot.som_image_base64)
+        self.assertTrue(snapshot.som_image_base64)
+        self.assertEqual(snapshot.elements[0].som_index, 1)
+        self.assertEqual(snapshot.elements[1].som_index, 2)
+        self.assertIsNone(snapshot.elements[2].som_index)
+        self.assertTrue(page.som_cleared)
+
+    def test_actor_click_not_failed_by_networkidle_timeout(self) -> None:
+        page = TimeoutWaitPage()
+        actor = browser_agent.PlaywrightActor()
+        feedback = actor.execute(page, browser_agent.AgentAction(name="CLICK", element_id="element_1"))
+        self.assertTrue(feedback.success)
+        self.assertEqual(feedback.message, "clicked:element_1")
 
 
 if __name__ == "__main__":
