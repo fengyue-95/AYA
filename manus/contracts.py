@@ -56,6 +56,7 @@ class PlanStep:
     fallback_count: int = 0
     result_summary: str = ""
     last_error: str = ""
+    call_history: list["StepCallRecord"] = field(default_factory=list)
 
 
 @dataclass
@@ -114,6 +115,17 @@ class CycleTrace:
     step_id: str
     phase: str
     message: str
+
+
+@dataclass
+class StepCallRecord:
+    """步骤内的方法/工具调用记录。"""
+
+    round_index: int
+    method: str
+    tool_name: str = ""
+    request: dict[str, Any] = field(default_factory=dict)
+    response: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

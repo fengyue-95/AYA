@@ -7,6 +7,7 @@ from manus.contracts import (
     CycleStatus,
     CycleTrace,
     PlanStep,
+    StepCallRecord,
     StepStatus,
 )
 from manus.corrector import StepCorrector
@@ -98,7 +99,39 @@ class ManusCycle:
 
             action = self._executor.build_action(step)
             result = self._executor.execute(action, state)
+            step.call_history.append(
+                StepCallRecord(
+                    round_index=state.round_index,
+                    method="executor.execute",
+                    tool_name=action.tool,
+                    request={
+                        "instruction": action.instruction,
+                        "tool_args": dict(action.tool_args or {}),
+                    },
+                    response={
+                        "success": result.success,
+                        "output": result.output,
+                        "error_type": result.error_type,
+                        "error_message": result.error_message,
+                        "metadata": dict(result.metadata or {}),
+                    },
+                )
+            )
             outcome = self._evaluator.evaluate(state, step, action, result, self._config)
+            step.call_history.append(
+                StepCallRecord(
+                    round_index=state.round_index,
+                    method="evaluator.evaluate",
+                    request={
+                        "step_id": step.step_id,
+                    },
+                    response={
+                        "passed": outcome.passed,
+                        "failure_kind": outcome.failure_kind,
+                        "reason": outcome.reason,
+                    },
+                )
+            )
 
             # 评估后再写入 fingerprint，用于下一轮检测循环。
             fingerprint = str(result.metadata.get("action_fingerprint") or "").strip()
@@ -123,6 +156,21 @@ class ManusCycle:
                 result=result,
                 outcome=outcome,
                 config=self._config,
+            )
+            step.call_history.append(
+                StepCallRecord(
+                    round_index=state.round_index,
+                    method="corrector.decide",
+                    tool_name=action.tool,
+                    request={
+                        "failure_kind": outcome.failure_kind,
+                        "reason": outcome.reason,
+                    },
+                    response={
+                        "strategy": decision.strategy.value,
+                        "reason": decision.reason,
+                    },
+                )
             )
             self._trace(state, step, "correct", f"{decision.strategy.value}: {decision.reason}")
 
@@ -166,6 +214,59 @@ class ManusCycle:
         if state.status == CycleStatus.COMPLETED and not state.final_answer:
             state.final_answer = self._build_final_answer(state)
         return state
+
+
+def _trim_text(value: str, max_len: int = 1200) -> str:
+    text = (value or "").strip()
+    if len(text) <= max_len:
+        return text
+    return f"{text[:max_len]}..."
+
+
+def build_cycle_plan_payload(state: CycleState) -> dict:
+    """将 cycle state 转成前端可直接展示的 payload。"""
+    steps: list[dict] = []
+    for step in state.plan.steps:
+        calls: list[dict] = []
+        for call in step.call_history:
+            response = dict(call.response or {})
+            output = response.get("output")
+            if isinstance(output, str):
+                response["output"] = _trim_text(output)
+            calls.append(
+                {
+                    "round_index": call.round_index,
+                    "method": call.method,
+                    "tool_name": call.tool_name,
+                    "request": dict(call.request or {}),
+                    "response": response,
+                }
+            )
+        steps.append(
+            {
+                "step_id": step.step_id,
+                "objective": step.objective,
+                "completion_criteria": step.completion_criteria,
+                "tool_name": step.tool_name,
+                "tool_args": dict(step.tool_args or {}),
+                "status": step.status.value,
+                "retry_count": step.retry_count,
+                "fallback_count": step.fallback_count,
+                "result_summary": _trim_text(step.result_summary),
+                "last_error": _trim_text(step.last_error),
+                "calls": calls,
+            }
+        )
+    return {
+        "goal": state.goal,
+        "status": state.status.value,
+        "round_index": state.round_index,
+        "completed_steps": state.completed_steps,
+        "replan_count": state.replan_count,
+        "failure_reason": _trim_text(state.failure_reason),
+        "final_answer": _trim_text(state.final_answer),
+        "steps": steps,
+    }
 
 
 def run_cycle(

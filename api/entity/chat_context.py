@@ -22,6 +22,45 @@ class DecisionMeta(BaseModel):
     doc_ids: list[str] = Field(description="召回关联的文档 ID 列表")
 
 
+class ManusCallContext(BaseModel):
+    """manus 步骤调用记录。"""
+
+    round_index: int = Field(description="调用发生时的循环轮次")
+    method: str = Field(description="方法名，例如 executor.execute")
+    tool_name: str = Field(default="", description="调用工具名")
+    request: dict = Field(default_factory=dict, description="请求参数")
+    response: dict = Field(default_factory=dict, description="响应内容")
+
+
+class ManusPlanStepContext(BaseModel):
+    """manus 计划步骤展示实体。"""
+
+    step_id: str = Field(description="步骤 ID")
+    objective: str = Field(description="步骤目标")
+    completion_criteria: str = Field(description="完成判据")
+    tool_name: str = Field(default="llm", description="建议工具名")
+    tool_args: dict = Field(default_factory=dict, description="建议工具入参")
+    status: str = Field(description="步骤状态")
+    retry_count: int = Field(default=0, description="重试次数")
+    fallback_count: int = Field(default=0, description="降级次数")
+    result_summary: str = Field(default="", description="结果摘要")
+    last_error: str = Field(default="", description="最后一次错误")
+    calls: list[ManusCallContext] = Field(default_factory=list, description="步骤调用明细")
+
+
+class ManusPlanContext(BaseModel):
+    """manus 计划与执行态。"""
+
+    goal: str = Field(description="任务目标")
+    status: str = Field(description="执行状态")
+    round_index: int = Field(description="当前循环轮次")
+    completed_steps: int = Field(description="已完成步骤数")
+    replan_count: int = Field(description="重规划次数")
+    failure_reason: str = Field(default="", description="失败原因")
+    final_answer: str = Field(default="", description="最终答案")
+    steps: list[ManusPlanStepContext] = Field(default_factory=list, description="步骤列表")
+
+
 class ChatContext(BaseModel):
     """聊天链路上下文。"""
 
@@ -40,6 +79,7 @@ class ChatContext(BaseModel):
     domain_hint: str = Field(description="领域关键词提示")
     assistant_reply: str = Field(description="LLM 最终回答")
     decision_meta: DecisionMeta = Field(description="决策元数据对象")
+    manus_plan: ManusPlanContext | None = Field(default=None, description="manus 计划与执行信息")
 
 
 class ChatHandleResult(BaseModel):

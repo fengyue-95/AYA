@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
 const taskInput = ref("");
 const currentSessionId = ref<string | null>(null);
@@ -12,17 +12,138 @@ type ChatMessage = {
   content: string;
 };
 
+type ManusCall = {
+  round_index: number;
+  method: string;
+  tool_name: string;
+  request: Record<string, unknown>;
+  response: Record<string, unknown>;
+};
+
+type ManusPlanStep = {
+  step_id: string;
+  objective: string;
+  completion_criteria: string;
+  tool_name: string;
+  tool_args: Record<string, unknown>;
+  status: string;
+  retry_count: number;
+  fallback_count: number;
+  result_summary: string;
+  last_error: string;
+  calls: ManusCall[];
+};
+
+type ManusPlan = {
+  goal: string;
+  status: string;
+  round_index: number;
+  completed_steps: number;
+  replan_count: number;
+  failure_reason: string;
+  final_answer: string;
+  steps: ManusPlanStep[];
+};
+
 type ChatResponse = {
   session_id: string;
   user_id: number;
   message_count: number;
   context?: {
     assistant_reply?: string;
+    manus_plan?: ManusPlan;
   };
 };
 
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
+const manusPlan = ref<ManusPlan | null>(null);
+const expandedSteps = ref<Record<string, boolean>>({});
+const planPanelExpanded = ref(true);
+const thinkingTick = ref(0);
+
+let thinkingTimer: ReturnType<typeof setInterval> | null = null;
+
+const startThinkingAnimation = () => {
+  thinkingTick.value = 0;
+  if (thinkingTimer) {
+    clearInterval(thinkingTimer);
+  }
+  thinkingTimer = setInterval(() => {
+    thinkingTick.value = (thinkingTick.value + 1) % 3;
+  }, 500);
+};
+
+const stopThinkingAnimation = () => {
+  if (thinkingTimer) {
+    clearInterval(thinkingTimer);
+    thinkingTimer = null;
+  }
+  thinkingTick.value = 0;
+};
+
+const thinkingText = computed(() => `思考中${".".repeat(thinkingTick.value + 1)}`);
+const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
+const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
+const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
+const progressHeadline = computed(() => {
+  if (sending.value && !manusPlan.value) {
+    const latestUser = [...messages.value].reverse().find((item) => item.role === "user");
+    return latestUser?.content || "任务进行中";
+  }
+  if (!manusPlan.value) {
+    return "任务进度";
+  }
+  if (manusPlan.value.status === "completed") {
+    return "任务已完成";
+  }
+  const currentStep = manusPlan.value.steps.find(
+    (step) => step.status === "active" || step.status === "pending" || step.status === "failed",
+  );
+  return currentStep?.objective || manusPlan.value.goal || statusLabel(manusPlan.value.status);
+});
+const progressIcon = computed(() => {
+  if (manusPlan.value?.status === "completed") {
+    return "✓";
+  }
+  return "◷";
+});
+
+const statusLabel = (status: string) => {
+  const mapping: Record<string, string> = {
+    pending: "待执行",
+    active: "执行中",
+    done: "已完成",
+    failed: "失败",
+    skipped: "跳过",
+    completed: "已完成",
+    running: "执行中",
+    aborted: "已终止",
+    needs_user_input: "需用户确认",
+  };
+  return mapping[status] || status;
+};
+
+const formatJson = (value: unknown) => {
+  if (value === null || value === undefined) {
+    return "{}";
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+};
+
+const isStepExpanded = (stepId: string, index: number) =>
+  expandedSteps.value[stepId] ?? index === 0;
+
+const toggleStep = (stepId: string, index: number) => {
+  expandedSteps.value[stepId] = !isStepExpanded(stepId, index);
+};
 
 const createSession = async () => {
   if (creatingSession.value) {
@@ -60,6 +181,10 @@ onMounted(() => {
   }
 });
 
+onUnmounted(() => {
+  stopThinkingAnimation();
+});
+
 const ensureSession = async () => {
   if (!currentSessionId.value) {
     await createSession();
@@ -72,6 +197,13 @@ const sendChat = async () => {
     return;
   }
   sending.value = true;
+  const optimisticMessages = [...messages.value, { role: "user" as const, content }];
+  messages.value = optimisticMessages;
+  taskInput.value = "";
+  manusPlan.value = null;
+  expandedSteps.value = {};
+  planPanelExpanded.value = true;
+  startThinkingAnimation();
   try {
     await ensureSession();
     if (!currentSessionId.value) {
@@ -80,7 +212,7 @@ const sendChat = async () => {
     const payload = {
       user_id: currentUserId.value ?? 19950617,
       session_id: currentSessionId.value,
-      messages: [...messages.value, { role: "user", content }],
+      messages: optimisticMessages,
     };
     const resp = await fetch("/api/chat", {
       method: "POST",
@@ -94,15 +226,30 @@ const sendChat = async () => {
     }
     const data = (await resp.json()) as ChatResponse;
     const assistantReply = data.context?.assistant_reply?.trim();
-    messages.value = payload.messages;
+    const plan = data.context?.manus_plan ?? null;
+    manusPlan.value = plan;
+    if (plan?.steps?.length) {
+      const nextExpanded: Record<string, boolean> = {};
+      plan.steps.forEach((step, index) => {
+        nextExpanded[step.step_id] = index === 0;
+      });
+      expandedSteps.value = nextExpanded;
+    } else {
+      expandedSteps.value = {};
+    }
+    messages.value = optimisticMessages;
     if (assistantReply) {
       messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
     }
-    taskInput.value = "";
   } catch (err) {
+    messages.value = [
+      ...optimisticMessages,
+      { role: "assistant", content: "请求失败，请稍后重试。" },
+    ];
     console.error("发送失败", err);
   } finally {
     sending.value = false;
+    stopThinkingAnimation();
   }
 };
 </script>
@@ -211,19 +358,19 @@ const sendChat = async () => {
           <div class="chip-row">
             <button class="chip">
               <span>🧳</span>
-              制作幻灯片
+              规划出行
             </button>
             <button class="chip">
               <span>🧩</span>
-              创建网站
+              查天气
             </button>
             <button class="chip">
               <span>📱</span>
-              开发应用
+              12306
             </button>
             <button class="chip">
               <span>✏️</span>
-              设计
+              旅游推荐
             </button>
             <button class="chip">更多</button>
           </div>
@@ -237,6 +384,83 @@ const sendChat = async () => {
               :class="msg.role"
             >
               {{ msg.content }}
+            </div>
+            <div v-if="sending" class="thinking-line">{{ thinkingText }}</div>
+          </div>
+
+          <div v-if="hasPlanPanel" class="task-progress-wrap">
+            <button class="task-progress-summary" @click="planPanelExpanded = !planPanelExpanded">
+              <div class="progress-left">
+                <span class="progress-icon" :class="{ done: manusPlan?.status === 'completed' }">
+                  {{ progressIcon }}
+                </span>
+                <span class="progress-title">{{ progressHeadline }}</span>
+              </div>
+              <div class="progress-right">
+                <span>{{ progressCurrent }}/{{ progressTotal || 1 }}</span>
+                <span class="chev">{{ planPanelExpanded ? "▴" : "▾" }}</span>
+              </div>
+            </button>
+
+            <div v-if="planPanelExpanded && manusPlan?.steps?.length" class="task-progress-body">
+              <div class="plan-panel-header">
+                <div class="plan-title-wrap">
+                  <div class="plan-title">任务进度</div>
+                  <div class="plan-goal">{{ manusPlan.goal }}</div>
+                </div>
+                <div class="plan-progress-total">{{ progressCurrent }}/{{ progressTotal }}</div>
+              </div>
+
+              <div class="plan-step-list">
+                <div v-for="(step, index) in manusPlan.steps" :key="step.step_id" class="plan-step-item">
+                  <button class="plan-step-head" @click="toggleStep(step.step_id, index)">
+                    <div class="step-head-main">
+                      <span class="step-index">{{ step.step_id }}</span>
+                      <span class="step-objective">{{ step.objective }}</span>
+                    </div>
+                    <div class="step-head-right">
+                      <span class="status-pill" :class="`status-${step.status}`">
+                        {{ statusLabel(step.status) }}
+                      </span>
+                      <span class="chev">{{ isStepExpanded(step.step_id, index) ? "▴" : "▾" }}</span>
+                    </div>
+                  </button>
+
+                  <div v-if="isStepExpanded(step.step_id, index)" class="plan-step-body">
+                    <div class="plan-metadata">
+                      <div><strong>完成判据：</strong>{{ step.completion_criteria }}</div>
+                      <div><strong>建议工具：</strong>{{ step.tool_name || "llm" }}</div>
+                      <div><strong>建议入参：</strong></div>
+                      <pre class="json-block">{{ formatJson(step.tool_args) }}</pre>
+                      <div v-if="step.result_summary"><strong>结果摘要：</strong>{{ step.result_summary }}</div>
+                      <div v-if="step.last_error" class="error-text">
+                        <strong>错误信息：</strong>{{ step.last_error }}
+                      </div>
+                    </div>
+
+                    <div class="call-list">
+                      <div class="call-title">方法调用 / 工具请求响应</div>
+                      <div v-for="(call, callIndex) in step.calls" :key="`${step.step_id}-call-${callIndex}`" class="call-card">
+                        <div class="call-card-head">
+                          <span>{{ call.method }}</span>
+                          <span v-if="call.tool_name">工具: {{ call.tool_name }}</span>
+                          <span>轮次: {{ call.round_index }}</span>
+                        </div>
+                        <div class="call-grid">
+                          <div>
+                            <div class="call-block-title">请求</div>
+                            <pre class="json-block">{{ formatJson(call.request) }}</pre>
+                          </div>
+                          <div>
+                            <div class="call-block-title">响应</div>
+                            <pre class="json-block">{{ formatJson(call.response) }}</pre>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -483,7 +707,7 @@ const sendChat = async () => {
 }
 
 .hero-input.compact {
-  width: min(760px, 96%);
+  width: 100%;
 }
 
 .hero-input.compact textarea {
@@ -549,10 +773,255 @@ const sendChat = async () => {
 .chat-view {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   width: min(900px, 92%);
   margin: 80px auto 0;
   height: calc(100vh - 140px);
+}
+
+.task-progress-wrap {
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  background: #f4f4f4;
+  border-radius: 22px;
+  box-shadow: var(--shadow-mini);
+  overflow: hidden;
+}
+
+.task-progress-summary {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 14px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+}
+
+.progress-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #5f5f5f;
+  font-size: 16px;
+}
+
+.progress-icon {
+  color: #5e5e5e;
+  font-weight: 600;
+}
+
+.progress-icon.done {
+  color: #1fb04f;
+}
+
+.progress-title {
+  font-weight: 600;
+  color: #535353;
+  max-width: 72ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #757575;
+  font-size: 14px;
+}
+
+.task-progress-body {
+  background: #efefef;
+  border-top: 1px solid rgba(22, 22, 22, 0.08);
+  padding: 16px;
+  overflow: auto;
+  max-height: 34vh;
+}
+
+.plan-panel-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.plan-title-wrap {
+  display: grid;
+  gap: 4px;
+}
+
+.plan-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.plan-goal {
+  font-size: 14px;
+  color: #555;
+}
+
+.plan-progress-total {
+  font-size: 14px;
+  color: #777;
+  font-weight: 600;
+}
+
+.plan-step-list {
+  display: grid;
+  gap: 8px;
+}
+
+.plan-step-item {
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: 14px;
+  background: #f8f8f8;
+}
+
+.plan-step-head {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+}
+
+.step-head-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.step-index {
+  font-size: 12px;
+  color: #666;
+  min-width: 24px;
+}
+
+.step-objective {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.step-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-pill {
+  font-size: 11px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.status-pending {
+  background: #fff7e6;
+  border-color: #ffd591;
+  color: #ad6800;
+}
+
+.status-active,
+.status-running {
+  background: #e6f7ff;
+  border-color: #91d5ff;
+  color: #0958d9;
+}
+
+.status-done,
+.status-completed {
+  background: #f6ffed;
+  border-color: #b7eb8f;
+  color: #389e0d;
+}
+
+.status-failed,
+.status-aborted {
+  background: #fff1f0;
+  border-color: #ffa39e;
+  color: #cf1322;
+}
+
+.status-needs_user_input {
+  background: #fff7e6;
+  border-color: #ffd591;
+  color: #d46b08;
+}
+
+.plan-step-body {
+  border-top: 1px dashed rgba(22, 22, 22, 0.12);
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
+
+.plan-metadata {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.error-text {
+  color: #cf1322;
+}
+
+.call-list {
+  display: grid;
+  gap: 8px;
+}
+
+.call-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.call-card {
+  border: 1px solid rgba(22, 22, 22, 0.1);
+  border-radius: 8px;
+  background: #fff;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.call-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #555;
+}
+
+.call-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.call-block-title {
+  font-size: 12px;
+  margin-bottom: 4px;
+  color: #666;
+}
+
+.json-block {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f5f5f5;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .chat-scroll {
@@ -562,6 +1031,12 @@ const sendChat = async () => {
   flex-direction: column;
   gap: 12px;
   padding: 4px 8px 12px;
+}
+
+.thinking-line {
+  color: #7f7f7f;
+  font-size: 15px;
+  padding: 4px 6px;
 }
 
 .chat-bubble {
@@ -606,6 +1081,10 @@ const sendChat = async () => {
 
   .sidebar {
     display: none;
+  }
+
+  .call-grid {
+    grid-template-columns: 1fr;
   }
 }
 

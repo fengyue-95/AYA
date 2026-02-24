@@ -8,6 +8,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from manus.contracts import CycleStatus, ExecutionResult
+from manus.cycle import build_cycle_plan_payload
 from manus.executor import StepExecutor
 from manus.planner import Planner
 from manus.plan_act_flow import run_manus_cycle
@@ -135,3 +136,26 @@ def test_planner_max_steps_from_env(monkeypatch) -> None:
     planner = Planner(plan_generator=fake_generator)
     plan = planner.create_plan("目标")
     assert len(plan.steps) == 2
+
+
+def test_cycle_plan_payload_contains_call_details() -> None:
+    def runner(action, _state):
+        return ExecutionResult(
+            success=True,
+            output=f"output for {action.instruction}",
+            metadata={"mock": True},
+        )
+
+    state = run_manus_cycle(
+        goal="生成一条结果",
+        step_runner=runner,
+        config=OrchestrationConfig(max_rounds=3),
+    )
+    payload = build_cycle_plan_payload(state)
+    assert payload["steps"]
+    step = payload["steps"][0]
+    assert step["calls"]
+    first_call = step["calls"][0]
+    assert first_call["method"] == "executor.execute"
+    assert "request" in first_call
+    assert "response" in first_call

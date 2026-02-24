@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Sequence
 
 from manus.contracts import CycleStatus
+from manus.cycle import build_cycle_plan_payload
 from manus.llm_client import build_chat_step_runner
 from manus.plan_act_flow import run_manus_cycle
 from manus.runtime import OrchestrationConfig
@@ -311,10 +312,10 @@ def _generate_with_manus_orchestration(
     user_prompt: str,
     runtime_tools: list,
     session_id: str,
-) -> str:
+) -> tuple[str, dict | None]:
     """通过 manus MVP 循环生成回答；失败时返回空字符串并由上层回退。"""
     if not _is_manus_enabled():
-        return ""
+        return "", None
 
     goal = (standalone_query or "").strip() or "回答用户问题"
     step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "2")))
@@ -332,6 +333,7 @@ def _generate_with_manus_orchestration(
             config=OrchestrationConfig.from_env(),
             available_tools=runtime_tools,
         )
+        plan_payload = build_cycle_plan_payload(state)
         if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
             logger.info(
                 "manus orchestration completed: session_id=%s rounds=%d steps=%d",
@@ -339,7 +341,7 @@ def _generate_with_manus_orchestration(
                 state.round_index,
                 len(state.plan.steps),
             )
-            return state.final_answer
+            return state.final_answer, plan_payload
 
         logger.warning(
             "manus orchestration not completed: session_id=%s status=%s reason=%s",
@@ -347,9 +349,10 @@ def _generate_with_manus_orchestration(
             state.status.value,
             state.failure_reason,
         )
+        return "", plan_payload
     except Exception as exc:
         logger.warning("manus orchestration failed, fallback to single-shot: %s", exc)
-    return ""
+    return "", None
 
 def handle_chat(
     user_id: int,
@@ -445,7 +448,7 @@ def handle_chat(
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
     # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
-    assistant_reply = _generate_with_manus_orchestration(
+    assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
         standalone_query=rewrite_result.standalone_query,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
@@ -519,6 +522,7 @@ def handle_chat(
         domain_hint=domain_hint,
         assistant_reply=assistant_reply,
         decision_meta=decision_meta,
+        manus_plan=manus_plan_payload,
     )
     return ChatHandleResult(
         session_id=session_id,
