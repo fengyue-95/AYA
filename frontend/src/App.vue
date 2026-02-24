@@ -573,6 +573,8 @@ const sendChat = async () => {
   box-shadow: var(--shadow-mini);
   font-size: 15px;
   line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .chat-bubble.user {

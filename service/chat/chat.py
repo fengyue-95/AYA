@@ -7,13 +7,21 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Sequence
 
+from manus.contracts import CycleStatus
+from manus.llm_client import build_chat_step_runner
+from manus.plan_act_flow import run_manus_cycle
+from manus.runtime import OrchestrationConfig
 from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
 from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
 from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
 from dao.prompt_templates_dao import PromptTemplatesDAO
 from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
-from service.chat.llm_generation import generate_answer, generate_answer_with_tools
+from service.chat.llm_generation import (
+    generate_answer,
+    generate_answer_with_tools,
+    polish_answer_for_frontend,
+)
 from service.chat.rag_pipeline import (
     build_llm_rewriter_from_env,
     retrieve_rag_context,
@@ -285,6 +293,64 @@ def _build_augmented_user_prompt(
     # 如果没有占位符，建议将 merged_context 放在前面，user_template 放在最后（通常 user_template 包含“请回答：”等指令）
     return f"{merged_context}\n\n{user_template or '请根据以上信息给出专业回答：'}"
 
+
+def _is_manus_enabled() -> bool:
+    """是否启用 manus 编排链路。"""
+    return os.getenv("MANUS_ORCHESTRATION_ENABLED", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _generate_with_manus_orchestration(
+    *,
+    standalone_query: str,
+    system_prompt: str,
+    user_prompt: str,
+    runtime_tools: list,
+    session_id: str,
+) -> str:
+    """通过 manus MVP 循环生成回答；失败时返回空字符串并由上层回退。"""
+    if not _is_manus_enabled():
+        return ""
+
+    goal = (standalone_query or "").strip() or "回答用户问题"
+    step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "2")))
+    try:
+        step_runner = build_chat_step_runner(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            tool_specs=runtime_tools,
+            session_id=session_id,
+            max_rounds=step_max_rounds,
+        )
+        state = run_manus_cycle(
+            goal=goal,
+            step_runner=step_runner,
+            config=OrchestrationConfig.from_env(),
+            available_tools=runtime_tools,
+        )
+        if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
+            logger.info(
+                "manus orchestration completed: session_id=%s rounds=%d steps=%d",
+                session_id,
+                state.round_index,
+                len(state.plan.steps),
+            )
+            return state.final_answer
+
+        logger.warning(
+            "manus orchestration not completed: session_id=%s status=%s reason=%s",
+            session_id,
+            state.status.value,
+            state.failure_reason,
+        )
+    except Exception as exc:
+        logger.warning("manus orchestration failed, fallback to single-shot: %s", exc)
+    return ""
+
 def handle_chat(
     user_id: int,
     session_id: str,
@@ -378,17 +444,25 @@ def handle_chat(
         history_snapshot=history_snapshot,
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
-    # 7) 最终调用 LLM 生成回答（system_prompt + user_prompt）
-    # 若存在工具，走带工具调用的 LLM；否则走普通生成
-    if runtime_tools:
-        assistant_reply = generate_answer_with_tools(
-            system_prompt,
-            user_prompt,
-            runtime_tools,
-            session_id=session_id,
-        )
-    else:
-        assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
+    # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
+    assistant_reply = _generate_with_manus_orchestration(
+        standalone_query=rewrite_result.standalone_query,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        runtime_tools=runtime_tools,
+        session_id=session_id,
+    )
+    if not assistant_reply:
+        if runtime_tools:
+            assistant_reply = generate_answer_with_tools(
+                system_prompt,
+                user_prompt,
+                runtime_tools,
+                session_id=session_id,
+            )
+        else:
+            assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
+    assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
     logger.info("assistant reply generated: length=%d", len(assistant_reply))
 
     # 8) 构建决策元数据（便于观测与审计）

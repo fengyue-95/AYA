@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Tuple
 
 from langchain.agents.factory import create_agent
@@ -16,6 +17,9 @@ from langchain_core.messages import AIMessage
 
 from service.common.langchain_factory import build_chat_llm
 from service.common.langfuse_integration import get_langchain_callback
+
+
+_MULTI_BLANK_LINES = re.compile(r"\n{3,}")
 
 
 def _build_chat_client_from_env(
@@ -67,6 +71,78 @@ def _build_chat_client_from_env(
     if llm is None:
         return None
     return llm, model, temperature, max_tokens
+
+
+def _normalize_frontend_text(text: str) -> str:
+    """将文本整理为前端气泡可读格式。"""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in normalized.split("\n")]
+    normalized = "\n".join(lines).strip()
+    normalized = _MULTI_BLANK_LINES.sub("\n\n", normalized)
+    return normalized
+
+
+def _extract_ai_content(message: Any) -> str:
+    """从模型返回对象中提取文本内容。"""
+    if isinstance(message, AIMessage):
+        content = message.content
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            chunks: list[str] = []
+            for part in content:
+                if isinstance(part, dict) and "text" in part:
+                    chunks.append(str(part["text"]))
+                elif isinstance(part, str):
+                    chunks.append(part)
+            return "\n".join(chunks).strip()
+    return str(getattr(message, "content", "") or "").strip()
+
+
+def polish_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
+    """二次润色回答，并整理成前端气泡友好的排版。"""
+    raw = (answer or "").strip()
+    if not raw:
+        return ""
+
+    if os.getenv("CHAT_POLISH_ENABLED", "1").strip().lower() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return _normalize_frontend_text(raw)
+
+    # 避免超长输入导致润色成本过高
+    max_chars = int(os.getenv("CHAT_POLISH_MAX_INPUT_CHARS", "8000"))
+    raw_limited = raw[: max(200, max_chars)]
+
+    callback = get_langchain_callback(session_id)
+    callbacks = [callback] if callback is not None else None
+    config = _build_chat_client_from_env(session_id=session_id, callbacks=callbacks)
+    if config is None:
+        return _normalize_frontend_text(raw_limited)
+
+    llm, _, _, _ = config
+    polish_prompt = (
+        "你是回答润色器。请把下面内容整理为前端聊天气泡友好的格式。\n"
+        "硬性要求：\n"
+        "1. 保留原意，不新增事实；\n"
+        "2. 使用纯文本，不要 Markdown 代码块、不要 HTML；\n"
+        "3. 用清晰分段和列表（每条单独换行）；\n"
+        "4. 语言简洁，避免冗余；\n"
+        "5. 直接输出润色后的最终文本。\n\n"
+        f"原始内容：\n{raw_limited}"
+    )
+    try:
+        message = llm.invoke(polish_prompt)
+        polished = _extract_ai_content(message)
+    except Exception:
+        polished = ""
+
+    if not polished:
+        polished = raw_limited
+    return _normalize_frontend_text(polished)
 
 
 def generate_answer(system_prompt: str, user_prompt: str, session_id: str | None = None) -> str:
@@ -145,7 +221,7 @@ def generate_answer_with_tools(
     if isinstance(messages, list):
         for msg in reversed(messages):
             if isinstance(msg, AIMessage):
-                return (msg.content or "").strip()
+                return _extract_ai_content(msg)
 
     # 兜底：返回 structured_response 或空字符串
     if isinstance(result, dict) and result.get("structured_response") is not None:
