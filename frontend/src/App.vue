@@ -262,7 +262,7 @@ const sendChat = async () => {
         <span>AYA</span>
       </div>
       <div class="nav-group">
-        <button class="nav-item active" @click="createSession" :disabled="creatingSession">
+        <button class="nav-item" @click="createSession" :disabled="creatingSession">
           <span class="nav-dot" />
           新建任务
         </button>
@@ -309,22 +309,17 @@ const sendChat = async () => {
           <span class="plan-name">AYA 1.6 Lite</span>
           <span class="chev">▾</span>
         </div>
-        <div class="top-actions">
-          <button class="icon-btn circle">🔔</button>
-          <div class="credit-pill">✦ 1,230</div>
-          <div class="avatar">月</div>
-        </div>
       </header>
 
       <div class="main-center" :class="{ active: hasMessages }">
         <section v-if="!hasMessages" class="hero">
-          <div class="hero-badge">
-            <span>免费计划</span>
-            <span class="divider" />
-            <button>开始免费试用</button>
-          </div>
+<!--          <div class="hero-badge">-->
+<!--            <span>免费计划</span>-->
+<!--            <span class="divider" />-->
+<!--            <button>开始免费试用</button>-->
+<!--          </div>-->
 
-          <h1>我能为你做什么？</h1>
+          <h1 class="hero-title">我能为你做什么？</h1>
 
           <div class="hero-input">
             <textarea
@@ -334,14 +329,14 @@ const sendChat = async () => {
             />
             <div class="input-actions">
               <div class="input-icons">
-                <button class="circle-btn">+</button>
-                <button class="circle-btn">🔌</button>
-                <button class="circle-btn">🧩</button>
+<!--                <button class="circle-btn">+</button>-->
+<!--                <button class="circle-btn">🔌</button>-->
+<!--                <button class="circle-btn">🧩</button>-->
               </div>
               <div class="input-right">
                 <div class="input-voice">
-                  <button class="icon-btn ghost">💬</button>
-                  <button class="icon-btn ghost">🎤</button>
+<!--                  <button class="icon-btn ghost">💬</button>-->
+<!--                  <button class="icon-btn ghost">🎤</button>-->
                   <button
                     class="send-btn"
                     :class="{ muted: !taskInput.trim() || sending }"
