@@ -5,7 +5,7 @@ import random
 import time
 from typing import Any, Iterable
 
-from sqlalchemy import BigInteger, DateTime, Integer, JSON, String, Text, func, select, update
+from sqlalchemy import BigInteger, DateTime, Integer, JSON, String, Text, delete, func, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from dao.db import Base
@@ -66,6 +66,37 @@ class ChatSessionsDAO:
         ).scalar_one_or_none()
 
     @staticmethod
+    def count_by_user(
+        session: Session,
+        user_id: str,
+        status: int = 1,
+    ) -> int:
+        return int(
+            session.execute(
+                select(func.count(ChatSession.session_id)).where(
+                    ChatSession.user_id == user_id,
+                    ChatSession.status == status,
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    @staticmethod
+    def list_by_user(
+        session: Session,
+        user_id: str,
+        status: int = 1,
+        limit: int = 50,
+    ) -> list[ChatSession]:
+        stmt = (
+            select(ChatSession)
+            .where(ChatSession.user_id == user_id, ChatSession.status == status)
+            .order_by(ChatSession.updated_at.desc())
+            .limit(limit)
+        )
+        return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
     def create(
         session: Session,
         session_id: str,
@@ -122,6 +153,29 @@ class ChatSessionsDAO:
                 .values(**updates)
             )
         return existing
+
+    @staticmethod
+    def soft_delete_by_session_id(
+        session: Session,
+        session_id: str,
+        user_id: str,
+    ) -> bool:
+        """软删除会话，并清理消息记录。"""
+        result = session.execute(
+            update(ChatSession)
+            .where(
+                ChatSession.session_id == session_id,
+                ChatSession.user_id == user_id,
+                ChatSession.status == 1,
+            )
+            .values(status=0)
+        )
+        deleted = (result.rowcount or 0) > 0
+        if deleted:
+            session.execute(
+                delete(ChatMessage).where(ChatMessage.session_id == session_id)
+            )
+        return deleted
 
 
 class ChatMessagesDAO:

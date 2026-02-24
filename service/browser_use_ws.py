@@ -23,6 +23,7 @@ from util.browser_use_schema import (
 )
 from util.browser_use_ws_schema import DoneEvent, FrameEvent, StatusEvent, StepEvent
 from api.chat import router as chat_router
+from api.message import router as message_router
 from api.session import router as task_router
 
 load_dotenv()
@@ -36,6 +37,7 @@ app = FastAPI(
 )
 app.include_router(task_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
+app.include_router(message_router, prefix="/api")
 
 DEFAULT_MODEL = os.getenv("BROWSER_USE_MODEL", "gpt-4o")
 DEFAULT_BASE_URL = os.getenv("BROWSER_USE_BASE_URL") or os.getenv(

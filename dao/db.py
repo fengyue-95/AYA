@@ -32,9 +32,21 @@ def _build_mysql_dsn() -> str:
 @lru_cache(maxsize=1)
 def get_engine():
     """Create (or reuse) the SQLAlchemy engine."""
+    pool_recycle = int(os.getenv("MYSQL_POOL_RECYCLE", "1800"))
+    pool_timeout = int(os.getenv("MYSQL_POOL_TIMEOUT", "30"))
+    connect_timeout = int(os.getenv("MYSQL_CONNECT_TIMEOUT", "10"))
+    read_timeout = int(os.getenv("MYSQL_READ_TIMEOUT", "30"))
+    write_timeout = int(os.getenv("MYSQL_WRITE_TIMEOUT", "30"))
     return create_engine(
         _build_mysql_dsn(),
         pool_pre_ping=True,
+        pool_recycle=pool_recycle,
+        pool_timeout=pool_timeout,
+        connect_args={
+            "connect_timeout": connect_timeout,
+            "read_timeout": read_timeout,
+            "write_timeout": write_timeout,
+        },
         future=True,
     )
 

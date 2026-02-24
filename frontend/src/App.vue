@@ -6,6 +6,9 @@ const currentSessionId = ref<string | null>(null);
 const currentUserId = ref<number | null>(null);
 const creatingSession = ref(false);
 const sending = ref(false);
+const loadingTasks = ref(false);
+
+const DEFAULT_USER_ID = 19950617;
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
@@ -55,6 +58,20 @@ type ChatResponse = {
   };
 };
 
+type SessionTaskItem = {
+  session_id: string;
+  title: string;
+  last_domain?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+type SessionTaskListResponse = {
+  user_id: number;
+  total: number;
+  sessions: SessionTaskItem[];
+};
+
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
 const manusPlan = ref<ManusPlan | null>(null);
@@ -62,6 +79,10 @@ const expandedSteps = ref<Record<string, boolean>>({});
 const planPanelExpanded = ref(true);
 const thinkingTick = ref(0);
 const requestVersion = ref(0);
+const sessionTasks = ref<SessionTaskItem[]>([]);
+const taskTotal = ref(0);
+const taskListScrolling = ref(false);
+let taskListScrollTimer: ReturnType<typeof setTimeout> | null = null;
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -146,12 +167,73 @@ const toggleStep = (stepId: string, index: number) => {
   expandedSteps.value[stepId] = !isStepExpanded(stepId, index);
 };
 
+const onTaskListScroll = () => {
+  taskListScrolling.value = true;
+  if (taskListScrollTimer) {
+    clearTimeout(taskListScrollTimer);
+  }
+  taskListScrollTimer = setTimeout(() => {
+    taskListScrolling.value = false;
+    taskListScrollTimer = null;
+  }, 700);
+};
+
 const resetChatView = () => {
   messages.value = [];
   manusPlan.value = null;
   expandedSteps.value = {};
   planPanelExpanded.value = true;
   taskInput.value = "";
+};
+
+const loadSessionTasks = async () => {
+  const userId = currentUserId.value ?? DEFAULT_USER_ID;
+  loadingTasks.value = true;
+  try {
+    const resp = await fetch(`/api/messages/sessions?user_id=${userId}&limit=100`);
+    if (!resp.ok) {
+      throw new Error(`加载任务失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as SessionTaskListResponse;
+    sessionTasks.value = data.sessions ?? [];
+    taskTotal.value = data.total ?? sessionTasks.value.length;
+  } catch (err) {
+    console.error("加载任务失败", err);
+    sessionTasks.value = [];
+    taskTotal.value = 0;
+  } finally {
+    loadingTasks.value = false;
+  }
+};
+
+const openTaskSession = (sessionId: string) => {
+  if (!sessionId || sessionId === currentSessionId.value) {
+    return;
+  }
+  requestVersion.value += 1;
+  sending.value = false;
+  stopThinkingAnimation();
+  currentSessionId.value = sessionId;
+  resetChatView();
+};
+
+const deleteTaskSession = async (sessionId: string) => {
+  const userId = currentUserId.value ?? DEFAULT_USER_ID;
+  try {
+    const resp = await fetch(
+      `/api/messages/sessions/${sessionId}?user_id=${userId}`,
+      { method: "DELETE" },
+    );
+    if (!resp.ok) {
+      throw new Error(`删除任务失败: ${resp.status}`);
+    }
+    await loadSessionTasks();
+    if (currentSessionId.value === sessionId) {
+      await createSession();
+    }
+  } catch (err) {
+    console.error("删除任务失败", err);
+  }
 };
 
 const createSession = async () => {
@@ -182,6 +264,7 @@ const createSession = async () => {
     currentSessionId.value = data.session_id;
     currentUserId.value = data.user_id;
     console.info("新建会话成功", data);
+    await loadSessionTasks();
   } catch (err) {
     console.error("新建会话失败", err);
   } finally {
@@ -189,14 +272,20 @@ const createSession = async () => {
   }
 };
 
-onMounted(() => {
-  if (!currentSessionId.value) {
-    createSession();
+onMounted(async () => {
+  currentUserId.value = DEFAULT_USER_ID;
+  await loadSessionTasks();
+  if (!sessionTasks.value.length && !currentSessionId.value) {
+    await createSession();
   }
 });
 
 onUnmounted(() => {
   stopThinkingAnimation();
+  if (taskListScrollTimer) {
+    clearTimeout(taskListScrollTimer);
+    taskListScrollTimer = null;
+  }
 });
 
 const ensureSession = async () => {
@@ -260,6 +349,7 @@ const sendChat = async () => {
     if (assistantReply) {
       messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
     }
+    await loadSessionTasks();
   } catch (err) {
     if (currentVersion !== requestVersion.value) {
       return;
@@ -306,22 +396,38 @@ const sendChat = async () => {
 
       <div class="section">
         <div class="section-header">
-          <span>所有任务</span>
+          <span>所有任务 {{ taskTotal }}</span>
           <button class="icon-btn">≡</button>
         </div>
-        <div class="task-list">
-          <div class="task-item active">
-            <span class="task-dot active" />
-            5天新疆旅行计划
-          </div>
-          <div class="task-item">
-            <span class="task-dot" />
-            我想买一台笔记本电脑
-          </div>
-          <div class="task-item">
-            <span class="task-dot" />
-            南京到杭州自驾或高铁4-5日游计划
-          </div>
+        <div
+          class="task-list"
+          :class="{ scrolling: taskListScrolling }"
+          @scroll.passive="onTaskListScroll"
+        >
+          <div v-if="loadingTasks" class="task-empty">加载中...</div>
+          <template v-else-if="sessionTasks.length > 0">
+            <button
+              v-for="task in sessionTasks"
+              :key="task.session_id"
+              class="task-item"
+              :class="{ active: task.session_id === currentSessionId }"
+              :title="task.title"
+              @click="openTaskSession(task.session_id)"
+            >
+              <span class="task-dot" :class="{ active: task.session_id === currentSessionId }" />
+              <span class="task-title">{{ task.title }}</span>
+              <span class="task-actions">
+                <span
+                  class="task-delete"
+                  title="删除任务"
+                  @click.stop="deleteTaskSession(task.session_id)"
+                >
+                  ×
+                </span>
+              </span>
+            </button>
+          </template>
+          <div v-else class="task-empty">暂无任务</div>
         </div>
       </div>
 
@@ -608,18 +714,50 @@ const sendChat = async () => {
 
 .task-list {
   display: grid;
-  gap: 8px;
+  gap: 12px;
+  max-height: min(62vh, calc(100vh - 240px));
+  overflow-y: auto;
+  padding: 4px 0 6px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.task-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.task-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.task-list::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.task-list.scrolling {
+  scrollbar-color: rgba(22, 22, 22, 0.22) transparent;
+}
+
+.task-list.scrolling::-webkit-scrollbar-thumb {
+  background: rgba(22, 22, 22, 0.22);
 }
 
 .task-item {
-  padding: 10px 12px;
+  width: 100%;
+  border: none;
+  padding: 14px 14px;
   border-radius: var(--radius-md);
   background: transparent;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   color: #333;
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
 }
 
 .task-item.active {
@@ -629,14 +767,55 @@ const sendChat = async () => {
 }
 
 .task-dot {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   border: 2px solid #c8c8c8;
+  flex: 0 0 auto;
 }
 
 .task-dot.active {
   border-color: var(--accent);
+}
+
+.task-title {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-actions {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  flex: 0 0 auto;
+}
+
+.task-delete {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(22, 22, 22, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: #777;
+  background: #fff;
+}
+
+.task-delete:hover {
+  color: #c62828;
+  border-color: #ef9a9a;
+}
+
+.task-empty {
+  font-size: 12px;
+  color: #8b8b8b;
+  padding: 6px 2px;
 }
 
 .main {
