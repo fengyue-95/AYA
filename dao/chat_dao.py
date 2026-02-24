@@ -91,7 +91,7 @@ class ChatSessionsDAO:
         stmt = (
             select(ChatSession)
             .where(ChatSession.user_id == user_id, ChatSession.status == status)
-            .order_by(ChatSession.updated_at.desc())
+            .order_by(ChatSession.created_at.desc())
             .limit(limit)
         )
         return list(session.execute(stmt).scalars().all())
