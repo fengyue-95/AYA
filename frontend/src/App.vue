@@ -61,6 +61,7 @@ const manusPlan = ref<ManusPlan | null>(null);
 const expandedSteps = ref<Record<string, boolean>>({});
 const planPanelExpanded = ref(true);
 const thinkingTick = ref(0);
+const requestVersion = ref(0);
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -145,11 +146,24 @@ const toggleStep = (stepId: string, index: number) => {
   expandedSteps.value[stepId] = !isStepExpanded(stepId, index);
 };
 
+const resetChatView = () => {
+  messages.value = [];
+  manusPlan.value = null;
+  expandedSteps.value = {};
+  planPanelExpanded.value = true;
+  taskInput.value = "";
+};
+
 const createSession = async () => {
   if (creatingSession.value) {
     return;
   }
   creatingSession.value = true;
+  requestVersion.value += 1
+  sending.value = false;
+  stopThinkingAnimation();
+  resetChatView();
+  currentSessionId.value = null;
   try {
     const resp = await fetch("/api/sessions", {
       method: "POST",
@@ -196,6 +210,7 @@ const sendChat = async () => {
   if (!content || sending.value) {
     return;
   }
+  const currentVersion = ++requestVersion.value;
   sending.value = true;
   const optimisticMessages = [...messages.value, { role: "user" as const, content }];
   messages.value = optimisticMessages;
@@ -209,9 +224,10 @@ const sendChat = async () => {
     if (!currentSessionId.value) {
       throw new Error("会话未初始化");
     }
+    const requestSessionId = currentSessionId.value;
     const payload = {
       user_id: currentUserId.value ?? 19950617,
-      session_id: currentSessionId.value,
+      session_id: requestSessionId,
       messages: optimisticMessages,
     };
     const resp = await fetch("/api/chat", {
@@ -223,6 +239,9 @@ const sendChat = async () => {
     });
     if (!resp.ok) {
       throw new Error(`请求失败: ${resp.status}`);
+    }
+    if (currentVersion !== requestVersion.value || requestSessionId !== currentSessionId.value) {
+      return;
     }
     const data = (await resp.json()) as ChatResponse;
     const assistantReply = data.context?.assistant_reply?.trim();
@@ -242,14 +261,19 @@ const sendChat = async () => {
       messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
     }
   } catch (err) {
+    if (currentVersion !== requestVersion.value) {
+      return;
+    }
     messages.value = [
       ...optimisticMessages,
       { role: "assistant", content: "请求失败，请稍后重试。" },
     ];
     console.error("发送失败", err);
   } finally {
-    sending.value = false;
-    stopThinkingAnimation();
+    if (currentVersion === requestVersion.value) {
+      sending.value = false;
+      stopThinkingAnimation();
+    }
   }
 };
 </script>
