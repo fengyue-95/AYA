@@ -12,7 +12,15 @@ from typing import Any
 
 
 class StepStatus(str, Enum):
-    """计划步骤状态。"""
+    """计划步骤状态。
+
+    说明：
+    - PENDING：等待调度
+    - ACTIVE：当前正在执行
+    - DONE：执行通过并完成
+    - FAILED：本轮失败（可能被后续纠错重置回 pending）
+    - SKIPPED：被上层策略主动跳过
+    """
 
     PENDING = "pending"
     ACTIVE = "active"
@@ -22,7 +30,7 @@ class StepStatus(str, Enum):
 
 
 class CycleStatus(str, Enum):
-    """编排循环状态。"""
+    """编排循环状态（针对整条任务）。"""
 
     RUNNING = "running"
     COMPLETED = "completed"
@@ -32,7 +40,7 @@ class CycleStatus(str, Enum):
 
 
 class CorrectionStrategy(str, Enum):
-    """纠错升级策略。"""
+    """纠错升级策略（按优先级逐步升级）。"""
 
     NONE = "none"
     RETRY = "retry"
@@ -44,7 +52,15 @@ class CorrectionStrategy(str, Enum):
 
 @dataclass
 class PlanStep:
-    """单个可执行步骤。"""
+    """单个可执行步骤。
+
+    字段约束：
+    - step_id：步骤唯一标识（如 s1/s2）
+    - objective：步骤目标，尽量保持“单一步骤做一件事”
+    - completion_criteria：判定步骤是否完成的最小标准
+    - tool_name/tool_args：Planner 给出的建议工具和入参
+    - call_history：该步骤完整调用轨迹（便于前端展示与排障）
+    """
 
     step_id: str
     objective: str
@@ -61,7 +77,7 @@ class PlanStep:
 
 @dataclass
 class Plan:
-    """任务计划快照。"""
+    """任务计划快照（随执行实时更新）。"""
 
     goal: str
     steps: list[PlanStep]
@@ -69,7 +85,12 @@ class Plan:
 
 @dataclass
 class Action:
-    """执行器接收的原子动作。"""
+    """执行器接收的原子动作。
+
+    约定：
+    - Action 是 Step 在某一轮被调度时的“执行快照”
+    - 可与 PlanStep 解耦，便于在 fallback/replan 时局部覆盖
+    """
 
     step_id: str
     instruction: str
@@ -80,7 +101,12 @@ class Action:
 
 @dataclass
 class ExecutionResult:
-    """动作执行结果（统一成功/失败结构）。"""
+    """动作执行结果（统一成功/失败结构）。
+
+    设计目的：
+    - 即便 runner 抛异常，也会被标准化为该结构
+    - metadata 用于记录耗时、工具信息、指纹等附加上下文
+    """
 
     success: bool
     output: str = ""
@@ -91,7 +117,7 @@ class ExecutionResult:
 
 @dataclass
 class EvaluationOutcome:
-    """评估器输出。"""
+    """评估器输出（判断是否通过 + 失败类型）。"""
 
     passed: bool
     reason: str = ""
@@ -100,7 +126,7 @@ class EvaluationOutcome:
 
 @dataclass
 class CorrectionDecision:
-    """纠错器输出。"""
+    """纠错器输出（下一步策略决策）。"""
 
     strategy: CorrectionStrategy
     reason: str = ""
@@ -109,7 +135,7 @@ class CorrectionDecision:
 
 @dataclass
 class CycleTrace:
-    """循环轨迹事件。"""
+    """循环轨迹事件（轻量文本日志）。"""
 
     round_index: int
     step_id: str
@@ -119,7 +145,10 @@ class CycleTrace:
 
 @dataclass
 class StepCallRecord:
-    """步骤内的方法/工具调用记录。"""
+    """步骤内的方法/工具调用记录。
+
+    该结构会直接透给前端用于“任务进度 -> 调用详情”展示。
+    """
 
     round_index: int
     method: str
@@ -130,7 +159,12 @@ class StepCallRecord:
 
 @dataclass
 class CycleState:
-    """主循环共享状态。"""
+    """主循环共享状态。
+
+    说明：
+    - 这是 orchestration 的单一事实来源（single source of truth）
+    - planner/executor/evaluator/corrector 都围绕该状态读写
+    """
 
     goal: str
     plan: Plan

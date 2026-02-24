@@ -1,4 +1,9 @@
-"""Adapters for using existing chat generation as manus step runner."""
+"""Adapters for using existing chat generation as manus step runner.
+
+该模块用于桥接：
+- manus 的 StepRunner 协议
+- 现有 chat 生成函数 generate_answer_with_tools
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -22,8 +27,10 @@ def build_chat_step_runner(
     """
 
     def _runner(action: Action, _: CycleState) -> ExecutionResult:
+        """单步执行函数：把 Action 转成一次 LLM 调用。"""
         from service.chat.llm_generation import generate_answer_with_tools
 
+        # 当 planner 指定了工具时，把建议工具信息显式喂给模型。
         tool_hint = (
             f"\n建议工具: {action.tool}\n建议入参: {action.tool_args}"
             if action.tool != "llm"
@@ -45,6 +52,7 @@ def build_chat_step_runner(
         )
         content = (output or "").strip()
         if not content:
+            # 空输出视为失败，让 evaluator/corrector 接管后续策略。
             return ExecutionResult(
                 success=False,
                 error_type="EmptyLLMOutput",

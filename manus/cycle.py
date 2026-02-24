@@ -1,4 +1,12 @@
-"""MVP cycle orchestrator."""
+"""MVP cycle orchestrator.
+
+核心流程：
+1. Planner 生成计划
+2. Executor 执行动作
+3. Evaluator 判断通过/失败
+4. Corrector 决定重试/降级/重规划/中止
+5. 直到完成或触发终止条件
+"""
 from __future__ import annotations
 
 from manus.contracts import (
@@ -35,6 +43,7 @@ class ManusCycle:
         self._config = config or OrchestrationConfig()
 
     def _trace(self, state: CycleState, step: PlanStep, phase: str, message: str) -> None:
+        """写入轻量轨迹日志。"""
         state.trace.append(
             CycleTrace(
                 round_index=state.round_index,
@@ -46,10 +55,12 @@ class ManusCycle:
 
     @staticmethod
     def _all_done(state: CycleState) -> bool:
+        """判断计划是否全部完成。"""
         return all(step.status == StepStatus.DONE for step in state.plan.steps)
 
     @staticmethod
     def _next_step(state: CycleState) -> PlanStep | None:
+        """选择下一个可执行步骤。"""
         for step in state.plan.steps:
             if step.status in {StepStatus.PENDING, StepStatus.ACTIVE}:
                 return step
@@ -57,6 +68,7 @@ class ManusCycle:
 
     @staticmethod
     def _build_final_answer(state: CycleState) -> str:
+        """将各步骤输出拼接为最终回答。"""
         outputs = [state.outputs.get(step.step_id, "").strip() for step in state.plan.steps]
         outputs = [x for x in outputs if x]
         if not outputs:
@@ -66,27 +78,37 @@ class ManusCycle:
         return "\n\n".join(outputs)
 
     def run(self, goal: str, available_tools: list[object] | None = None) -> CycleState:
-        """执行一次编排任务。"""
+        """执行一次编排任务。
+
+        设计原则：
+        - 单轮只处理一个步骤（可观测、易回滚）
+        - 每轮都会写 trace/call_history，方便前端展示和排障
+        - 所有退出路径都归一为 CycleStatus
+        """
         plan = self._planner.create_plan(goal, available_tools=available_tools)
         state = CycleState(goal=goal, plan=plan)
 
         if not state.plan.steps:
+            # 无可执行步骤直接失败，避免空循环。
             state.status = CycleStatus.FAILED
             state.failure_reason = "planner returned empty steps"
             return state
 
         while state.status == CycleStatus.RUNNING and state.round_index < self._config.max_rounds:
             if self._all_done(state):
+                # 达成终止条件：全部步骤完成。
                 state.status = CycleStatus.COMPLETED
                 state.final_answer = self._build_final_answer(state)
                 break
 
             step = self._next_step(state)
             if step is None:
+                # 状态异常：没有 pending/active 步骤可执行。
                 state.status = CycleStatus.FAILED
                 state.failure_reason = "no executable step found"
                 break
 
+            # 进入新一轮步骤执行。
             state.round_index += 1
             state.current_step_id = step.step_id
             step.status = StepStatus.ACTIVE
@@ -99,6 +121,7 @@ class ManusCycle:
 
             action = self._executor.build_action(step)
             result = self._executor.execute(action, state)
+            # 记录执行器调用：请求/响应都写入步骤调用历史。
             step.call_history.append(
                 StepCallRecord(
                     round_index=state.round_index,
@@ -118,6 +141,7 @@ class ManusCycle:
                 )
             )
             outcome = self._evaluator.evaluate(state, step, action, result, self._config)
+            # 记录评估器调用结果，便于解释“为什么失败/通过”。
             step.call_history.append(
                 StepCallRecord(
                     round_index=state.round_index,
@@ -133,12 +157,13 @@ class ManusCycle:
                 )
             )
 
-            # 评估后再写入 fingerprint，用于下一轮检测循环。
+            # 评估后再写入 fingerprint，用于下一轮循环检测。
             fingerprint = str(result.metadata.get("action_fingerprint") or "").strip()
             if fingerprint:
                 state.action_fingerprints.append(fingerprint)
 
             if outcome.passed:
+                # 成功路径：更新步骤和全局输出。
                 step.status = StepStatus.DONE
                 step.result_summary = (result.output or "").strip()
                 state.outputs[step.step_id] = step.result_summary
@@ -146,6 +171,7 @@ class ManusCycle:
                 self._trace(state, step, "success", "step completed")
                 continue
 
+            # 失败路径：交给 Corrector 决策下一步动作。
             step.status = StepStatus.FAILED
             step.last_error = outcome.reason or result.error_message or "unknown failure"
             self._trace(state, step, "failure", step.last_error)
@@ -175,11 +201,13 @@ class ManusCycle:
             self._trace(state, step, "correct", f"{decision.strategy.value}: {decision.reason}")
 
             if decision.strategy == CorrectionStrategy.RETRY:
+                # 重试：保持同一步骤，状态回退到 pending。
                 step.retry_count += 1
                 step.status = StepStatus.PENDING
                 continue
 
             if decision.strategy == CorrectionStrategy.FALLBACK:
+                # 降级：允许覆盖步骤目标（例如加入“换一种方式”提示）。
                 step.fallback_count += 1
                 step.status = StepStatus.PENDING
                 if decision.updated_action:
@@ -187,21 +215,25 @@ class ManusCycle:
                 continue
 
             if decision.strategy == CorrectionStrategy.REPLAN:
+                # 重规划：仅修复失败步骤及其后续链路。
                 state.replan_count += 1
                 step.status = StepStatus.PENDING
                 self._planner.replan(state.plan, step.step_id, decision.reason)
                 continue
 
             if decision.strategy == CorrectionStrategy.ASK_USER:
+                # 自动化流程到此为止，等待用户提供额外信息。
                 state.status = CycleStatus.NEEDS_USER_INPUT
                 state.failure_reason = decision.reason
                 break
 
+            # ABORT 或其他兜底场景。
             state.status = CycleStatus.ABORTED
             state.failure_reason = decision.reason
             break
 
         if state.status == CycleStatus.RUNNING:
+            # 仅可能出现在“轮次耗尽”分支。
             if self._all_done(state):
                 state.status = CycleStatus.COMPLETED
                 state.final_answer = self._build_final_answer(state)
@@ -217,6 +249,7 @@ class ManusCycle:
 
 
 def _trim_text(value: str, max_len: int = 1200) -> str:
+    """裁剪长文本，避免前端 payload 过大。"""
     text = (value or "").strip()
     if len(text) <= max_len:
         return text
@@ -224,7 +257,12 @@ def _trim_text(value: str, max_len: int = 1200) -> str:
 
 
 def build_cycle_plan_payload(state: CycleState) -> dict:
-    """将 cycle state 转成前端可直接展示的 payload。"""
+    """将 cycle state 转成前端可直接展示的 payload。
+
+    输出特性：
+    - 包含步骤状态 + 每轮调用明细
+    - 对长文本做裁剪，保证响应体可控
+    """
     steps: list[dict] = []
     for step in state.plan.steps:
         calls: list[dict] = []
@@ -275,7 +313,10 @@ def run_cycle(
     config: OrchestrationConfig | None = None,
     available_tools: list[object] | None = None,
 ) -> CycleState:
-    """便捷调用入口。"""
+    """便捷调用入口。
+
+    该函数负责组装默认组件，适合业务层直接调用。
+    """
     planner = Planner()
     cycle = ManusCycle(
         executor=StepExecutor(step_runner=step_runner),

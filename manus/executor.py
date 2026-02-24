@@ -1,4 +1,10 @@
-"""MVP executor."""
+"""MVP executor.
+
+职责：
+- 将 PlanStep 转换为可执行 Action
+- 调用外部 runner 执行动作
+- 不管 runner 返回什么，都统一包装为 ExecutionResult
+"""
 from __future__ import annotations
 
 import hashlib
@@ -20,12 +26,17 @@ def _default_step_runner(action: Action, _: CycleState) -> ExecutionResult:
 
 
 def _build_action_fingerprint(action: Action) -> str:
+    """构建动作指纹。
+
+    指纹用于循环检测：
+    - 相同 tool + instruction + tool_args 会得到相同指纹
+    """
     payload = f"{action.tool}:{action.instruction.strip().lower()}:{action.tool_args}"
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
 
 class StepExecutor:
-    """单步执行器。"""
+    """单步执行器（不负责调度与重试策略）。"""
 
     def __init__(self, step_runner: StepRunner | None = None) -> None:
         self._step_runner = step_runner or _default_step_runner
@@ -40,13 +51,19 @@ class StepExecutor:
         )
 
     def execute(self, action: Action, state: CycleState) -> ExecutionResult:
-        """执行 action，并标准化输出结构。"""
+        """执行 action，并标准化输出结构。
+
+        保证：
+        - 即使 runner 抛异常，也不会中断主循环
+        - metadata 一定带有耗时和动作上下文字段
+        """
         started = time.perf_counter()
         try:
             raw = self._step_runner(action, state)
             if isinstance(raw, ExecutionResult):
                 result = raw
             else:
+                # 兼容 runner 仅返回字符串的简化实现。
                 text = str(raw or "")
                 result = ExecutionResult(success=bool(text.strip()), output=text)
         except Exception as exc:
@@ -56,6 +73,7 @@ class StepExecutor:
                 error_message=str(exc),
             )
 
+        # 统一补齐诊断字段，供 evaluator/corrector/trace 使用。
         duration_ms = int((time.perf_counter() - started) * 1000)
         result.metadata.setdefault("duration_ms", duration_ms)
         result.metadata.setdefault("step_id", action.step_id)

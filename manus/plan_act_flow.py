@@ -13,7 +13,12 @@ def run_manus_cycle(
     config: OrchestrationConfig | None = None,
     available_tools: list[object] | None = None,
 ) -> CycleState:
-    """运行 manus 最小编排循环。"""
+    """运行 manus 最小编排循环。
+
+    该函数是对外稳定入口，屏蔽内部实现细节：
+    - 外部只需要给 goal（可选注入 step_runner / config / tools）
+    - 内部统一委托给 cycle.run_cycle
+    """
     return run_cycle(
         goal=goal,
         step_runner=step_runner,

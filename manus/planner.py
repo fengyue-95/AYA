@@ -1,4 +1,10 @@
-"""MVP planner."""
+"""MVP planner.
+
+职责：
+1. 把用户目标拆成可执行步骤（PlanStep）
+2. 为步骤补齐 tool/tool_args 建议
+3. 在失败后按最小影响原则做 replan
+"""
 from __future__ import annotations
 
 import json
@@ -13,11 +19,18 @@ from service.common.langchain_factory import build_chat_llm
 _SPLIT_PATTERN = re.compile(r"(?:\n+|[。；;]|然后|并且|接着|最后)")
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 
+# 可注入自定义计划生成器，便于测试或替换实现。
 PlanGenerator = Callable[[str, list[dict[str, str]]], dict[str, Any] | str | None]
 
 
 def _resolve_max_steps(max_steps: int | None) -> int:
-    """解析 planner 最大步骤数配置。"""
+    """解析 planner 最大步骤数配置。
+
+    优先级：
+    1) 显式传入 max_steps
+    2) 环境变量 MANUS_MAX_STEPS
+    3) 默认值 4
+    """
     if max_steps is not None:
         return max(1, int(max_steps))
     raw = os.getenv("MANUS_MAX_STEPS", "").strip()
@@ -30,7 +43,12 @@ def _resolve_max_steps(max_steps: int | None) -> int:
 
 
 class Planner:
-    """最小可用规划器。"""
+    """最小可用规划器。
+
+    默认策略：
+    - 先走 LLM 规划（可注入自定义 generator）
+    - 若 LLM 不可用或输出不可解析，回退规则拆分
+    """
 
     def __init__(
         self,
@@ -42,7 +60,10 @@ class Planner:
 
     @staticmethod
     def _normalize_tools(tools: Sequence[Any] | None) -> list[dict[str, str]]:
-        """提取可供 planner 使用的工具描述。"""
+        """提取可供 planner 使用的工具描述。
+
+        仅保留 name / description，防止把复杂对象直接塞进 prompt。
+        """
         out: list[dict[str, str]] = []
         if not tools:
             return out
@@ -56,6 +77,13 @@ class Planner:
 
     @staticmethod
     def _extract_json(raw: str) -> dict[str, Any] | None:
+        """从模型输出中提取 JSON 对象。
+
+        兼容场景：
+        - 纯 JSON 文本
+        - ```json fenced block
+        - 文本里夹杂一个 JSON 对象
+        """
         text = (raw or "").strip()
         if not text:
             return None
@@ -82,6 +110,12 @@ class Planner:
 
     @staticmethod
     def _build_planner_llm() -> Any | None:
+        """构建 Planner 专用 LLM 客户端。
+
+        关键点：
+        - 使用 temperature=0 降低规划随机性
+        - 未配置 API key 时直接返回 None（触发回退策略）
+        """
         provider = os.getenv("CHAT_PROVIDER", "openai").strip().lower()
         if provider == "deepseek":
             api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
@@ -110,6 +144,7 @@ class Planner:
     def _generate_plan_by_llm(
         self, goal: str, tool_defs: list[dict[str, str]]
     ) -> dict[str, Any] | None:
+        """调用 LLM 生成结构化计划（严格 JSON）。"""
         llm = self._build_planner_llm()
         if llm is None:
             return None
@@ -136,6 +171,7 @@ class Planner:
         try:
             response = llm.invoke(prompt)
         except Exception:
+            # 规划失败不抛异常，交由 fallback 逻辑兜底。
             return None
         content = str(getattr(response, "content", "") or "")
         return self._extract_json(content)
@@ -143,6 +179,7 @@ class Planner:
     def _steps_from_payload(
         self, goal: str, payload: dict[str, Any], tool_defs: list[dict[str, str]]
     ) -> list[PlanStep]:
+        """把模型 payload 转为 PlanStep 列表并做安全校验。"""
         tool_names = {item["name"] for item in tool_defs}
         raw_steps = payload.get("steps") if isinstance(payload, dict) else None
         if not isinstance(raw_steps, list):
@@ -158,6 +195,7 @@ class Planner:
             completion = str(item.get("completion_criteria") or "").strip() or f"完成：{objective}"
             tool_name = str(item.get("tool") or "llm").strip() or "llm"
             if tool_name != "llm" and tool_name not in tool_names:
+                # 防止模型“幻想工具名”：不在白名单则回退 llm。
                 tool_name = "llm"
             raw_args = item.get("tool_args")
             tool_args = raw_args if isinstance(raw_args, dict) else {}
@@ -174,6 +212,7 @@ class Planner:
         return steps or self._fallback_steps(goal)
 
     def _fallback_steps(self, goal: str) -> list[PlanStep]:
+        """规则拆分兜底（无模型依赖）。"""
         normalized = (goal or "").strip() or "完成用户请求"
         parts = [x.strip(" ,，") for x in _SPLIT_PATTERN.split(normalized) if x.strip(" ,，")]
         if not parts:
@@ -192,7 +231,13 @@ class Planner:
         ]
 
     def create_plan(self, goal: str, available_tools: Sequence[Any] | None = None) -> Plan:
-        """优先使用 LLM 生成计划；不可用时回退规则拆分。"""
+        """创建计划主入口。
+
+        流程：
+        1) 标准化目标与工具定义
+        2) 优先使用可注入 generator 或 LLM 生成 payload
+        3) payload -> steps；失败则 fallback
+        """
         normalized = (goal or "").strip() or "完成用户请求"
         tool_defs = self._normalize_tools(available_tools)
 
@@ -213,7 +258,12 @@ class Planner:
         return Plan(goal=normalized, steps=steps)
 
     def replan(self, plan: Plan, failed_step_id: str, reason: str) -> Plan:
-        """仅重写失败步骤及其后续步骤；已完成步骤保持不变。"""
+        """仅重写失败步骤及其后续步骤；已完成步骤保持不变。
+
+        设计目标：
+        - 最大化保留已完成工作，避免“全盘推倒重来”
+        - 对失败链路进行最小化重置
+        """
         seen_failed = False
         for step in plan.steps:
             if step.step_id == failed_step_id:
@@ -230,6 +280,7 @@ class Planner:
                 continue
 
             if seen_failed and step.status != StepStatus.DONE:
+                # 失败步骤之后的未完成步骤全部回退等待重做。
                 step.status = StepStatus.PENDING
                 step.last_error = ""
                 step.retry_count = 0
