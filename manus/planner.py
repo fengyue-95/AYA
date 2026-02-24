@@ -16,15 +16,28 @@ _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 PlanGenerator = Callable[[str, list[dict[str, str]]], dict[str, Any] | str | None]
 
 
+def _resolve_max_steps(max_steps: int | None) -> int:
+    """解析 planner 最大步骤数配置。"""
+    if max_steps is not None:
+        return max(1, int(max_steps))
+    raw = os.getenv("MANUS_MAX_STEPS", "").strip()
+    if not raw:
+        return 4
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 4
+
+
 class Planner:
     """最小可用规划器。"""
 
     def __init__(
         self,
-        max_steps: int = 4,
+        max_steps: int | None = None,
         plan_generator: PlanGenerator | None = None,
     ) -> None:
-        self._max_steps = max(1, max_steps)
+        self._max_steps = _resolve_max_steps(max_steps)
         self._plan_generator = plan_generator
 
     @staticmethod

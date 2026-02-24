@@ -103,3 +103,35 @@ def test_planner_returns_tool_and_args_and_executor_uses_it() -> None:
     action = executor.build_action(plan.steps[0])
     assert action.tool == "web_search"
     assert action.tool_args == {"query": "AI news"}
+
+
+def test_planner_max_steps_from_env(monkeypatch) -> None:
+    monkeypatch.setenv("MANUS_MAX_STEPS", "2")
+
+    def fake_generator(_goal: str, _tools: list[dict[str, str]]):
+        return {
+            "steps": [
+                {
+                    "objective": "step1",
+                    "completion_criteria": "done1",
+                    "tool": "llm",
+                    "tool_args": {},
+                },
+                {
+                    "objective": "step2",
+                    "completion_criteria": "done2",
+                    "tool": "llm",
+                    "tool_args": {},
+                },
+                {
+                    "objective": "step3",
+                    "completion_criteria": "done3",
+                    "tool": "llm",
+                    "tool_args": {},
+                },
+            ]
+        }
+
+    planner = Planner(plan_generator=fake_generator)
+    plan = planner.create_plan("目标")
+    assert len(plan.steps) == 2
