@@ -41,6 +41,8 @@ class StepEvaluator:
         - implicit_loop：重复动作循环
         - implicit_drift：阶段性检查无进展，视为跑偏
         """
+
+        #更改成由llm判断
         if not result.success:
             reason = result.error_message or "execution failed"
             return EvaluationOutcome(passed=False, reason=reason, failure_kind="explicit")

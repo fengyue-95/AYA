@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from threading import Event
 from typing import Any
 
 
@@ -178,3 +179,4 @@ class CycleState:
     trace: list[CycleTrace] = field(default_factory=list)
     final_answer: str = ""
     failure_reason: str = ""
+    cancel_event: Event | None = None

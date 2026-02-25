@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
 from dao.chat_dao import ChatSessionsDAO
-from dao.db import session_scope
+from dao.db import dispose_engine, session_scope
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -70,6 +70,11 @@ def get_user_sessions(
             break
         except OperationalError as exc:
             if attempt == 0 and _is_lost_connection(exc):
+                # 连接池内可能残留失效连接，先释放再重试。
+                try:
+                    dispose_engine()
+                except Exception:
+                    pass
                 logger.warning(
                     "get_user_sessions db lost connection, retry once: user_id=%s err=%s",
                     user_id,
@@ -116,6 +121,11 @@ def delete_session(
             break
         except OperationalError as exc:
             if attempt == 0 and _is_lost_connection(exc):
+                # 连接池内可能残留失效连接，先释放再重试。
+                try:
+                    dispose_engine()
+                except Exception:
+                    pass
                 logger.warning(
                     "delete_session db lost connection, retry once: session_id=%s user_id=%s err=%s",
                     session_id,

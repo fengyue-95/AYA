@@ -16,6 +16,7 @@ type ChatMessage = {
 };
 
 type ManusCall = {
+  call_id: string;
   round_index: number;
   method: string;
   tool_name: string;
@@ -72,6 +73,15 @@ type SessionTaskListResponse = {
   sessions: SessionTaskItem[];
 };
 
+type WsEnvelope = {
+  type: string;
+  run_id: string;
+  session_id: string;
+  seq: number;
+  ts: string;
+  payload: Record<string, unknown>;
+};
+
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
 const manusPlan = ref<ManusPlan | null>(null);
@@ -83,6 +93,10 @@ const sessionTasks = ref<SessionTaskItem[]>([]);
 const taskTotal = ref(0);
 const taskListScrolling = ref(false);
 let taskListScrollTimer: ReturnType<typeof setTimeout> | null = null;
+const wsConnection = ref<WebSocket | null>(null);
+const activeRunId = ref<string | null>(null);
+const lastReceivedSeq = ref(0);
+const cancelRequested = ref(false);
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -160,6 +174,37 @@ const formatJson = (value: unknown) => {
   }
 };
 
+const isEmptyObject = (value: unknown) =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value as Record<string, unknown>).length === 0;
+
+const buildPlanFinalAnswer = (plan: ManusPlan | null): string => {
+  if (!plan) {
+    return "";
+  }
+  const direct = (plan.final_answer ?? "").trim();
+  if (direct) {
+    return direct;
+  }
+  const summaries = plan.steps
+    .map((step) => (step.result_summary ?? "").trim())
+    .filter(Boolean);
+  if (!summaries.length) {
+    return "";
+  }
+  return summaries.join("\n\n");
+};
+
+const hasAssistantReplyAfterLastUser = (): boolean => {
+  const latestUserIndex = [...messages.value]
+    .map((msg, idx) => ({ msg, idx }))
+    .reverse()
+    .find((item) => item.msg.role === "user")?.idx;
+  if (latestUserIndex === undefined) {
+    return messages.value.some((msg) => msg.role === "assistant");
+  }
+  return messages.value.slice(latestUserIndex + 1).some((msg) => msg.role === "assistant");
+};
+
 const isStepExpanded = (stepId: string, index: number) =>
   expandedSteps.value[stepId] ?? index === 0;
 
@@ -211,6 +256,7 @@ const openTaskSession = (sessionId: string) => {
     return;
   }
   requestVersion.value += 1;
+  clearWsRuntime();
   sending.value = false;
   stopThinkingAnimation();
   currentSessionId.value = sessionId;
@@ -236,16 +282,25 @@ const deleteTaskSession = async (sessionId: string) => {
   }
 };
 
-const createSession = async () => {
+const createSession = async (
+  options: { preserveComposerState?: boolean; bumpRequestVersion?: boolean } = {},
+) => {
+  const preserveComposerState = Boolean(options.preserveComposerState);
+  const bumpRequestVersion = options.bumpRequestVersion ?? true;
   if (creatingSession.value) {
     return;
   }
   creatingSession.value = true;
-  requestVersion.value += 1
-  sending.value = false;
-  stopThinkingAnimation();
-  resetChatView();
-  currentSessionId.value = null;
+  if (bumpRequestVersion) {
+    requestVersion.value += 1;
+  }
+  if (!preserveComposerState) {
+    clearWsRuntime();
+    sending.value = false;
+    stopThinkingAnimation();
+    resetChatView();
+    currentSessionId.value = null;
+  }
   try {
     const resp = await fetch("/api/sessions", {
       method: "POST",
@@ -281,6 +336,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  clearWsRuntime();
   stopThinkingAnimation();
   if (taskListScrollTimer) {
     clearTimeout(taskListScrollTimer);
@@ -290,9 +346,507 @@ onUnmounted(() => {
 
 const ensureSession = async () => {
   if (!currentSessionId.value) {
-    await createSession();
+    if (sessionTasks.value.length > 0) {
+      currentSessionId.value = sessionTasks.value[0].session_id;
+      return;
+    }
+    await createSession({ preserveComposerState: true, bumpRequestVersion: false });
   }
 };
+
+const clearWsRuntime = () => {
+  if (wsConnection.value) {
+    try {
+      wsConnection.value.close();
+    } catch (err) {
+      console.warn("关闭 WS 连接失败", err);
+    }
+  }
+  wsConnection.value = null;
+  activeRunId.value = null;
+  lastReceivedSeq.value = 0;
+  cancelRequested.value = false;
+};
+
+const ensureManusPlan = (goal = "") => {
+  if (!manusPlan.value) {
+    manusPlan.value = {
+      goal,
+      status: "running",
+      round_index: 0,
+      completed_steps: 0,
+      replan_count: 0,
+      failure_reason: "",
+      final_answer: "",
+      steps: [],
+    };
+  }
+  return manusPlan.value;
+};
+
+const upsertStep = (stepId: string): ManusPlanStep => {
+  const plan = ensureManusPlan();
+  let step = plan.steps.find((item) => item.step_id === stepId);
+  if (!step) {
+    step = {
+      step_id: stepId,
+      objective: stepId,
+      completion_criteria: "",
+      tool_name: "llm",
+      tool_args: {},
+      status: "pending",
+      retry_count: 0,
+      fallback_count: 0,
+      result_summary: "",
+      last_error: "",
+      calls: [],
+    };
+    plan.steps = [...plan.steps, step];
+  }
+  return step;
+};
+
+const recomputePlanCounters = () => {
+  if (!manusPlan.value) {
+    return;
+  }
+  manusPlan.value.completed_steps = manusPlan.value.steps.filter(
+    (step) => step.status === "done" || step.status === "completed",
+  ).length;
+};
+
+const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan => {
+  const rawSteps = Array.isArray(payload.steps) ? payload.steps : [];
+  return {
+    goal: String(payload.goal ?? ""),
+    status: String(payload.status ?? "running"),
+    round_index: Number(payload.round_index ?? 0),
+    completed_steps: Number(payload.completed_steps ?? 0),
+    replan_count: Number(payload.replan_count ?? 0),
+    failure_reason: String(payload.failure_reason ?? ""),
+    final_answer: String(payload.final_answer ?? ""),
+    steps: rawSteps.map((raw, idx) => {
+      const row = (raw ?? {}) as Record<string, unknown>;
+      const rawCalls = Array.isArray(row.calls) ? row.calls : [];
+      return {
+        step_id: String(row.step_id ?? `s${idx + 1}`),
+        objective: String(row.objective ?? ""),
+        completion_criteria: String(row.completion_criteria ?? ""),
+        tool_name: String(row.tool_name ?? "llm"),
+        tool_args: (row.tool_args ?? {}) as Record<string, unknown>,
+        status: String(row.status ?? "pending"),
+        retry_count: Number(row.retry_count ?? 0),
+        fallback_count: Number(row.fallback_count ?? 0),
+        result_summary: String(row.result_summary ?? ""),
+        last_error: String(row.last_error ?? ""),
+        calls: rawCalls.map((rawCall, callIndex) => {
+          const call = (rawCall ?? {}) as Record<string, unknown>;
+          return {
+            call_id: String(
+              call.call_id ??
+                `${String(row.step_id ?? `s${idx + 1}`)}-${callIndex}-${Math.random().toString(36).slice(2, 8)}`,
+            ),
+            round_index: Number(call.round_index ?? 0),
+            method: String(call.method ?? "tool.call"),
+            tool_name: String(call.tool_name ?? ""),
+            request: (call.request ?? {}) as Record<string, unknown>,
+            response: (call.response ?? {}) as Record<string, unknown>,
+          };
+        }),
+      };
+    }),
+  };
+};
+
+const handleWsEnvelope = (envelope: WsEnvelope) => {
+  const payload = envelope.payload ?? {};
+  if (envelope.run_id) {
+    activeRunId.value = envelope.run_id;
+  }
+  if (Number.isFinite(envelope.seq)) {
+    lastReceivedSeq.value = Math.max(lastReceivedSeq.value, Number(envelope.seq));
+  }
+
+  if (envelope.type === "plan.created") {
+    const plan = normalizePlanFromPayload(payload);
+    manusPlan.value = plan;
+    const nextExpanded: Record<string, boolean> = {};
+    plan.steps.forEach((step) => {
+      nextExpanded[step.step_id] = false;
+    });
+    expandedSteps.value = nextExpanded;
+    return;
+  }
+
+  if (envelope.type === "step.started") {
+    const stepId = String(payload.step_id ?? "");
+    if (!stepId) {
+      return;
+    }
+    const step = upsertStep(stepId);
+    step.status = String(payload.status ?? "active");
+    const plan = ensureManusPlan();
+    plan.status = "running";
+    return;
+  }
+
+  if (envelope.type === "tool.request") {
+    const stepId = String(payload.step_id ?? "");
+    if (!stepId) {
+      return;
+    }
+    const step = upsertStep(stepId);
+    const callId = String(payload.call_id ?? `${stepId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const existing = step.calls.find((item) => item.call_id === callId);
+    if (existing) {
+      existing.method = "tool.call";
+      existing.tool_name = String(payload.tool_name ?? existing.tool_name ?? "");
+      existing.round_index = Number(payload.round_index ?? existing.round_index ?? 0);
+      existing.request = (payload.request ?? existing.request ?? {}) as Record<string, unknown>;
+      return;
+    }
+    step.calls = [
+      ...step.calls,
+      {
+        call_id: callId,
+        round_index: Number(payload.round_index ?? 0),
+        method: "tool.call",
+        tool_name: String(payload.tool_name ?? ""),
+        request: (payload.request ?? {}) as Record<string, unknown>,
+        response: {},
+      },
+    ];
+    return;
+  }
+
+  if (envelope.type === "tool.response") {
+    const stepId = String(payload.step_id ?? "");
+    if (!stepId) {
+      return;
+    }
+    const step = upsertStep(stepId);
+    const callId = String(payload.call_id ?? "");
+    const matchedById = callId ? step.calls.find((item) => item.call_id === callId) : undefined;
+    const matchedByFallback = [...step.calls].reverse().find(
+      (item) =>
+        item.tool_name === String(payload.tool_name ?? "") &&
+        Number(item.round_index ?? 0) === Number(payload.round_index ?? 0) &&
+        isEmptyObject(item.response),
+    );
+    const target = matchedById ?? matchedByFallback;
+    const responsePayload = {
+      success: payload.success ?? false,
+      duration_ms: payload.duration_ms ?? 0,
+      response: payload.response ?? {},
+    } as Record<string, unknown>;
+    if (target) {
+      target.method = "tool.call";
+      target.response = responsePayload;
+      return;
+    }
+    step.calls = [
+      ...step.calls,
+      {
+        call_id: callId || `${stepId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        round_index: Number(payload.round_index ?? 0),
+        method: "tool.call",
+        tool_name: String(payload.tool_name ?? ""),
+        request: {},
+        response: responsePayload,
+      },
+    ];
+    return;
+  }
+
+  if (envelope.type === "step.updated") {
+    const stepId = String(payload.step_id ?? "");
+    if (!stepId) {
+      return;
+    }
+    const step = upsertStep(stepId);
+    if (payload.status !== undefined) {
+      step.status = String(payload.status);
+    }
+    if (payload.result_summary !== undefined) {
+      step.result_summary = String(payload.result_summary ?? "");
+    }
+    if (payload.error !== undefined) {
+      step.last_error = String(payload.error ?? "");
+    }
+    recomputePlanCounters();
+    return;
+  }
+
+  if (envelope.type === "assistant.final") {
+    const text = String(payload.text ?? "").trim();
+    if (text) {
+      messages.value = [...messages.value, { role: "assistant", content: text }];
+      const plan = ensureManusPlan();
+      plan.final_answer = text;
+    }
+    stopThinkingAnimation();
+    return;
+  }
+
+  if (envelope.type === "run.completed") {
+    const plan = ensureManusPlan();
+    plan.status = String(payload.status ?? "completed");
+    plan.completed_steps = Number(payload.completed_steps ?? plan.completed_steps ?? 0);
+    if (!hasAssistantReplyAfterLastUser()) {
+      const fallbackAnswer = buildPlanFinalAnswer(plan).trim();
+      if (fallbackAnswer) {
+        messages.value = [...messages.value, { role: "assistant", content: fallbackAnswer }];
+      }
+    }
+    return;
+  }
+
+  if (envelope.type === "run.error") {
+    const plan = ensureManusPlan();
+    plan.status = String(payload.code ?? "").toUpperCase() === "CANCELLED" ? "aborted" : "failed";
+    plan.failure_reason = String(payload.message ?? "执行失败");
+    stopThinkingAnimation();
+    return;
+  }
+};
+
+const stopCurrentRun = () => {
+  if (!sending.value || !activeRunId.value) {
+    return;
+  }
+  cancelRequested.value = true;
+  const ws = wsConnection.value;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  ws.send(
+    JSON.stringify({
+      type: "run.cancel",
+      run_id: activeRunId.value,
+    }),
+  );
+};
+
+const onSendButtonClick = () => {
+  if (sending.value) {
+    stopCurrentRun();
+    return;
+  }
+  sendChat();
+};
+
+const sendChatByHttp = async (
+  optimisticMessages: ChatMessage[],
+  currentVersion: number,
+  requestSessionId: string,
+) => {
+  const payload = {
+    user_id: currentUserId.value ?? 19950617,
+    session_id: requestSessionId,
+    messages: optimisticMessages,
+  };
+  const resp = await fetch("/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    throw new Error(`请求失败: ${resp.status}`);
+  }
+  if (currentVersion !== requestVersion.value || requestSessionId !== currentSessionId.value) {
+    return;
+  }
+  const data = (await resp.json()) as ChatResponse;
+  const assistantReply = data.context?.assistant_reply?.trim();
+  const plan = data.context?.manus_plan ?? null;
+  manusPlan.value = plan;
+  if (plan?.steps?.length) {
+    const nextExpanded: Record<string, boolean> = {};
+    plan.steps.forEach((step) => {
+      nextExpanded[step.step_id] = false;
+    });
+    expandedSteps.value = nextExpanded;
+  } else {
+    expandedSteps.value = {};
+  }
+  messages.value = optimisticMessages;
+  if (assistantReply) {
+    messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
+  }
+};
+
+const sendChatByWs = async (
+  optimisticMessages: ChatMessage[],
+  currentVersion: number,
+  requestSessionId: string,
+) => new Promise<void>((resolve, reject) => {
+  type WsRunError = Error & { fallbackSafe?: boolean };
+
+  const configuredBackend = (import.meta.env.VITE_BACKEND_BASE_URL as string | undefined)?.trim();
+  const endpoint = (() => {
+    if (configuredBackend) {
+      const base = new URL(configuredBackend, window.location.origin);
+      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+      base.pathname = "/api/ws/manus-run";
+      base.search = "";
+      base.hash = "";
+      return base.toString();
+    }
+    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+    return `${protocol}://${window.location.host}/api/ws/manus-run`;
+  })();
+  const maxReconnect = 4;
+  const firstEventTimeoutMs = 5000;
+  let reconnectTimes = 0;
+  let finished = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let firstEventTimer: ReturnType<typeof setTimeout> | null = null;
+  let receivedAnyEvent = false;
+
+  const fail = (message: string, fallbackSafe = false) => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (firstEventTimer) {
+      clearTimeout(firstEventTimer);
+      firstEventTimer = null;
+    }
+    const err = new Error(message) as WsRunError;
+    err.fallbackSafe = fallbackSafe;
+    clearWsRuntime();
+    reject(err);
+  };
+
+  const succeed = () => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (firstEventTimer) {
+      clearTimeout(firstEventTimer);
+      firstEventTimer = null;
+    }
+    clearWsRuntime();
+    resolve();
+  };
+
+  const connect = (resume: boolean) => {
+    if (finished) {
+      return;
+    }
+    const ws = new WebSocket(endpoint);
+    wsConnection.value = ws;
+
+    ws.onopen = () => {
+      if (finished) {
+        return;
+      }
+      if (!receivedAnyEvent) {
+        firstEventTimer = setTimeout(() => {
+          // 首包迟迟不到时回退 HTTP，避免界面一直无反应
+          fail("WebSocket 首包超时", true);
+        }, firstEventTimeoutMs);
+      }
+      if (resume && activeRunId.value) {
+        ws.send(
+          JSON.stringify({
+            type: "run.resume",
+            run_id: activeRunId.value,
+            last_seq: lastReceivedSeq.value,
+          }),
+        );
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "run.start",
+          user_id: currentUserId.value ?? 19950617,
+          session_id: requestSessionId,
+          messages: optimisticMessages,
+        }),
+      );
+    };
+
+    ws.onmessage = (evt) => {
+      if (currentVersion !== requestVersion.value || requestSessionId !== currentSessionId.value) {
+        succeed();
+        return;
+      }
+      let envelope: WsEnvelope;
+      try {
+        envelope = JSON.parse(evt.data) as WsEnvelope;
+      } catch (err) {
+        console.error("WS 消息解析失败", err);
+        return;
+      }
+      reconnectTimes = 0;
+      if (!receivedAnyEvent) {
+        receivedAnyEvent = true;
+        if (firstEventTimer) {
+          clearTimeout(firstEventTimer);
+          firstEventTimer = null;
+        }
+      }
+      handleWsEnvelope(envelope);
+      if (envelope.type === "run.completed") {
+        succeed();
+        return;
+      }
+      if (envelope.type === "run.error") {
+        const code = String(envelope.payload?.code ?? "").toUpperCase();
+        if (code === "CANCELLED") {
+          succeed();
+          return;
+        }
+        fail(String(envelope.payload?.message ?? "执行失败"), false);
+      }
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {
+        // noop
+      }
+    };
+
+    ws.onclose = () => {
+      if (finished) {
+        return;
+      }
+      wsConnection.value = null;
+      if (cancelRequested.value) {
+        succeed();
+        return;
+      }
+      if (!activeRunId.value) {
+        // 尚未拿到 run_id，说明 run 很可能未被服务端接收，此时允许回退 HTTP。
+        fail("WebSocket 连接失败", true);
+        return;
+      }
+      if (reconnectTimes >= maxReconnect) {
+        fail("WebSocket 重连失败，请重试", false);
+        return;
+      }
+      reconnectTimes += 1;
+      const delay = Math.min(1500, 400 * reconnectTimes);
+      reconnectTimer = setTimeout(() => connect(true), delay);
+    };
+  };
+
+  connect(false);
+});
 
 const sendChat = async () => {
   const content = taskInput.value.trim();
@@ -301,6 +855,9 @@ const sendChat = async () => {
   }
   const currentVersion = ++requestVersion.value;
   sending.value = true;
+  cancelRequested.value = false;
+  activeRunId.value = null;
+  lastReceivedSeq.value = 0;
   const optimisticMessages = [...messages.value, { role: "user" as const, content }];
   messages.value = optimisticMessages;
   taskInput.value = "";
@@ -308,56 +865,35 @@ const sendChat = async () => {
   expandedSteps.value = {};
   planPanelExpanded.value = true;
   startThinkingAnimation();
+
   try {
     await ensureSession();
     if (!currentSessionId.value) {
       throw new Error("会话未初始化");
     }
     const requestSessionId = currentSessionId.value;
-    const payload = {
-      user_id: currentUserId.value ?? 19950617,
-      session_id: requestSessionId,
-      messages: optimisticMessages,
-    };
-    const resp = await fetch("/api/chat", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      throw new Error(`请求失败: ${resp.status}`);
-    }
-    if (currentVersion !== requestVersion.value || requestSessionId !== currentSessionId.value) {
-      return;
-    }
-    const data = (await resp.json()) as ChatResponse;
-    const assistantReply = data.context?.assistant_reply?.trim();
-    const plan = data.context?.manus_plan ?? null;
-    manusPlan.value = plan;
-    if (plan?.steps?.length) {
-      const nextExpanded: Record<string, boolean> = {};
-      plan.steps.forEach((step, index) => {
-        nextExpanded[step.step_id] = index === 0;
-      });
-      expandedSteps.value = nextExpanded;
-    } else {
-      expandedSteps.value = {};
-    }
-    messages.value = optimisticMessages;
-    if (assistantReply) {
-      messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
+    try {
+      await sendChatByWs(optimisticMessages, currentVersion, requestSessionId);
+    } catch (wsErr) {
+      const fallbackSafe = Boolean((wsErr as { fallbackSafe?: boolean })?.fallbackSafe);
+      if (fallbackSafe) {
+        console.warn("WS 链路失败，回退 /api/chat", wsErr);
+        await sendChatByHttp(optimisticMessages, currentVersion, requestSessionId);
+      } else {
+        throw wsErr;
+      }
     }
     await loadSessionTasks();
   } catch (err) {
     if (currentVersion !== requestVersion.value) {
       return;
     }
-    messages.value = [
-      ...optimisticMessages,
-      { role: "assistant", content: "请求失败，请稍后重试。" },
-    ];
+    if (!cancelRequested.value) {
+      messages.value = [
+        ...optimisticMessages,
+        { role: "assistant", content: "请求失败，请稍后重试。" },
+      ];
+    }
     console.error("发送失败", err);
   } finally {
     if (currentVersion === requestVersion.value) {
@@ -469,11 +1005,11 @@ const sendChat = async () => {
 <!--                  <button class="icon-btn ghost">🎤</button>-->
                   <button
                     class="send-btn"
-                    :class="{ muted: !taskInput.trim() || sending }"
-                    :disabled="!taskInput.trim() || sending"
-                    @click="sendChat"
+                    :class="{ muted: !sending && !taskInput.trim() }"
+                    :disabled="!sending && !taskInput.trim()"
+                    @click="onSendButtonClick"
                   >
-                    ↑
+                    {{ sending ? "■" : "↑" }}
                   </button>
                 </div>
               </div>
@@ -608,11 +1144,11 @@ const sendChat = async () => {
                     <button class="icon-btn ghost">🎤</button>
                     <button
                       class="send-btn"
-                      :class="{ muted: !taskInput.trim() || sending }"
-                      :disabled="!taskInput.trim() || sending"
-                      @click="sendChat"
+                      :class="{ muted: !sending && !taskInput.trim() }"
+                      :disabled="!sending && !taskInput.trim()"
+                      @click="onSendButtonClick"
                     >
-                      ↑
+                      {{ sending ? "■" : "↑" }}
                     </button>
                   </div>
                 </div>

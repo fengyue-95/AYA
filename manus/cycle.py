@@ -9,6 +9,9 @@
 """
 from __future__ import annotations
 
+from threading import Event
+from typing import Any, Callable
+
 from manus.contracts import (
     CorrectionStrategy,
     CycleState,
@@ -24,6 +27,8 @@ from manus.executor import StepExecutor, StepRunner
 from manus.planner import Planner
 from manus.runtime import OrchestrationConfig
 
+CycleEventSink = Callable[[str, dict[str, Any]], None]
+
 
 class ManusCycle:
     """最小可用主循环：plan -> execute -> evaluate -> correct。"""
@@ -35,12 +40,25 @@ class ManusCycle:
         evaluator: StepEvaluator | None = None,
         corrector: StepCorrector | None = None,
         config: OrchestrationConfig | None = None,
+        event_sink: CycleEventSink | None = None,
+        cancel_event: Event | None = None,
     ) -> None:
         self._planner = planner or Planner()
-        self._executor = executor or StepExecutor()
+        self._executor = executor or StepExecutor(event_sink=event_sink)
         self._evaluator = evaluator or StepEvaluator()
         self._corrector = corrector or StepCorrector()
         self._config = config or OrchestrationConfig()
+        self._event_sink = event_sink
+        self._cancel_event = cancel_event
+
+    def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
+        """向上层派发实时事件（失败不影响编排主流程）。"""
+        if self._event_sink is None:
+            return
+        try:
+            self._event_sink(event_type, payload)
+        except Exception:
+            return
 
     def _trace(self, state: CycleState, step: PlanStep, phase: str, message: str) -> None:
         """写入轻量轨迹日志。"""
@@ -86,15 +104,28 @@ class ManusCycle:
         - 所有退出路径都归一为 CycleStatus
         """
         plan = self._planner.create_plan(goal, available_tools=available_tools)
-        state = CycleState(goal=goal, plan=plan)
+        state = CycleState(goal=goal, plan=plan, cancel_event=self._cancel_event)
+        self._emit("plan.created", build_cycle_plan_payload(state))
 
         if not state.plan.steps:
             # 无可执行步骤直接失败，避免空循环。
             state.status = CycleStatus.FAILED
             state.failure_reason = "planner returned empty steps"
+            self._emit(
+                "run.error",
+                {"code": "EMPTY_PLAN", "message": state.failure_reason},
+            )
             return state
 
         while state.status == CycleStatus.RUNNING and state.round_index < self._config.max_rounds:
+            if state.cancel_event is not None and state.cancel_event.is_set():
+                state.status = CycleStatus.ABORTED
+                state.failure_reason = "cancelled by user"
+                self._emit(
+                    "run.error",
+                    {"code": "CANCELLED", "message": state.failure_reason},
+                )
+                break
             if self._all_done(state):
                 # 达成终止条件：全部步骤完成。
                 state.status = CycleStatus.COMPLETED
@@ -112,6 +143,10 @@ class ManusCycle:
             state.round_index += 1
             state.current_step_id = step.step_id
             step.status = StepStatus.ACTIVE
+            self._emit(
+                "step.started",
+                {"step_id": step.step_id, "status": step.status.value},
+            )
             self._trace(
                 state,
                 step,
@@ -168,12 +203,30 @@ class ManusCycle:
                 step.result_summary = (result.output or "").strip()
                 state.outputs[step.step_id] = step.result_summary
                 state.completed_steps += 1
+                self._emit(
+                    "step.updated",
+                    {
+                        "step_id": step.step_id,
+                        "status": step.status.value,
+                        "result_summary": _trim_text(step.result_summary),
+                        "error": None,
+                    },
+                )
                 self._trace(state, step, "success", "step completed")
                 continue
 
             # 失败路径：交给 Corrector 决策下一步动作。
             step.status = StepStatus.FAILED
             step.last_error = outcome.reason or result.error_message or "unknown failure"
+            self._emit(
+                "step.updated",
+                {
+                    "step_id": step.step_id,
+                    "status": step.status.value,
+                    "result_summary": _trim_text(step.result_summary),
+                    "error": _trim_text(step.last_error),
+                },
+            )
             self._trace(state, step, "failure", step.last_error)
             decision = self._corrector.decide(
                 state=state,
@@ -204,6 +257,15 @@ class ManusCycle:
                 # 重试：保持同一步骤，状态回退到 pending。
                 step.retry_count += 1
                 step.status = StepStatus.PENDING
+                self._emit(
+                    "step.updated",
+                    {
+                        "step_id": step.step_id,
+                        "status": step.status.value,
+                        "result_summary": _trim_text(step.result_summary),
+                        "error": _trim_text(step.last_error),
+                    },
+                )
                 continue
 
             if decision.strategy == CorrectionStrategy.FALLBACK:
@@ -212,6 +274,15 @@ class ManusCycle:
                 step.status = StepStatus.PENDING
                 if decision.updated_action:
                     step.objective = decision.updated_action.instruction
+                self._emit(
+                    "step.updated",
+                    {
+                        "step_id": step.step_id,
+                        "status": step.status.value,
+                        "result_summary": _trim_text(step.result_summary),
+                        "error": _trim_text(step.last_error),
+                    },
+                )
                 continue
 
             if decision.strategy == CorrectionStrategy.REPLAN:
@@ -219,17 +290,32 @@ class ManusCycle:
                 state.replan_count += 1
                 step.status = StepStatus.PENDING
                 self._planner.replan(state.plan, step.step_id, decision.reason)
+                self._emit("plan.created", build_cycle_plan_payload(state))
                 continue
 
             if decision.strategy == CorrectionStrategy.ASK_USER:
                 # 自动化流程到此为止，等待用户提供额外信息。
                 state.status = CycleStatus.NEEDS_USER_INPUT
                 state.failure_reason = decision.reason
+                self._emit(
+                    "run.error",
+                    {
+                        "code": "NEEDS_USER_INPUT",
+                        "message": state.failure_reason,
+                    },
+                )
                 break
 
             # ABORT 或其他兜底场景。
             state.status = CycleStatus.ABORTED
             state.failure_reason = decision.reason
+            self._emit(
+                "run.error",
+                {
+                    "code": "ABORTED",
+                    "message": state.failure_reason,
+                },
+            )
             break
 
         if state.status == CycleStatus.RUNNING:
@@ -242,9 +328,25 @@ class ManusCycle:
                 state.failure_reason = (
                     state.failure_reason or "max rounds reached before completion"
                 )
+                self._emit(
+                    "run.error",
+                    {
+                        "code": "MAX_ROUNDS_REACHED",
+                        "message": state.failure_reason,
+                    },
+                )
 
         if state.status == CycleStatus.COMPLETED and not state.final_answer:
             state.final_answer = self._build_final_answer(state)
+        if state.status == CycleStatus.COMPLETED:
+            self._emit(
+                "run.completed",
+                {
+                    "status": state.status.value,
+                    "completed_steps": state.completed_steps,
+                    "total_steps": len(state.plan.steps),
+                },
+            )
         return state
 
 
@@ -312,6 +414,8 @@ def run_cycle(
     step_runner: StepRunner | None = None,
     config: OrchestrationConfig | None = None,
     available_tools: list[object] | None = None,
+    event_sink: CycleEventSink | None = None,
+    cancel_event: Event | None = None,
 ) -> CycleState:
     """便捷调用入口。
 
@@ -319,8 +423,10 @@ def run_cycle(
     """
     planner = Planner()
     cycle = ManusCycle(
-        executor=StepExecutor(step_runner=step_runner),
+        executor=StepExecutor(step_runner=step_runner, event_sink=event_sink),
         planner=planner,
         config=config,
+        event_sink=event_sink,
+        cancel_event=cancel_event,
     )
     return cycle.run(goal, available_tools=available_tools)

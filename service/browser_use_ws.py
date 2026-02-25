@@ -12,9 +12,16 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from browser_use import Agent
-from browser_use.browser.profile import BrowserProfile
-from browser_use.llm.models import ChatOpenAI as BrowserChatOpenAI
+try:
+    from browser_use import Agent
+    from browser_use.browser.profile import BrowserProfile
+    from browser_use.llm.models import ChatOpenAI as BrowserChatOpenAI
+    _BROWSER_USE_IMPORT_ERROR: Exception | None = None
+except Exception as exc:
+    Agent = None
+    BrowserProfile = None
+    BrowserChatOpenAI = None
+    _BROWSER_USE_IMPORT_ERROR = exc
 
 from util.browser_use_schema import (
     build_extraction_schema,
@@ -22,11 +29,13 @@ from util.browser_use_schema import (
     parse_structured_result,
 )
 from util.browser_use_ws_schema import DoneEvent, FrameEvent, StatusEvent, StepEvent
-from api.chat import router as chat_router
-from api.message import router as message_router
-from api.session import router as task_router
 
 load_dotenv()
+
+from api.chat import router as chat_router
+from api.manus_ws import router as manus_ws_router
+from api.message import router as message_router
+from api.session import router as task_router
 
 APP_TITLE = "browser_use_ws"
 app = FastAPI(
@@ -38,6 +47,7 @@ app = FastAPI(
 app.include_router(task_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
 app.include_router(message_router, prefix="/api")
+app.include_router(manus_ws_router, prefix="/api")
 
 DEFAULT_MODEL = os.getenv("BROWSER_USE_MODEL", "gpt-4o")
 DEFAULT_BASE_URL = os.getenv("BROWSER_USE_BASE_URL") or os.getenv(
@@ -72,6 +82,15 @@ async def ws_browser_use(ws: WebSocket) -> None:
     await _send_json(ws, StatusEvent(status="ready", message="connected").model_dump())
 
     try:
+        if Agent is None or BrowserProfile is None or BrowserChatOpenAI is None:
+            await _send_json(
+                ws,
+                StatusEvent(
+                    status="error",
+                    message=f"browser_use unavailable: {_BROWSER_USE_IMPORT_ERROR}",
+                ).model_dump(),
+            )
+            return
         data = await ws.receive_json()
         req = StartRequest(**data)
         task = req.task

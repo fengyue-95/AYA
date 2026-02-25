@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from manus.contracts import Action, CycleState, ExecutionResult, PlanStep
 
 StepRunner = Callable[[Action, CycleState], ExecutionResult | str]
+ExecutionEventSink = Callable[[str, dict[str, Any]], None]
 
 
 def _default_step_runner(action: Action, _: CycleState) -> ExecutionResult:
@@ -38,8 +39,29 @@ def _build_action_fingerprint(action: Action) -> str:
 class StepExecutor:
     """单步执行器（不负责调度与重试策略）。"""
 
-    def __init__(self, step_runner: StepRunner | None = None) -> None:
+    def __init__(
+        self,
+        step_runner: StepRunner | None = None,
+        event_sink: ExecutionEventSink | None = None,
+    ) -> None:
         self._step_runner = step_runner or _default_step_runner
+        self._event_sink = event_sink
+
+    def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
+        """向上层派发执行事件（异常吞掉，避免影响主流程）。"""
+        if self._event_sink is None:
+            return
+        try:
+            self._event_sink(event_type, payload)
+        except Exception:
+            return
+
+    @staticmethod
+    def _trim_text(value: str | None, max_len: int = 2000) -> str:
+        text = (value or "").strip()
+        if len(text) <= max_len:
+            return text
+        return f"{text[:max_len]}..."
 
     def build_action(self, step: PlanStep) -> Action:
         """从步骤构建原子 Action。"""
@@ -58,6 +80,20 @@ class StepExecutor:
         - metadata 一定带有耗时和动作上下文字段
         """
         started = time.perf_counter()
+        call_id = f"{action.step_id}-{time.time_ns()}"
+        self._emit(
+            "tool.request",
+            {
+                "call_id": call_id,
+                "step_id": action.step_id,
+                "round_index": state.round_index,
+                "tool_name": action.tool,
+                "request": {
+                    "instruction": action.instruction,
+                    "tool_args": dict(action.tool_args or {}),
+                },
+            },
+        )
         try:
             raw = self._step_runner(action, state)
             if isinstance(raw, ExecutionResult):
@@ -81,4 +117,21 @@ class StepExecutor:
         result.metadata.setdefault("action_tool", action.tool)
         result.metadata.setdefault("action_tool_args", dict(action.tool_args))
         result.metadata.setdefault("action_fingerprint", _build_action_fingerprint(action))
+        self._emit(
+            "tool.response",
+            {
+                "call_id": call_id,
+                "step_id": action.step_id,
+                "round_index": state.round_index,
+                "tool_name": action.tool,
+                "success": bool(result.success),
+                "duration_ms": duration_ms,
+                "response": {
+                    "output": self._trim_text(result.output),
+                    "error_type": result.error_type,
+                    "error_message": self._trim_text(result.error_message),
+                    "metadata": dict(result.metadata or {}),
+                },
+            },
+        )
         return result

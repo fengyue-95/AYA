@@ -1,0 +1,395 @@
+"""Manus 实时执行 WebSocket API（含取消与断线重连补偿）。"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from threading import Event
+from typing import Any, Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field, ValidationError
+
+from service.chat.chat import handle_chat
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+_RUN_HISTORY_LIMIT = 4000
+_RUN_RETAIN_SECONDS = 600
+_RUN_CACHE_LIMIT = 128
+_TERMINAL_EVENTS = {"run.completed", "run.error"}
+
+
+@dataclass
+class RunRecord:
+    """单个 run 的服务端状态与事件历史。"""
+
+    run_id: str
+    session_id: str
+    user_id: int
+    messages: list[dict[str, str]]
+    status: str = "running"
+    seq: int = 0
+    history: list[dict[str, Any]] = field(default_factory=list)
+    subscribers: set[asyncio.Queue] = field(default_factory=set)
+    cancel_event: Event = field(default_factory=Event)
+    worker_task: asyncio.Task | None = None
+    terminal_emitted: bool = False
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+
+_RUNS: dict[str, RunRecord] = {}
+_RUNS_LOCK = asyncio.Lock()
+
+
+class WsChatMessage(BaseModel):
+    """WebSocket 聊天消息。"""
+
+    role: str = Field(description="消息角色")
+    content: str = Field(description="消息内容")
+
+
+class RunStartRequest(BaseModel):
+    """运行启动请求。"""
+
+    type: Literal["run.start"] = "run.start"
+    session_id: str = Field(description="会话 ID")
+    user_id: int = Field(default=19950617, description="用户 ID")
+    messages: list[WsChatMessage] = Field(default_factory=list, description="对话列表")
+
+
+class RunResumeRequest(BaseModel):
+    """断线恢复请求。"""
+
+    type: Literal["run.resume"] = "run.resume"
+    run_id: str = Field(description="运行 ID")
+    last_seq: int = Field(default=0, ge=0, description="客户端已收到的最后 seq")
+
+
+class RunCancelRequest(BaseModel):
+    """取消运行请求。"""
+
+    type: Literal["run.cancel"] = "run.cancel"
+    run_id: str = Field(description="运行 ID")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+async def _cleanup_runs_locked() -> None:
+    """清理过期的终态 run，避免内存增长。"""
+    now = time.time()
+    expired = [
+        run_id
+        for run_id, record in _RUNS.items()
+        if record.terminal_emitted
+        and not record.subscribers
+        and (now - record.updated_at) > _RUN_RETAIN_SECONDS
+    ]
+    for run_id in expired:
+        _RUNS.pop(run_id, None)
+
+    if len(_RUNS) <= _RUN_CACHE_LIMIT:
+        return
+    terminals = sorted(
+        [item for item in _RUNS.values() if item.terminal_emitted and not item.subscribers],
+        key=lambda item: item.updated_at,
+    )
+    overflow = len(_RUNS) - _RUN_CACHE_LIMIT
+    for item in terminals[:overflow]:
+        _RUNS.pop(item.run_id, None)
+
+
+async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) -> None:
+    """写入 run 历史并广播给订阅连接。"""
+    async with _RUNS_LOCK:
+        record = _RUNS.get(run_id)
+        if record is None:
+            return
+        if record.terminal_emitted:
+            return
+        record.seq += 1
+        record.updated_at = time.time()
+        envelope = {
+            "type": event_type,
+            "run_id": run_id,
+            "session_id": record.session_id,
+            "seq": record.seq,
+            "ts": _now_iso(),
+            "payload": payload or {},
+        }
+        record.history.append(envelope)
+        if len(record.history) > _RUN_HISTORY_LIMIT:
+            record.history = record.history[-_RUN_HISTORY_LIMIT:]
+        if event_type in _TERMINAL_EVENTS:
+            record.terminal_emitted = True
+            if event_type == "run.completed":
+                record.status = "completed"
+            else:
+                code = str((payload or {}).get("code") or "").upper()
+                record.status = "cancelled" if code == "CANCELLED" else "failed"
+        subscribers = list(record.subscribers)
+        await _cleanup_runs_locked()
+
+    for queue in subscribers:
+        try:
+            queue.put_nowait(envelope)
+        except Exception:
+            continue
+
+
+async def _detach_subscriber(run_id: str, queue: asyncio.Queue) -> None:
+    async with _RUNS_LOCK:
+        record = _RUNS.get(run_id)
+        if record is not None:
+            record.subscribers.discard(queue)
+        await _cleanup_runs_locked()
+
+
+async def _attach_and_replay(
+    run_id: str,
+    after_seq: int,
+) -> tuple[RunRecord | None, asyncio.Queue, list[dict[str, Any]]]:
+    """订阅 run 并返回从指定 seq 之后的历史事件。"""
+    queue: asyncio.Queue = asyncio.Queue()
+    async with _RUNS_LOCK:
+        record = _RUNS.get(run_id)
+        if record is None:
+            return None, queue, []
+        record.subscribers.add(queue)
+        record.updated_at = time.time()
+        replay = [item for item in record.history if int(item.get("seq", 0)) > after_seq]
+        await _cleanup_runs_locked()
+    return record, queue, replay
+
+
+async def _build_run(
+    req: RunStartRequest,
+    loop: asyncio.AbstractEventLoop,
+) -> RunRecord:
+    run_id = str(uuid4())
+    record = RunRecord(
+        run_id=run_id,
+        session_id=req.session_id,
+        user_id=req.user_id,
+        messages=[msg.model_dump() for msg in req.messages],
+    )
+    async with _RUNS_LOCK:
+        _RUNS[run_id] = record
+        await _cleanup_runs_locked()
+
+    async def _worker() -> None:
+        passthrough_blocklist = {"run.completed", "run.error"}
+
+        def sink(event_type: str, payload: dict[str, Any]) -> None:
+            # cycle 内部会发 run.completed/run.error，但 websocket 层需要在
+            # handle_chat 全流程结束后统一收口终态，避免提前终止导致 assistant.final 丢失。
+            if event_type in passthrough_blocklist:
+                return
+            safe_payload = payload if isinstance(payload, dict) else {"value": payload}
+            loop.call_soon_threadsafe(
+                lambda: asyncio.create_task(_publish_event(run_id, event_type, safe_payload))
+            )
+
+        try:
+            result = await asyncio.to_thread(
+                handle_chat,
+                req.user_id,
+                req.session_id,
+                req.messages,
+                "default",
+                sink,
+                True,
+                record.cancel_event,
+            )
+        except Exception as exc:
+            logger.exception("manus run failed: run_id=%s err=%s", run_id, exc)
+            await _publish_event(
+                run_id,
+                "run.error",
+                {"code": "INTERNAL_ERROR", "message": str(exc)},
+            )
+            return
+
+        if record.cancel_event.is_set():
+            if not record.terminal_emitted:
+                await _publish_event(
+                    run_id,
+                    "run.error",
+                    {"code": "CANCELLED", "message": "cancelled by user"},
+                )
+            return
+
+        assistant_reply = (result.context.assistant_reply or "").strip()
+        plan = result.context.manus_plan
+
+        if assistant_reply:
+            await _publish_event(run_id, "assistant.final", {"text": assistant_reply})
+            if not record.terminal_emitted:
+                await _publish_event(
+                    run_id,
+                    "run.completed",
+                    {
+                        "status": "completed",
+                        "completed_steps": plan.completed_steps if plan else 0,
+                        "total_steps": len(plan.steps) if plan else 0,
+                    },
+                )
+            return
+
+        if not record.terminal_emitted:
+            await _publish_event(
+                run_id,
+                "run.error",
+                {"code": "EMPTY_ASSISTANT_REPLY", "message": "assistant reply is empty"},
+            )
+
+    record.worker_task = asyncio.create_task(_worker())
+    return record
+
+
+@router.websocket("/ws/manus-run")
+async def ws_manus_run(ws: WebSocket) -> None:
+    """支持 run.start / run.resume；连接内支持 run.cancel。"""
+    await ws.accept()
+    run_id = ""
+    queue: asyncio.Queue | None = None
+    sender_task: asyncio.Task | None = None
+    receiver_task: asyncio.Task | None = None
+
+    try:
+        first_packet = await ws.receive_json()
+        packet_type = str(first_packet.get("type") or "")
+        loop = asyncio.get_running_loop()
+
+        if packet_type == "run.start":
+            req = RunStartRequest(**first_packet)
+            record = await _build_run(req, loop)
+            run_id = record.run_id
+            await _publish_event(run_id, "run.accepted", {"message": "accepted"})
+            record, queue, replay = await _attach_and_replay(run_id, after_seq=0)
+            if record is None:
+                raise RuntimeError("run record disappeared")
+        elif packet_type == "run.resume":
+            req = RunResumeRequest(**first_packet)
+            run_id = req.run_id
+            record, queue, replay = await _attach_and_replay(run_id, after_seq=req.last_seq)
+            if record is None:
+                await ws.send_json(
+                    {
+                        "type": "run.error",
+                        "run_id": run_id,
+                        "session_id": "unknown",
+                        "seq": 0,
+                        "ts": _now_iso(),
+                        "payload": {"code": "RUN_NOT_FOUND", "message": "run not found"},
+                    }
+                )
+                return
+        else:
+            await ws.send_json(
+                {
+                    "type": "run.error",
+                    "run_id": "unknown",
+                    "session_id": "unknown",
+                    "seq": 0,
+                    "ts": _now_iso(),
+                    "payload": {
+                        "code": "INVALID_PACKET",
+                        "message": "unsupported packet type",
+                    },
+                }
+            )
+            return
+
+        for event in replay:
+            await ws.send_json(event)
+
+        if record.terminal_emitted:
+            if not replay:
+                terminal = next(
+                    (item for item in reversed(record.history) if item.get("type") in _TERMINAL_EVENTS),
+                    None,
+                )
+                if terminal is not None:
+                    await ws.send_json(terminal)
+            return
+
+        async def _sender() -> None:
+            if queue is None:
+                return
+            while True:
+                event = await queue.get()
+                await ws.send_json(event)
+                if str(event.get("type")) in _TERMINAL_EVENTS:
+                    return
+
+        async def _receiver() -> None:
+            while True:
+                command = await ws.receive_json()
+                command_type = str(command.get("type") or "")
+                if command_type != "run.cancel":
+                    continue
+                cancel_req = RunCancelRequest(**command)
+                if cancel_req.run_id != run_id:
+                    continue
+                async with _RUNS_LOCK:
+                    record = _RUNS.get(run_id)
+                    if record is None or record.terminal_emitted:
+                        continue
+                    record.cancel_event.set()
+                await _publish_event(
+                    run_id,
+                    "run.error",
+                    {"code": "CANCELLED", "message": "cancelled by user"},
+                )
+                return
+
+        sender_task = asyncio.create_task(_sender())
+        receiver_task = asyncio.create_task(_receiver())
+        await sender_task
+    except WebSocketDisconnect:
+        return
+    except ValidationError as exc:
+        await ws.send_json(
+            {
+                "type": "run.error",
+                "run_id": run_id or "unknown",
+                "session_id": "unknown",
+                "seq": 0,
+                "ts": _now_iso(),
+                "payload": {"code": "INVALID_PACKET", "message": str(exc)},
+            }
+        )
+    except Exception as exc:
+        logger.exception("ws manus run failed: run_id=%s err=%s", run_id, exc)
+        try:
+            await ws.send_json(
+                {
+                    "type": "run.error",
+                    "run_id": run_id or "unknown",
+                    "session_id": "unknown",
+                    "seq": 0,
+                    "ts": _now_iso(),
+                    "payload": {"code": "INTERNAL_ERROR", "message": str(exc)},
+                }
+            )
+        except Exception:
+            pass
+    finally:
+        if receiver_task is not None and not receiver_task.done():
+            receiver_task.cancel()
+        if sender_task is not None and not sender_task.done():
+            sender_task.cancel()
+        if run_id and queue is not None:
+            await _detach_subscriber(run_id, queue)
+        try:
+            await ws.close()
+        except Exception:
+            return

@@ -4,11 +4,17 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from functools import lru_cache
+from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote_plus
 
+from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+# 尽早加载项目根目录 .env，避免在模块导入时就创建引擎却读到默认值。
+ROOT_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT_DIR / ".env", override=False)
 
 
 class Base(DeclarativeBase):
@@ -52,6 +58,16 @@ def get_engine():
 
 
 SessionLocal = sessionmaker(bind=get_engine(), expire_on_commit=False, autoflush=False)
+
+
+def dispose_engine() -> None:
+    """主动释放连接池中的底层连接。
+
+    用于出现 2006/2013 等断连错误时的自愈：
+    - 丢弃已有失效连接
+    - 下次 checkout 会重新建连
+    """
+    get_engine().dispose()
 
 
 @contextmanager

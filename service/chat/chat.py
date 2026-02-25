@@ -5,7 +5,8 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Sequence
+from threading import Event
+from typing import Callable, Sequence
 
 from manus.contracts import CycleStatus
 from manus.cycle import build_cycle_plan_payload
@@ -34,6 +35,7 @@ from service.common.langchain_tool_loader import build_langchain_toolset
 from service.common.vector_search import upsert_user_memory
 
 logger = logging.getLogger(__name__)
+ManusEventSink = Callable[[str, dict], None]
 # 异步写入线程池：用于将 assistant 回复写入 Redis + 向量库，避免阻塞主流程
 _MEMORY_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, int(os.getenv("CHAT_MEMORY_ASYNC_WORKERS", "2")))
@@ -295,8 +297,10 @@ def _build_augmented_user_prompt(
     return f"{merged_context}\n\n{user_template or '请根据以上信息给出专业回答：'}"
 
 
-def _is_manus_enabled() -> bool:
+def _is_manus_enabled(force_enable: bool = False) -> bool:
     """是否启用 manus 编排链路。"""
+    if force_enable:
+        return True
     return os.getenv("MANUS_ORCHESTRATION_ENABLED", "0").strip().lower() in {
         "1",
         "true",
@@ -312,9 +316,12 @@ def _generate_with_manus_orchestration(
     user_prompt: str,
     runtime_tools: list,
     session_id: str,
+    event_sink: ManusEventSink | None = None,
+    force_enable: bool = False,
+    cancel_event: Event | None = None,
 ) -> tuple[str, dict | None]:
     """通过 manus MVP 循环生成回答；失败时返回空字符串并由上层回退。"""
-    if not _is_manus_enabled():
+    if not _is_manus_enabled(force_enable=force_enable):
         return "", None
 
     goal = (standalone_query or "").strip() or "回答用户问题"
@@ -332,6 +339,8 @@ def _generate_with_manus_orchestration(
             step_runner=step_runner,
             config=OrchestrationConfig.from_env(),
             available_tools=runtime_tools,
+            event_sink=event_sink,
+            cancel_event=cancel_event,
         )
         plan_payload = build_cycle_plan_payload(state)
         if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
@@ -359,6 +368,9 @@ def handle_chat(
     session_id: str,
     messages: Sequence[MessageLike],
     domain: str = "default",
+    manus_event_sink: ManusEventSink | None = None,
+    force_manus: bool = False,
+    manus_cancel_event: Event | None = None,
 ) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
     logger.info(
@@ -454,6 +466,9 @@ def handle_chat(
         user_prompt=user_prompt,
         runtime_tools=runtime_tools,
         session_id=session_id,
+        event_sink=manus_event_sink,
+        force_enable=force_manus,
+        cancel_event=manus_cancel_event,
     )
     if not assistant_reply:
         if runtime_tools:
