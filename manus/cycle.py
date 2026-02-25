@@ -18,9 +18,11 @@ from manus.contracts import (
     CycleStatus,
     CycleTrace,
     PlanStep,
+    ReplanRecord,
     StepCallRecord,
     StepStatus,
 )
+from manus.clarifier import detect_missing_info_by_llm, format_clarification_message
 from manus.corrector import StepCorrector
 from manus.evaluator import StepEvaluator
 from manus.executor import StepExecutor, StepRunner
@@ -85,6 +87,109 @@ class ManusCycle:
         return None
 
     @staticmethod
+    def _recompute_completed_steps(state: CycleState) -> None:
+        """按当前计划快照重算已完成步骤数。"""
+        state.completed_steps = sum(1 for step in state.plan.steps if step.status == StepStatus.DONE)
+
+    @staticmethod
+    def _build_replan_goal(state: CycleState, failed_step: PlanStep, reason: str) -> str:
+        """基于失败步骤构造局部重规划目标。"""
+        detail = (reason or failed_step.last_error or "上一步失败").strip()
+        return (
+            f"原任务目标：{state.goal}\n"
+            f"失败步骤目标：{failed_step.objective}\n"
+            f"失败步骤完成判据：{failed_step.completion_criteria}\n"
+            f"失败原因：{detail}\n"
+            "请仅围绕该失败步骤重新拆分可执行子步骤，并给出可验证输出。"
+        )
+
+    def _inject_replanned_steps(
+        self,
+        state: CycleState,
+        failed_step: PlanStep,
+        reason: str,
+        available_tools: list[object] | None = None,
+    ) -> bool:
+        """用 create_plan 产出的子计划替换失败步骤。
+
+        返回值：
+        - True: 注入成功，已写回 state.plan.steps
+        - False: 无法注入（例如 planner 返回空），由上层决定是否走旧兜底
+        """
+        try:
+            failed_index = next(
+                idx for idx, step in enumerate(state.plan.steps) if step.step_id == failed_step.step_id
+            )
+        except StopIteration:
+            return False
+
+        replan_goal = self._build_replan_goal(state, failed_step, reason)
+        replanned = self._planner.create_plan(replan_goal, available_tools=available_tools)
+        if not replanned.steps:
+            return False
+
+        # 保障 step_id 唯一，避免与历史步骤冲突。
+        existing_ids = {step.step_id for step in state.plan.steps}
+        existing_ids.discard(failed_step.step_id)
+
+        injected_steps: list[PlanStep] = []
+        for idx, step in enumerate(replanned.steps, start=1):
+            if not step.objective.strip():
+                continue
+            base_id = f"{failed_step.step_id}.rp{state.replan_count}.{idx}"
+            new_id = base_id
+            duplicate_index = 1
+            while new_id in existing_ids:
+                duplicate_index += 1
+                new_id = f"{base_id}_{duplicate_index}"
+            existing_ids.add(new_id)
+            injected_steps.append(
+                PlanStep(
+                    step_id=new_id,
+                    objective=step.objective,
+                    completion_criteria=step.completion_criteria,
+                    tool_name=step.tool_name,
+                    tool_args=dict(step.tool_args or {}),
+                    status=StepStatus.PENDING,
+                )
+            )
+        if not injected_steps:
+            return False
+
+        state.outputs.pop(failed_step.step_id, None)
+        state.plan.steps = (
+            state.plan.steps[:failed_index] + injected_steps + state.plan.steps[failed_index + 1 :]
+        )
+        mapping = ReplanRecord(
+            round_index=state.round_index,
+            reason=reason,
+            replaced_step_id=failed_step.step_id,
+            new_step_ids=[item.step_id for item in injected_steps],
+        )
+        state.replan_history.append(mapping)
+        self._emit(
+            "replan.applied",
+            {
+                "round_index": state.round_index,
+                "reason": reason,
+                "replaced_step_id": failed_step.step_id,
+                "new_step_ids": [item.step_id for item in injected_steps],
+            },
+        )
+        state.current_step_id = None
+        self._recompute_completed_steps(state)
+        self._trace(
+            state,
+            injected_steps[0],
+            "replan",
+            (
+                f"replace failed step={failed_step.step_id} with {len(injected_steps)} replanned step(s); "
+                f"reason={reason}"
+            ),
+        )
+        return True
+
+    @staticmethod
     def _build_final_answer(state: CycleState) -> str:
         """将各步骤输出拼接为最终回答。"""
         outputs = [state.outputs.get(step.step_id, "").strip() for step in state.plan.steps]
@@ -115,6 +220,21 @@ class ManusCycle:
                 "run.error",
                 {"code": "EMPTY_PLAN", "message": state.failure_reason},
             )
+            return state
+
+        clarification = detect_missing_info_by_llm(
+            goal=goal,
+            plan_steps=state.plan.steps,
+            available_tools=available_tools,
+        )
+        if clarification is not None and clarification.needs_input:
+            state.status = CycleStatus.NEEDS_USER_INPUT
+            state.failure_reason = format_clarification_message(clarification)
+            self._emit(
+                "clarification.requested",
+                clarification.to_payload(),
+            )
+            self._emit("plan.created", build_cycle_plan_payload(state))
             return state
 
         while state.status == CycleStatus.RUNNING and state.round_index < self._config.max_rounds:
@@ -154,7 +274,7 @@ class ManusCycle:
                 f"start objective: {step.objective}; tool={step.tool_name}; tool_args={step.tool_args}",
             )
 
-            action = self._executor.build_action(step)
+            action = self._executor.build_action(step, state)
             result = self._executor.execute(action, state)
             # 记录执行器调用：请求/响应都写入步骤调用历史。
             step.call_history.append(
@@ -274,6 +394,8 @@ class ManusCycle:
                 step.status = StepStatus.PENDING
                 if decision.updated_action:
                     step.objective = decision.updated_action.instruction
+                    step.tool_name = decision.updated_action.tool or step.tool_name
+                    step.tool_args = dict(decision.updated_action.tool_args or step.tool_args)
                 self._emit(
                     "step.updated",
                     {
@@ -286,10 +408,18 @@ class ManusCycle:
                 continue
 
             if decision.strategy == CorrectionStrategy.REPLAN:
-                # 重规划：仅修复失败步骤及其后续链路。
+                # 重规划：以当前失败步骤目标为输入重新 create_plan，并注入当前流程。
                 state.replan_count += 1
-                step.status = StepStatus.PENDING
-                self._planner.replan(state.plan, step.step_id, decision.reason)
+                injected = self._inject_replanned_steps(
+                    state=state,
+                    failed_step=step,
+                    reason=decision.reason,
+                    available_tools=available_tools,
+                )
+                if not injected:
+                    # 兜底兼容：若子计划注入失败，保留旧最小影响重规划逻辑。
+                    step.status = StepStatus.PENDING
+                    self._planner.replan(state.plan, step.step_id, decision.reason)
                 self._emit("plan.created", build_cycle_plan_payload(state))
                 continue
 
@@ -403,6 +533,15 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
         "round_index": state.round_index,
         "completed_steps": state.completed_steps,
         "replan_count": state.replan_count,
+        "replan_history": [
+            {
+                "round_index": item.round_index,
+                "reason": item.reason,
+                "replaced_step_id": item.replaced_step_id,
+                "new_step_ids": list(item.new_step_ids),
+            }
+            for item in state.replan_history
+        ],
         "failure_reason": _trim_text(state.failure_reason),
         "final_answer": _trim_text(state.final_answer),
         "steps": steps,

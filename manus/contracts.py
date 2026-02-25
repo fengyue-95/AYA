@@ -159,6 +159,16 @@ class StepCallRecord:
 
 
 @dataclass
+class ReplanRecord:
+    """一次重规划映射记录。"""
+
+    round_index: int
+    reason: str
+    replaced_step_id: str
+    new_step_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
 class CycleState:
     """主循环共享状态。
 
@@ -176,6 +186,8 @@ class CycleState:
     replan_count: int = 0
     outputs: dict[str, str] = field(default_factory=dict)
     action_fingerprints: list[str] = field(default_factory=list)
+    action_result_cache: dict[str, ExecutionResult] = field(default_factory=dict)
+    replan_history: list[ReplanRecord] = field(default_factory=list)
     trace: list[CycleTrace] = field(default_factory=list)
     final_answer: str = ""
     failure_reason: str = ""

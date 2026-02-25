@@ -32,6 +32,55 @@ from langchain_community.embeddings import OllamaEmbeddings
 from service.common.langfuse_integration import get_langchain_callback
 
 
+def build_default_chat_llm() -> ChatOpenAI | None:
+    """零参数默认 LLM 构建入口。
+
+    统一约定：
+    - CHAT_PROVIDER 默认 deepseek
+    - deepseek 模型优先 DEEPSEEK_CHAT_MODEL，再回退 DEEPSEEK_MODEL/deepseek-chat
+    - openai 模型优先 CHAT_MODEL，再回退 OPENAI_MODEL/gpt-4o
+    - 温度来自 CHAT_TEMPERATURE（默认 0.2）
+    - 最大输出来自 CHAT_MAX_TOKENS（未配置则不限制）
+    """
+    provider = os.getenv("CHAT_PROVIDER", "deepseek").strip().lower()
+    if provider == "deepseek":
+        api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        base_url = os.getenv("DEEPSEEK_BASE_URL", "").strip() or None
+        model = os.getenv("DEEPSEEK_CHAT_MODEL", "").strip() or os.getenv(
+            "DEEPSEEK_MODEL", "deepseek-chat"
+        )
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
+        model = os.getenv("CHAT_MODEL", "").strip() or os.getenv(
+            "OPENAI_MODEL", "gpt-4o"
+        )
+    if not api_key:
+        return None
+
+    temperature_raw = os.getenv("CHAT_TEMPERATURE", "").strip()
+    try:
+        temperature = float(temperature_raw) if temperature_raw else 0.2
+    except Exception:
+        temperature = 0.2
+
+    max_tokens_raw = os.getenv("CHAT_MAX_TOKENS", "").strip()
+    try:
+        max_tokens = int(max_tokens_raw) if max_tokens_raw else None
+    except Exception:
+        max_tokens = None
+
+    return build_chat_llm(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        session_id=None,
+        callbacks=None,
+    )
+
+
 def build_chat_llm(
     *,
     model: str,

@@ -60,6 +60,10 @@ class RunStartRequest(BaseModel):
     type: Literal["run.start"] = "run.start"
     session_id: str = Field(description="会话 ID")
     user_id: int = Field(default=19950617, description="用户 ID")
+    force_new_intent: bool = Field(
+        default=False,
+        description="若为 true，则本轮强制视为新提问，不与上一任务补充合并",
+    )
     messages: list[WsChatMessage] = Field(default_factory=list, description="对话列表")
 
 
@@ -207,6 +211,7 @@ async def _build_run(
                 sink,
                 True,
                 record.cancel_event,
+                req.force_new_intent,
             )
         except Exception as exc:
             logger.exception("manus run failed: run_id=%s err=%s", run_id, exc)
@@ -228,17 +233,25 @@ async def _build_run(
 
         assistant_reply = (result.context.assistant_reply or "").strip()
         plan = result.context.manus_plan
+        plan_status = str(getattr(plan, "status", "completed") or "completed")
+        completed_steps = int(getattr(plan, "completed_steps", 0) or 0)
+        total_steps = len(getattr(plan, "steps", []) or [])
+        plan_final = str(getattr(plan, "final_answer", "") or "").strip()
+        plan_reason = str(getattr(plan, "failure_reason", "") or "").strip()
 
-        if assistant_reply:
-            await _publish_event(run_id, "assistant.final", {"text": assistant_reply})
+        # WebSocket 收口兜底：若 assistant_reply 为空，优先用计划产出的最终答案/失败原因回填，
+        # 避免前端出现“发送失败”但实际上后端已完成（或已得出需补充信息）的情况。
+        final_text = assistant_reply or plan_final or plan_reason
+        if final_text:
+            await _publish_event(run_id, "assistant.final", {"text": final_text})
             if not record.terminal_emitted:
                 await _publish_event(
                     run_id,
                     "run.completed",
                     {
-                        "status": "completed",
-                        "completed_steps": plan.completed_steps if plan else 0,
-                        "total_steps": len(plan.steps) if plan else 0,
+                        "status": plan_status,
+                        "completed_steps": completed_steps,
+                        "total_steps": total_steps,
                     },
                 )
             return

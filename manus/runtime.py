@@ -37,7 +37,7 @@ class OrchestrationConfig:
     max_rounds: int = 6
     max_step_retries: int = 1
     max_fallbacks_per_step: int = 1
-    max_replans: int = 1
+    max_replans: int = 10
     loop_window: int = 3
     drift_review_interval: int = 4
 

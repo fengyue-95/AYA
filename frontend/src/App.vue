@@ -38,12 +38,20 @@ type ManusPlanStep = {
   calls: ManusCall[];
 };
 
+type ManusReplanItem = {
+  round_index: number;
+  reason: string;
+  replaced_step_id: string;
+  new_step_ids: string[];
+};
+
 type ManusPlan = {
   goal: string;
   status: string;
   round_index: number;
   completed_steps: number;
   replan_count: number;
+  replan_history: ManusReplanItem[];
   failure_reason: string;
   final_answer: string;
   steps: ManusPlanStep[];
@@ -143,6 +151,24 @@ const progressIcon = computed(() => {
     return "✓";
   }
   return "◷";
+});
+const latestReplan = computed<ManusReplanItem | null>(() => {
+  const rows = manusPlan.value?.replan_history ?? [];
+  if (!rows.length) {
+    return null;
+  }
+  return rows[rows.length - 1];
+});
+const latestReplanText = computed(() => {
+  if (!latestReplan.value) {
+    return "";
+  }
+  const replaced = latestReplan.value.replaced_step_id || "-";
+  const next = latestReplan.value.new_step_ids?.join(", ") || "-";
+  const reason = (latestReplan.value.reason || "").trim();
+  return reason
+    ? `重规划映射：${replaced} -> ${next}（原因：${reason}）`
+    : `重规划映射：${replaced} -> ${next}`;
 });
 
 const statusLabel = (status: string) => {
@@ -329,10 +355,7 @@ const createSession = async (
 
 onMounted(async () => {
   currentUserId.value = DEFAULT_USER_ID;
-  await loadSessionTasks();
-  if (!sessionTasks.value.length && !currentSessionId.value) {
-    await createSession();
-  }
+  await createSession();
 });
 
 onUnmounted(() => {
@@ -376,6 +399,7 @@ const ensureManusPlan = (goal = "") => {
       round_index: 0,
       completed_steps: 0,
       replan_count: 0,
+      replan_history: [],
       failure_reason: "",
       final_answer: "",
       steps: [],
@@ -423,6 +447,19 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
     round_index: Number(payload.round_index ?? 0),
     completed_steps: Number(payload.completed_steps ?? 0),
     replan_count: Number(payload.replan_count ?? 0),
+    replan_history: (Array.isArray(payload.replan_history) ? payload.replan_history : []).map(
+      (raw) => {
+        const row = (raw ?? {}) as Record<string, unknown>;
+        return {
+          round_index: Number(row.round_index ?? 0),
+          reason: String(row.reason ?? ""),
+          replaced_step_id: String(row.replaced_step_id ?? ""),
+          new_step_ids: Array.isArray(row.new_step_ids)
+            ? row.new_step_ids.map((item) => String(item ?? "")).filter(Boolean)
+            : [],
+        };
+      },
+    ),
     failure_reason: String(payload.failure_reason ?? ""),
     final_answer: String(payload.final_answer ?? ""),
     steps: rawSteps.map((raw, idx) => {
@@ -577,6 +614,27 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     return;
   }
 
+  if (envelope.type === "replan.applied") {
+    const plan = ensureManusPlan();
+    const replacedStepId = String(payload.replaced_step_id ?? "");
+    const reason = String(payload.reason ?? "");
+    const roundIndex = Number(payload.round_index ?? plan.round_index ?? 0);
+    const newStepIds = Array.isArray(payload.new_step_ids)
+      ? payload.new_step_ids.map((item) => String(item ?? "")).filter(Boolean)
+      : [];
+    const history = Array.isArray(plan.replan_history) ? plan.replan_history : [];
+    plan.replan_history = [
+      ...history,
+      {
+        round_index: roundIndex,
+        reason,
+        replaced_step_id: replacedStepId,
+        new_step_ids: newStepIds,
+      },
+    ];
+    return;
+  }
+
   if (envelope.type === "assistant.final") {
     const text = String(payload.text ?? "").trim();
     if (text) {
@@ -639,10 +697,12 @@ const sendChatByHttp = async (
   optimisticMessages: ChatMessage[],
   currentVersion: number,
   requestSessionId: string,
+  forceNewIntent: boolean,
 ) => {
   const payload = {
     user_id: currentUserId.value ?? 19950617,
     session_id: requestSessionId,
+    force_new_intent: forceNewIntent,
     messages: optimisticMessages,
   };
   const resp = await fetch("/api/chat", {
@@ -681,6 +741,7 @@ const sendChatByWs = async (
   optimisticMessages: ChatMessage[],
   currentVersion: number,
   requestSessionId: string,
+  forceNewIntent: boolean,
 ) => new Promise<void>((resolve, reject) => {
   type WsRunError = Error & { fallbackSafe?: boolean };
 
@@ -773,6 +834,7 @@ const sendChatByWs = async (
           type: "run.start",
           user_id: currentUserId.value ?? 19950617,
           session_id: requestSessionId,
+          force_new_intent: forceNewIntent,
           messages: optimisticMessages,
         }),
       );
@@ -853,6 +915,7 @@ const sendChat = async () => {
   if (!content || sending.value) {
     return;
   }
+  const forceNewIntent = ["failed", "aborted"].includes(String(manusPlan.value?.status ?? ""));
   const currentVersion = ++requestVersion.value;
   sending.value = true;
   cancelRequested.value = false;
@@ -873,12 +936,12 @@ const sendChat = async () => {
     }
     const requestSessionId = currentSessionId.value;
     try {
-      await sendChatByWs(optimisticMessages, currentVersion, requestSessionId);
+      await sendChatByWs(optimisticMessages, currentVersion, requestSessionId, forceNewIntent);
     } catch (wsErr) {
       const fallbackSafe = Boolean((wsErr as { fallbackSafe?: boolean })?.fallbackSafe);
       if (fallbackSafe) {
         console.warn("WS 链路失败，回退 /api/chat", wsErr);
-        await sendChatByHttp(optimisticMessages, currentVersion, requestSessionId);
+        await sendChatByHttp(optimisticMessages, currentVersion, requestSessionId, forceNewIntent);
       } else {
         throw wsErr;
       }
@@ -1068,6 +1131,7 @@ const sendChat = async () => {
                 <div class="plan-title-wrap">
                   <div class="plan-title">任务进度</div>
                   <div class="plan-goal">{{ manusPlan.goal }}</div>
+                  <div v-if="latestReplanText" class="plan-replan-hint">{{ latestReplanText }}</div>
                 </div>
                 <div class="plan-progress-total">{{ progressCurrent }}/{{ progressTotal }}</div>
               </div>
@@ -1594,6 +1658,18 @@ const sendChat = async () => {
 .plan-goal {
   font-size: 14px;
   color: #555;
+}
+
+.plan-replan-hint {
+  font-size: 12px;
+  color: #6a6a6a;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(22, 22, 22, 0.04);
+  max-width: 96ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .plan-progress-total {

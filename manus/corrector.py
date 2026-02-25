@@ -71,6 +71,31 @@ class StepCorrector:
                 reason=f"abort after explicit failure: {reason}",
             )
 
+        if kind in {"implicit_unmet_criteria", "tool_capability_limit"}:
+            # 输出不满足完成判据 / 工具能力不足时，优先重规划该步骤（通常需要换工具或改执行路径）。
+            if state.replan_count < config.max_replans:
+                return CorrectionDecision(
+                    strategy=CorrectionStrategy.REPLAN,
+                    reason=f"replan on {kind}: {reason}",
+                )
+            # 重规划额度耗尽后再尝试一次 fallback。
+            if step.fallback_count < config.max_fallbacks_per_step:
+                fallback_action = Action(
+                    step_id=action.step_id,
+                    tool=action.tool,
+                    instruction=f"{action.instruction}\n请基于已知限制给出可执行替代方案。",
+                    tool_args=dict(action.tool_args or {}),
+                )
+                return CorrectionDecision(
+                    strategy=CorrectionStrategy.FALLBACK,
+                    reason=f"fallback on {kind}: {reason}",
+                    updated_action=fallback_action,
+                )
+            return CorrectionDecision(
+                strategy=CorrectionStrategy.ASK_USER,
+                reason=f"need user decision on {kind}: {reason}",
+            )
+
         if kind in {"implicit_empty", "implicit_loop", "implicit_drift"}:
             # 隐性失败优先改策略，避免在原路径原地打转。
             if step.fallback_count < config.max_fallbacks_per_step:

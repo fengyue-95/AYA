@@ -17,6 +17,8 @@ class DecisionMeta(BaseModel):
     reason: str = Field(description="路由原因标识")
     domain_hint: str = Field(description="领域关键词提示")
     standalone_query: str = Field(description="查询压缩后的独立检索语句")
+    orchestration_goal: str = Field(default="", description="编排执行使用的目标语句")
+    turn_type: str = Field(default="", description="回合类型（new_intent/supplement）")
     hit_count: int = Field(description="召回的知识片段数量")
     max_score: float | None = Field(description="召回结果的最高相似度得分")
     doc_ids: list[str] = Field(description="召回关联的文档 ID 列表")
@@ -51,11 +53,20 @@ class ManusPlanStepContext(BaseModel):
 class ManusPlanContext(BaseModel):
     """manus 计划与执行态。"""
 
+    class ReplanItem(BaseModel):
+        """一次重规划映射。"""
+
+        round_index: int = Field(default=0, description="发生重规划时的轮次")
+        reason: str = Field(default="", description="触发重规划的原因")
+        replaced_step_id: str = Field(default="", description="被替换的原步骤 ID")
+        new_step_ids: list[str] = Field(default_factory=list, description="新注入步骤 ID 列表")
+
     goal: str = Field(description="任务目标")
     status: str = Field(description="执行状态")
     round_index: int = Field(description="当前循环轮次")
     completed_steps: int = Field(description="已完成步骤数")
     replan_count: int = Field(description="重规划次数")
+    replan_history: list[ReplanItem] = Field(default_factory=list, description="重规划映射历史")
     failure_reason: str = Field(default="", description="失败原因")
     final_answer: str = Field(default="", description="最终答案")
     steps: list[ManusPlanStepContext] = Field(default_factory=list, description="步骤列表")
@@ -74,6 +85,8 @@ class ChatContext(BaseModel):
     s_offset: float | None = Field(description="语义拉力偏移分值")
     rewrite_strategy: str = Field(description="查询重写策略（none/keyword/llm）")
     standalone_query: str = Field(description="查询压缩后的独立检索语句")
+    orchestration_goal: str = Field(default="", description="编排执行使用的目标语句")
+    turn_type: str = Field(default="", description="回合类型（new_intent/supplement）")
     rag_docs: list[dict] = Field(description="领域知识结构化引用（TopK）")
     memory_docs: list[dict] = Field(description="长期记忆结构化引用（TopK）")
     domain_hint: str = Field(description="领域关键词提示")

@@ -6,8 +6,63 @@
 """
 from __future__ import annotations
 
+import json
+import os
+import re
+
 from manus.contracts import Action, CycleState, EvaluationOutcome, ExecutionResult, PlanStep
 from manus.runtime import OrchestrationConfig
+from service.common.langchain_factory import build_default_chat_llm
+
+_JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
+_CAPABILITY_LIMIT_HINTS = (
+    "无法直接获取",
+    "工具调用限制",
+    "受限",
+    "无法完成",
+    "无法提供",
+    "不支持",
+    "需要您手动",
+    "请使用导航软件",
+    "不能",
+    "unable to",
+    "cannot",
+)
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _extract_json(raw: str) -> dict | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        text = text.strip("`")
+        lines = [line for line in text.splitlines() if line.strip().lower() != "json"]
+        text = "\n".join(lines).strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    match = _JSON_BLOCK_PATTERN.search(raw or "")
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _build_eval_llm() -> object | None:
+    return build_default_chat_llm()
 
 
 class StepEvaluator:
@@ -40,9 +95,10 @@ class StepEvaluator:
         - implicit_empty：空成功（无报错但无有效输出）
         - implicit_loop：重复动作循环
         - implicit_drift：阶段性检查无进展，视为跑偏
+        - implicit_unmet_criteria：输出未满足步骤完成判据
+        - tool_capability_limit：工具能力限制导致步骤目标未达成
         """
 
-        #更改成由llm判断
         if not result.success:
             reason = result.error_message or "execution failed"
             return EvaluationOutcome(passed=False, reason=reason, failure_kind="explicit")
@@ -54,6 +110,20 @@ class StepEvaluator:
                 reason="empty output is treated as implicit failure",
                 failure_kind="implicit_empty",
             )
+
+        for hint in _CAPABILITY_LIMIT_HINTS:
+            if hint in output:
+                return EvaluationOutcome(
+                    passed=False,
+                    reason=f"tool capability limit detected: {hint}",
+                    failure_kind="tool_capability_limit",
+                )
+
+        llm_judge_enabled = _bool_env("MANUS_EVAL_LLM_CRITERIA_ENABLED", True)
+        if llm_judge_enabled:
+            llm_outcome = self._evaluate_completion_by_llm(step=step, action=action, output=output)
+            if llm_outcome is not None and not llm_outcome.passed:
+                return llm_outcome
 
         current_fingerprint = str(
             result.metadata.get("action_fingerprint")
@@ -79,3 +149,47 @@ class StepEvaluator:
             )
 
         return EvaluationOutcome(passed=True)
+
+    @staticmethod
+    def _evaluate_completion_by_llm(
+        *,
+        step: PlanStep,
+        action: Action,
+        output: str,
+    ) -> EvaluationOutcome | None:
+        llm = _build_eval_llm()
+        if llm is None:
+            return None
+        prompt = (
+            "你是步骤完成判据评估器，请判断输出是否基本满足该步骤的完成判据。\n"
+            "输出严格 JSON，不要 markdown，不要解释。\n"
+            "JSON 格式：\n"
+            "{\n"
+            '  "passed": true,\n'
+            '  "failure_kind": "implicit_unmet_criteria|tool_capability_limit|none",\n'
+            '  "reason": "简短原因"\n'
+            "}\n"
+            f"步骤目标: {step.objective}\n"
+            f"完成判据: {step.completion_criteria}\n"
+            f"建议工具: {action.tool}\n"
+            f"步骤输出: {output[:3000]}"
+        )
+        try:
+            response = llm.invoke(prompt)
+        except Exception:
+            return None
+        payload = _extract_json(str(getattr(response, "content", "") or ""))
+        if not payload:
+            return None
+        passed = bool(payload.get("passed"))
+        if passed:
+            return EvaluationOutcome(passed=True)
+        reason = str(payload.get("reason") or "output does not satisfy completion criteria").strip()
+        kind = str(payload.get("failure_kind") or "implicit_unmet_criteria").strip()
+        if kind not in {"implicit_unmet_criteria", "tool_capability_limit"}:
+            kind = "implicit_unmet_criteria"
+        return EvaluationOutcome(
+            passed=False,
+            reason=reason,
+            failure_kind=kind,
+        )

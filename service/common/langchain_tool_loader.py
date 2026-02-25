@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -31,6 +32,31 @@ logger = logging.getLogger(__name__)
 
 _MCP_TOOL_CACHE: dict[Tuple[Any, ...], tuple[float, list[Any]]] = {}
 _MCP_TOOL_CACHE_LOCK = threading.Lock()
+
+
+def _coerce_tool_result_text(result: Any) -> str:
+    """将工具输出统一规整为字符串，避免 Agent 回灌非字符串 content。"""
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        content = result.get("content")
+        if isinstance(content, list):
+            chunks: list[str] = []
+            for part in content:
+                if isinstance(part, dict):
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        chunks.append(text)
+                elif isinstance(part, str) and part.strip():
+                    chunks.append(part)
+            if chunks:
+                return "\n".join(chunks).strip()
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        return str(result)
 
 
 def _mcp_cache_key(server_id: str, server: MCPServerConfig) -> tuple[Any, ...]:
@@ -122,8 +148,13 @@ def _tool_spec_to_structured_tool(spec: ToolSpec) -> StructuredTool | None:
         return None
 
     args_schema = _build_args_schema(spec.name, spec.input_schema or {})
+
+    def _safe_handler(**kwargs: Any) -> str:
+        raw = spec.handler(**kwargs)
+        return _coerce_tool_result_text(raw)
+
     tool = StructuredTool.from_function(
-        func=spec.handler,
+        func=_safe_handler,
         name=spec.name,
         description=spec.description,
         args_schema=args_schema,

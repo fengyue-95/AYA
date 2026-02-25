@@ -15,7 +15,7 @@ from langchain.agents.factory import create_agent
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitMiddleware
 from langchain_core.messages import AIMessage
 
-from service.common.langchain_factory import build_chat_llm
+from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import get_langchain_callback
 
 
@@ -32,44 +32,17 @@ def _build_chat_client_from_env(
     - CHAT_PROVIDER=openai/qwen
     - QWEN_API_KEY / QWEN_BASE_URL / QWEN_CHAT_MODEL (或 QWEN_MODEL)
     """
-    # 选择模型提供方（默认 OpenAI 兼容接口）
-    provider = os.getenv("CHAT_PROVIDER", "openai").strip().lower()
     # 采样温度（越低越稳）
     temperature = float(os.getenv("CHAT_TEMPERATURE", "0.2"))
     # 最大输出长度（不配置则交给模型默认）
     max_tokens_env = os.getenv("CHAT_MAX_TOKENS", "").strip()
     max_tokens = int(max_tokens_env) if max_tokens_env else None
-
-    if provider == "deepseek":
-        # Qwen 配置
-        api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-        base_url = os.getenv("DEEPSEEK_BASE_URL", "").strip() or None
-        model = os.getenv("DEEPSEEK_CHAT_MODEL", "").strip() or os.getenv(
-            "DEEPSEEK_MODEL", "deepseek-chat"
-        )
-    else:
-        # OpenAI / OpenAI 兼容接口配置
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
-        model = os.getenv("CHAT_MODEL", "").strip() or os.getenv(
-            "OPENAI_MODEL", "gpt-4o-mini"
-        )
-
-    # 未配置 API Key 时直接返回 None（上层会返回空响应）
-    if not api_key:
-        return None
-
-    llm = build_chat_llm(
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        session_id=session_id,
-        callbacks=callbacks,
-    )
+    _ = session_id
+    _ = callbacks
+    llm = build_default_chat_llm()
     if llm is None:
         return None
+    model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "unknown")
     return llm, model, temperature, max_tokens
 
 
@@ -213,7 +186,7 @@ def generate_answer_with_tools(
 
     try:
         result = agent.invoke(payload, config=invoke_config)
-    except Exception:
+    except Exception as e:
         # 任何执行异常直接返回空字符串，避免阻塞主链路
         return ""
 

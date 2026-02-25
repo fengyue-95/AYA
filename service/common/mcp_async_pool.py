@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -17,6 +18,33 @@ from langchain_core.tools import StructuredTool
 
 from service.common.async_portal import get_portal
 from service.common.langfuse_integration import log_tool_call
+
+
+def _coerce_tool_result_text(result: Any) -> str:
+    """将工具结果规整为字符串，避免下游消息 content 出现 list/dict。"""
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result
+
+    if isinstance(result, dict):
+        content = result.get("content")
+        if isinstance(content, list):
+            chunks: list[str] = []
+            for part in content:
+                if isinstance(part, dict):
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        chunks.append(text)
+                elif isinstance(part, str) and part.strip():
+                    chunks.append(part)
+            if chunks:
+                return "\n".join(chunks).strip()
+
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        return str(result)
 
 
 class MCPToolPool:
@@ -91,10 +119,12 @@ class MCPToolPool:
         args_schema = getattr(tool, "args_schema", None)
 
         def _sync_call(**kwargs: Any) -> Any:
-            return self.call(tool, server_id, session_id, kwargs)
+            raw = self.call(tool, server_id, session_id, kwargs)
+            return _coerce_tool_result_text(raw)
 
         async def _async_call(**kwargs: Any) -> Any:
-            return await self._call_async(tool, server_id, session_id, kwargs)
+            raw = await self._call_async(tool, server_id, session_id, kwargs)
+            return _coerce_tool_result_text(raw)
 
         wrapped = StructuredTool.from_function(
             func=_sync_call,

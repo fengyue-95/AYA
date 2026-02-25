@@ -28,6 +28,7 @@ from service.chat.rag_pipeline import (
     build_llm_rewriter_from_env,
     retrieve_rag_context,
 )
+from service.chat.turn_goal import merge_orchestration_goal
 from service.chat.store import memory_store
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
@@ -311,7 +312,7 @@ def _is_manus_enabled(force_enable: bool = False) -> bool:
 
 def _generate_with_manus_orchestration(
     *,
-    standalone_query: str,
+    orchestration_goal: str,
     system_prompt: str,
     user_prompt: str,
     runtime_tools: list,
@@ -324,7 +325,7 @@ def _generate_with_manus_orchestration(
     if not _is_manus_enabled(force_enable=force_enable):
         return "", None
 
-    goal = (standalone_query or "").strip() or "回答用户问题"
+    goal = (orchestration_goal or "").strip() or "回答用户问题"
     step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "2")))
     try:
         step_runner = build_chat_step_runner(
@@ -352,6 +353,14 @@ def _generate_with_manus_orchestration(
             )
             return state.final_answer, plan_payload
 
+        if state.status == CycleStatus.NEEDS_USER_INPUT:
+            logger.info(
+                "manus orchestration needs user input: session_id=%s reason=%s",
+                session_id,
+                state.failure_reason,
+            )
+            return state.failure_reason.strip(), plan_payload
+
         logger.warning(
             "manus orchestration not completed: session_id=%s status=%s reason=%s",
             session_id,
@@ -371,6 +380,7 @@ def handle_chat(
     manus_event_sink: ManusEventSink | None = None,
     force_manus: bool = False,
     manus_cancel_event: Event | None = None,
+    force_new_intent: bool = False,
 ) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
     logger.info(
@@ -458,10 +468,22 @@ def handle_chat(
         memory_refs=memory_refs,
         history_snapshot=history_snapshot,
     )
+    turn_goal = merge_orchestration_goal(
+        messages=messages,
+        standalone_query=rewrite_result.standalone_query,
+        session_id=session_id,
+        force_new_intent=force_new_intent,
+    )
+    logger.info(
+        "turn merged: type=%s reason=%s orchestration_goal_len=%d",
+        turn_goal.turn_type,
+        turn_goal.reason,
+        len(turn_goal.orchestration_goal),
+    )
     logger.info("user_prompt built: length=%d", len(user_prompt))
     # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
     assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
-        standalone_query=rewrite_result.standalone_query,
+        orchestration_goal=turn_goal.orchestration_goal,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         runtime_tools=runtime_tools,
@@ -500,6 +522,8 @@ def handle_chat(
         reason=reason,
         domain_hint=domain_hint,
         standalone_query=rewrite_result.standalone_query,
+        orchestration_goal=turn_goal.orchestration_goal,
+        turn_type=turn_goal.turn_type,
         hit_count=hit_count,
         max_score=max_score,
         doc_ids=doc_ids,
@@ -532,6 +556,8 @@ def handle_chat(
         s_offset=s_offset,
         rewrite_strategy=rewrite_result.strategy,
         standalone_query=rewrite_result.standalone_query,
+        orchestration_goal=turn_goal.orchestration_goal,
+        turn_type=turn_goal.turn_type,
         rag_docs=domain_refs,
         memory_docs=memory_refs,
         domain_hint=domain_hint,

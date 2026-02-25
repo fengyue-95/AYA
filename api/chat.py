@@ -27,6 +27,10 @@ class ChatRequest(BaseModel):
         description="用户ID（long）。",
     )
     session_id: str = Field(description="会话 ID（UUID 字符串）")
+    force_new_intent: bool = Field(
+        default=False,
+        description="若为 true，则本轮强制视为新提问，不与上一任务补充合并",
+    )
     messages: list[ChatMessage] = Field(
         alias="dialogue",
         description="对话列表（role/content）",
@@ -49,6 +53,7 @@ def chat(payload: ChatRequest) -> ChatResponse:
         payload.user_id,
         payload.session_id,
         payload.messages,
+        force_new_intent=payload.force_new_intent,
     )
 
     return ChatResponse(

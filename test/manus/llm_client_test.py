@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from manus.contracts import Action, CycleState, Plan, PlanStep, StepStatus
+from manus.llm_client import build_chat_step_runner
+
+
+def _build_state() -> CycleState:
+    step = PlanStep(
+        step_id="s1",
+        objective="查询车票",
+        completion_criteria="返回车次",
+        tool_name="query-tickets",
+        tool_args={},
+        status=StepStatus.PENDING,
+    )
+    return CycleState(goal="查询车票", plan=Plan(goal="查询车票", steps=[step]))
+
+
+def test_build_chat_step_runner_filters_tools_by_action_tool(monkeypatch) -> None:
+    captured: dict[str, object] = {"llm_called": False}
+
+    def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
+        captured["llm_called"] = True
+        return "ok"
+
+    import service.chat.llm_generation as llm_generation
+
+    monkeypatch.setattr(llm_generation, "generate_answer_with_tools", fake_generate_answer_with_tools)
+
+    class FakeTicketTool:
+        name = "query-tickets"
+        description = ""
+
+        def invoke(self, args):
+            return {"success": True, "args": args, "trains": []}
+
+    class FakeGeoTool:
+        name = "maps_geo"
+        description = ""
+
+        def invoke(self, args):
+            return {"ok": True, "args": args}
+
+    tools = [FakeTicketTool(), FakeGeoTool()]
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=tools,
+        session_id="s-test",
+        max_rounds=2,
+    )
+    action = Action(
+        step_id="s1",
+        instruction="查询南京到杭州高铁",
+        tool="query_tickets",
+        tool_args={"from_station": "南京", "to_station": "杭州", "train_date": "2026-03-01"},
+    )
+
+    result = runner(action, _build_state())
+    assert result.success is True
+    assert captured["llm_called"] is False
+    assert '"success": true' in result.output
+    assert '"from_station": "南京"' in result.output
+
+
+def test_build_chat_step_runner_keeps_all_tools_for_llm_action(monkeypatch) -> None:
+    captured: dict[str, list[str]] = {}
+
+    def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
+        captured["tool_names"] = [str(getattr(item, "name", "")) for item in tool_specs]
+        return "ok"
+
+    import service.chat.llm_generation as llm_generation
+
+    monkeypatch.setattr(llm_generation, "generate_answer_with_tools", fake_generate_answer_with_tools)
+
+    tools = [
+        SimpleNamespace(name="query-tickets", description=""),
+        SimpleNamespace(name="maps_geo", description=""),
+    ]
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=tools,
+        session_id="s-test",
+        max_rounds=2,
+    )
+    action = Action(
+        step_id="s1",
+        instruction="整理结果",
+        tool="llm",
+        tool_args={},
+    )
+
+    result = runner(action, _build_state())
+    assert result.success is True
+    assert captured["tool_names"] == ["query-tickets", "maps_geo"]

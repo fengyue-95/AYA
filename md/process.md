@@ -257,3 +257,123 @@ flowchart TD
 
 **12. 配置补充**
 1. `.env` 增加 Ollama DeepSeek-R1 备用配置（暂不启用）。
+
+## 2026-02-24（一）
+
+今天完成的工作记录（按模块整理）：
+
+**1. Manus 编排架构（MVP -> 可观测执行链）**
+1. 在 `manus/` 下形成可落地的编排闭环：`Planner -> Executor -> Evaluator -> Corrector -> Cycle`。
+2. 核心契约统一在 `manus/contracts.py`：
+   - `PlanStep/Plan/Action/ExecutionResult/EvaluationOutcome/CorrectionDecision/CycleState`
+   - 为前端展示预留 `call_history`、`result_summary`、`last_error`、`status` 等字段。
+3. `Planner` 支持 LLM 生成步骤（JSON）并给出工具建议（`tool/tool_args`），失败时回退规则拆分。
+4. `Cycle` 支持轮次推进、步骤状态机、重试/降级/重规划/中止策略、最终答案汇总。
+5. `StepExecutor` 接入统一事件派发，输出标准化执行结果与 metadata。
+
+**2. Manus 执行流程设计（实际运行路径）**
+1. 入口：
+   - HTTP：`POST /api/chat`
+   - WS：`/api/ws/manus-run`（实时执行主链路）
+2. 流程：
+   - `handle_chat(...)` 解析上下文并构建 `step_runner`
+   - `run_manus_cycle(...)` 执行多步骤编排
+   - 每一步都会发出实时事件并刷新前端任务进度
+   - 收敛为 `assistant.final + run.completed` 或 `run.error`
+3. 步骤失败策略：
+   - 显性失败：`retry -> fallback -> replan -> abort`
+   - 隐性失败：`fallback -> retry -> replan -> ask-user`
+4. 执行追踪：
+   - 每轮包含工具请求、工具响应、评估结果、纠错决策
+   - 所有步骤态与调用明细可透传到前端展示层
+
+**3. WebSocket 实时事件改造**
+1. 新增 `api/manus_ws.py`，实现 run 生命周期管理。
+2. 事件模型（按 seq 递增）：
+   - `run.accepted`
+   - `plan.created`
+   - `step.started`
+   - `tool.request`
+   - `tool.response`
+   - `step.updated`
+   - `assistant.final`
+   - `run.completed` / `run.error`
+3. 服务端维护 run 状态缓存：
+   - `run_id/session_id/user_id/status/seq/history/subscribers`
+   - 终态 run 保留一段时间，支持断线后补发。
+4. 增加终态保护：
+   - WS 层统一收口终态，避免内部提前终止导致 `assistant.final` 丢失。
+
+**4. run.cancel 与断线重连补偿**
+1. 新增连接内控制命令：
+   - `run.cancel`：前端停止按钮可直接中止当前 run。
+   - `run.resume`：带 `run_id + last_seq` 进行断线续传。
+2. 补偿机制：
+   - 服务端按 `seq > last_seq` 回放历史事件，保证前端状态连续。
+3. 行为约束：
+   - 取消后返回 `run.error(code=CANCELLED)`，并落到前端“已终止”状态。
+   - 终态 run 可重连查看最终状态与尾部事件。
+
+**5. 前端任务进度与调用可视化改造（App.vue）**
+1. 发送后立即进入“思考中...”状态，不等待最终回复才渲染。
+2. 任务进度区域改造为：
+   - 展示总进度（`completed/total`）
+   - 每步可折叠
+   - 步骤内展示方法调用与工具请求/响应详情（请求体、响应体、耗时、成功状态）
+3. 会话侧栏改造：
+   - 支持“所有任务”列表、新建任务、删除任务、切换任务
+   - 长标题省略并支持悬停全量展示
+   - 超过最大高度后滚动，滚动条仅滚动时显示
+4. 修复发送链路问题：
+   - 发送时不再误触“新建任务重置逻辑”，避免出现“消息丢失 + 多建会话”。
+
+**6. 工具请求/响应对齐问题修复**
+1. 为工具调用增加关联键：
+   - `manus/executor.py` 中为每次调用生成 `call_id`
+   - `tool.request/tool.response` 同时携带 `call_id` 和 `round_index`
+2. 前端按 `call_id` 合并展示为同一条 `tool.call` 记录，避免请求和响应错位。
+3. 兜底策略：
+   - 缺失 `call_id` 时按 `tool_name + round_index + 未响应记录` 回填匹配。
+
+**7. 最终回答落地策略修复**
+1. 修复 `run.completed` 先于 `assistant.final` 导致对话框无回答的问题。
+2. 前端增加兜底：
+   - 若终态时尚无 assistant 消息，基于 `final_answer/result_summary` 生成最终回复。
+3. 保证用户能在聊天区看到“基于步骤结果”的最终总结。
+
+**8. 数据库连接稳定性排查与修正**
+1. 问题表现：
+   - 偶发 `OperationalError(2013): Lost connection to MySQL server during query`
+2. 已做改造：
+   - `dao/db.py` 增加引擎释放 `dispose_engine()`
+   - `api/message.py`、`api/session.py` 对 2006/2013 断连错误做一次重试 + 连接池释放自愈
+   - 启动顺序调整：确保 `.env` 在 DB 引擎初始化前加载，避免使用默认错误地址
+3. 连接参数补强：
+   - `pool_pre_ping` + `pool_recycle` + `connect/read/write timeout`
+
+**9. Manus 配置项与运行控制（环境变量）**
+1. 核心运行参数：
+   - `MANUS_MAX_ROUNDS`
+   - `MANUS_MAX_STEP_RETRIES`
+   - `MANUS_MAX_FALLBACKS_PER_STEP`
+   - `MANUS_MAX_REPLANS`
+   - `MANUS_LOOP_WINDOW`
+   - `MANUS_DRIFT_REVIEW_INTERVAL`
+2. 说明：
+   - 控制每轮调度上限、单步骤纠错次数、重规划次数、循环检测窗口和跑偏回顾频率。
+
+**10. 文档沉淀**
+1. 新增改造文档：`md/manus_ws_realtime_改造方案.md`
+2. 文档覆盖内容：
+   - WS 事件协议
+   - 前后端交互时序
+   - run.cancel 与 run.resume 机制
+   - 数据结构与状态流
+
+**11. 当前已知风险与后续计划**
+1. 已知风险：
+   - 工具参数语义错误（如日期）仍可能由模型产生，需要执行前参数规范化作为最后防线。
+2. 后续计划：
+   - 增加 Pre-flight Check（时间上下文注入）
+   - 增加日期/参数预检与自动纠偏
+   - 增加语义失败识别（例如“日期无效”识别后自动重试）

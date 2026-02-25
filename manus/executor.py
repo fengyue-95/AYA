@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from typing import Any, Callable
 
 from manus.contracts import Action, CycleState, ExecutionResult, PlanStep
+from manus.tool_arg_resolver import RuntimeToolArgResolver
 
 StepRunner = Callable[[Action, CycleState], ExecutionResult | str]
 ExecutionEventSink = Callable[[str, dict[str, Any]], None]
@@ -36,6 +38,13 @@ def _build_action_fingerprint(action: Action) -> str:
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 class StepExecutor:
     """单步执行器（不负责调度与重试策略）。"""
 
@@ -43,9 +52,11 @@ class StepExecutor:
         self,
         step_runner: StepRunner | None = None,
         event_sink: ExecutionEventSink | None = None,
+        tool_arg_resolver: RuntimeToolArgResolver | None = None,
     ) -> None:
         self._step_runner = step_runner or _default_step_runner
         self._event_sink = event_sink
+        self._tool_arg_resolver = tool_arg_resolver or RuntimeToolArgResolver()
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         """向上层派发执行事件（异常吞掉，避免影响主流程）。"""
@@ -63,13 +74,20 @@ class StepExecutor:
             return text
         return f"{text[:max_len]}..."
 
-    def build_action(self, step: PlanStep) -> Action:
-        """从步骤构建原子 Action。"""
+    def build_action(self, step: PlanStep, state: CycleState | None = None) -> Action:
+        """从步骤构建原子 Action（执行期动态解析参数）。"""
+        tool_args = dict(step.tool_args or {})
+        metadata: dict[str, Any] = {}
+        if state is not None:
+            resolved = self._tool_arg_resolver.resolve(step, state)
+            tool_args = dict(resolved.tool_args or tool_args)
+            metadata = dict(resolved.metadata or {})
         return Action(
             step_id=step.step_id,
             instruction=step.objective,
             tool=step.tool_name or "llm",
-            tool_args=dict(step.tool_args or {}),
+            tool_args=tool_args,
+            metadata=metadata,
         )
 
     def execute(self, action: Action, state: CycleState) -> ExecutionResult:
@@ -81,6 +99,9 @@ class StepExecutor:
         """
         started = time.perf_counter()
         call_id = f"{action.step_id}-{time.time_ns()}"
+        action_fingerprint = _build_action_fingerprint(action)
+        cache_enabled = _bool_env("MANUS_ACTION_CACHE_ENABLED", True)
+        cache_failures = _bool_env("MANUS_ACTION_CACHE_INCLUDE_FAILURES", True)
         self._emit(
             "tool.request",
             {
@@ -94,6 +115,44 @@ class StepExecutor:
                 },
             },
         )
+        cached = state.action_result_cache.get(action_fingerprint) if cache_enabled else None
+        if cached is not None:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            result = ExecutionResult(
+                success=bool(cached.success),
+                output=str(cached.output or ""),
+                error_type=cached.error_type,
+                error_message=cached.error_message,
+                metadata=dict(cached.metadata or {}),
+            )
+            result.metadata.setdefault("duration_ms", duration_ms)
+            result.metadata["cache_hit"] = True
+            result.metadata.setdefault("step_id", action.step_id)
+            result.metadata.setdefault("action_instruction", action.instruction)
+            result.metadata.setdefault("action_tool", action.tool)
+            result.metadata.setdefault("action_tool_args", dict(action.tool_args))
+            result.metadata.setdefault("action_fingerprint", action_fingerprint)
+            for key, value in dict(action.metadata or {}).items():
+                result.metadata.setdefault(key, value)
+            self._emit(
+                "tool.response",
+                {
+                    "call_id": call_id,
+                    "step_id": action.step_id,
+                    "round_index": state.round_index,
+                    "tool_name": action.tool,
+                    "success": bool(result.success),
+                    "duration_ms": duration_ms,
+                    "response": {
+                        "output": self._trim_text(result.output),
+                        "error_type": result.error_type,
+                        "error_message": self._trim_text(result.error_message),
+                        "metadata": dict(result.metadata or {}),
+                    },
+                },
+            )
+            return result
+
         try:
             raw = self._step_runner(action, state)
             if isinstance(raw, ExecutionResult):
@@ -116,7 +175,21 @@ class StepExecutor:
         result.metadata.setdefault("action_instruction", action.instruction)
         result.metadata.setdefault("action_tool", action.tool)
         result.metadata.setdefault("action_tool_args", dict(action.tool_args))
-        result.metadata.setdefault("action_fingerprint", _build_action_fingerprint(action))
+        result.metadata.setdefault("action_fingerprint", action_fingerprint)
+        for key, value in dict(action.metadata or {}).items():
+            result.metadata.setdefault(key, value)
+        result.metadata["cache_hit"] = False
+
+        should_cache = bool(result.success) or cache_failures
+        if cache_enabled and should_cache:
+            state.action_result_cache[action_fingerprint] = ExecutionResult(
+                success=bool(result.success),
+                output=str(result.output or ""),
+                error_type=result.error_type,
+                error_message=result.error_message,
+                metadata=dict(result.metadata or {}),
+            )
+
         self._emit(
             "tool.response",
             {

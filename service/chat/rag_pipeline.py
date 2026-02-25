@@ -122,7 +122,7 @@ def build_llm_rewriter_from_env(
     return _rewriter
 
 
-def _build_history_snapshot(messages: Sequence[Any], limit: int = 4) -> list[str]:
+def _build_history_snapshot(messages: Sequence[Any], limit: int = 2) -> list[str]:
     """从历史消息中构造压缩用的上下文快照。
 
     - 只保留最近 N 条
