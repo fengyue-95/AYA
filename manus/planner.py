@@ -180,6 +180,7 @@ class Planner:
             "你是任务规划器。请把用户目标拆分为可执行步骤，并为每个步骤决定是否需要调用工具。\n"
             "注意：若参数能从当前用户目标直接确定，请在 tool_args 回填具体值；"
             "若参数依赖前序步骤结果，仅填写来源提示，具体值在执行阶段动态解析。\n"
+            "如果需要涉及自驾/驾车规划，先获取出发城市/到达城市的坐标信息"
             "返回严格 JSON，不要包含 markdown，不要包含解释。\n"
             # f"{strict_tool_rule}"
             "JSON 格式:\n"
@@ -187,7 +188,7 @@ class Planner:
             '  "steps": [\n'
             "    {\n"
             '      "objective": "步骤目标",\n'
-            '      "completion_criteria": "完成判据",\n'
+            '      "completion_criteria": "完成判据基本合理即可",\n'
             '      "tool": "llm或工具名",\n'
             '      "tool_args": {"参数名": "参数值"}\n'
             "    }\n"

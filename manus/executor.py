@@ -68,11 +68,15 @@ class StepExecutor:
             return
 
     @staticmethod
-    def _trim_text(value: str | None, max_len: int = 2000) -> str:
-        text = (value or "").strip()
-        if len(text) <= max_len:
-            return text
-        return f"{text[:max_len]}..."
+    def _trim_text(value: str | None, max_len: int = 1200) -> str:
+        """统一文本清理：仅去首尾空白，不做长度截断。"""
+        _ = max_len
+        return (value or "").strip()
+    # def _trim_text(value: str | None, max_len: int = 2000) -> str:
+    #     text = (value or "").strip()
+    #     if len(text) <= max_len:
+    #         return text
+    #     return f"{text[:max_len]}..."
 
     def build_action(self, step: PlanStep, state: CycleState | None = None) -> Action:
         """从步骤构建原子 Action（执行期动态解析参数）。"""

@@ -365,7 +365,7 @@ def test_replan_injects_substeps_from_create_plan() -> None:
     planner = Planner(plan_generator=fake_generator)
 
     def runner(action, _state):
-        if "原始步骤：先执行会失败" in action.instruction:
+        if action.instruction == "原始步骤：先执行会失败":
             return ExecutionResult(
                 success=False,
                 error_type="MockFailed",
@@ -394,6 +394,7 @@ def test_replan_injects_substeps_from_create_plan() -> None:
     assert objectives == [
         "子步骤A：补采集可验证结果",
         "子步骤B：汇总并输出",
+        "基于子步骤结果复核并完成：原始步骤：先执行会失败",
         "后续步骤：应在重规划后继续执行",
     ]
     assert all(step.status.value == "done" for step in state.plan.steps)
@@ -402,5 +403,6 @@ def test_replan_injects_substeps_from_create_plan() -> None:
     latest_mapping = payload["replan_history"][-1]
     assert latest_mapping["replaced_step_id"] == "s1"
     assert latest_mapping["new_step_ids"][:2] == ["s1.rp1.1", "s1.rp1.2"]
+    assert latest_mapping["new_step_ids"][-1] == "s1"
     replan_events = [item for item in emitted_events if item[0] == "replan.applied"]
     assert replan_events

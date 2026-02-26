@@ -49,7 +49,7 @@ class ManusCycle:
         self._executor = executor or StepExecutor(event_sink=event_sink)
         self._evaluator = evaluator or StepEvaluator()
         self._corrector = corrector or StepCorrector()
-        self._config = config or OrchestrationConfig()
+        self._config = config or OrchestrationConfig.from_env()
         self._event_sink = event_sink
         self._cancel_event = cancel_event
 
@@ -156,15 +156,32 @@ class ManusCycle:
         if not injected_steps:
             return False
 
+        # 子步骤完成后仍需回到父步骤做最终复核，避免“子步骤跑完即任务结束”。
+        parent_objective = failed_step.objective.strip()
+        if not parent_objective.startswith("基于子步骤结果复核并完成："):
+            parent_objective = f"基于子步骤结果复核并完成：{parent_objective}"
+        failed_step.objective = parent_objective
+        failed_step.status = StepStatus.PENDING
+        failed_step.retry_count = 0
+        failed_step.fallback_count = 0
+        failed_step.last_error = ""
+        failed_step.result_summary = ""
+        failed_step.tool_name = "llm"
+        failed_step.tool_args = {}
+
         state.outputs.pop(failed_step.step_id, None)
         state.plan.steps = (
-            state.plan.steps[:failed_index] + injected_steps + state.plan.steps[failed_index + 1 :]
+            state.plan.steps[:failed_index]
+            + injected_steps
+            + [failed_step]
+            + state.plan.steps[failed_index + 1 :]
         )
+        replanned_step_ids = [item.step_id for item in injected_steps] + [failed_step.step_id]
         mapping = ReplanRecord(
             round_index=state.round_index,
             reason=reason,
             replaced_step_id=failed_step.step_id,
-            new_step_ids=[item.step_id for item in injected_steps],
+            new_step_ids=replanned_step_ids,
         )
         state.replan_history.append(mapping)
         self._emit(
@@ -173,7 +190,7 @@ class ManusCycle:
                 "round_index": state.round_index,
                 "reason": reason,
                 "replaced_step_id": failed_step.step_id,
-                "new_step_ids": [item.step_id for item in injected_steps],
+                "new_step_ids": replanned_step_ids,
             },
         )
         state.current_step_id = None
@@ -183,7 +200,8 @@ class ManusCycle:
             injected_steps[0],
             "replan",
             (
-                f"replace failed step={failed_step.step_id} with {len(injected_steps)} replanned step(s); "
+                f"replace failed step={failed_step.step_id} with {len(injected_steps)} sub-step(s)"
+                f" and keep parent step for verification; "
                 f"reason={reason}"
             ),
         )
@@ -482,10 +500,12 @@ class ManusCycle:
 
 def _trim_text(value: str, max_len: int = 1200) -> str:
     """裁剪长文本，避免前端 payload 过大。"""
-    text = (value or "").strip()
-    if len(text) <= max_len:
-        return text
-    return f"{text[:max_len]}..."
+    # text = (value or "").strip()
+    # if len(text) <= max_len:
+    #     return text
+    # return f"{text[:max_len]}..."
+    _ = max_len
+    return (value or "").strip()
 
 
 def build_cycle_plan_payload(state: CycleState) -> dict:

@@ -46,7 +46,7 @@ def build_default_chat_llm() -> ChatOpenAI | None:
     if provider == "deepseek":
         api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
         base_url = os.getenv("DEEPSEEK_BASE_URL", "").strip() or None
-        model = os.getenv("DEEPSEEK_CHAT_MODEL", "").strip() or os.getenv(
+        model = os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-chat").strip() or os.getenv(
             "DEEPSEEK_MODEL", "deepseek-chat"
         )
     else:
