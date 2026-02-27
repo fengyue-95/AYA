@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from manus.contracts import PlanStep
+from service.chat.store.slot_normalizer import canonicalize_slot_name, dedupe_slot_names
 
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 
@@ -131,6 +132,7 @@ def detect_missing_info_by_llm(
     goal: str,
     plan_steps: Sequence[PlanStep],
     available_tools: Sequence[object] | None,
+    confirmed_slots: Sequence[str] | None = None,
 ) -> ClarificationResult | None:
     """使用 LLM 判断是否缺少关键输入信息。"""
     if not _is_llm_strategy_enabled():
@@ -146,6 +148,8 @@ def detect_missing_info_by_llm(
         return None
 
     max_questions = _safe_int_env("MANUS_CLARIFICATION_MAX_QUESTIONS", default=3, minimum=1)
+    confirmed = dedupe_slot_names(str(item).strip() for item in (confirmed_slots or []) if str(item).strip())
+    confirmed_set = set(confirmed)
     tools_json = json.dumps(_normalize_tools(available_tools), ensure_ascii=False)
     steps_json = json.dumps(_normalize_steps(plan_steps), ensure_ascii=False)
     prompt = (
@@ -167,6 +171,7 @@ def detect_missing_info_by_llm(
         "}\n"
         f"用户目标: {goal}\n"
         f"当前计划步骤: {steps_json}\n"
+        f"已确认槽位（不要重复追问）: {json.dumps(confirmed, ensure_ascii=False)}\n"
         f"可用工具: {tools_json}"
     )
 
@@ -193,7 +198,13 @@ def detect_missing_info_by_llm(
 
     reason = str(payload.get("reason") or "需要补充必要信息才能继续执行").strip()
     raw_slots = payload.get("missing_slots")
-    missing_slots = [str(item).strip() for item in raw_slots if str(item).strip()] if isinstance(raw_slots, list) else []
+    missing_slots = (
+        dedupe_slot_names(str(item).strip() for item in raw_slots if str(item).strip())
+        if isinstance(raw_slots, list)
+        else []
+    )
+    if confirmed_set:
+        missing_slots = [slot for slot in missing_slots if canonicalize_slot_name(slot) not in confirmed_set]
 
     questions: list[ClarificationQuestion] = []
     raw_questions = payload.get("questions")
@@ -201,11 +212,13 @@ def detect_missing_info_by_llm(
         for row in raw_questions[:max_questions]:
             if not isinstance(row, dict):
                 continue
-            slot = str(row.get("slot") or "").strip()
+            slot = canonicalize_slot_name(str(row.get("slot") or "").strip())
             question = str(row.get("question") or "").strip()
             if not question:
                 continue
             required = bool(row.get("required", True))
+            if slot and canonicalize_slot_name(slot) in confirmed_set:
+                continue
             questions.append(
                 ClarificationQuestion(
                     slot=slot,
@@ -213,6 +226,9 @@ def detect_missing_info_by_llm(
                     required=required,
                 )
             )
+
+    if not questions and not missing_slots:
+        return None
 
     if not questions:
         # LLM 标记了 needs_input，但未给问题时，用 reason 生成一个通用追问。

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
-from dao.chat_dao import ChatSessionsDAO
+from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
 from dao.db import dispose_engine, session_scope
 
 router = APIRouter()
@@ -38,6 +38,23 @@ class DeleteSessionResponse(BaseModel):
 
     session_id: str = Field(description="会话 ID")
     deleted: bool = Field(description="是否删除成功")
+
+
+class SessionMessageItem(BaseModel):
+    """会话历史消息项。"""
+
+    role: str = Field(description="消息角色")
+    content: str = Field(description="消息内容")
+    created_at: datetime | None = Field(default=None, description="创建时间")
+
+
+class SessionMessageListResponse(BaseModel):
+    """会话历史消息响应。"""
+
+    session_id: str = Field(description="会话 ID")
+    user_id: int = Field(description="用户 ID")
+    total: int = Field(description="返回消息条数")
+    messages: list[SessionMessageItem] = Field(default_factory=list, description="历史消息列表")
 
 
 def _is_lost_connection(exc: OperationalError) -> bool:
@@ -142,3 +159,85 @@ def delete_session(
             deleted = False
             break
     return DeleteSessionResponse(session_id=session_id, deleted=deleted)
+
+
+@router.get(
+    "/messages/sessions/{session_id}/messages",
+    response_model=SessionMessageListResponse,
+)
+def get_session_messages(
+    session_id: str,
+    user_id: int = Query(..., description="用户 ID（long）"),
+    limit: int = Query(200, ge=1, le=1000, description="返回消息条数上限"),
+) -> SessionMessageListResponse:
+    """按会话读取历史消息（用于前端点击任务时回显对话）。"""
+    rows = []
+    authorized = False
+    for attempt in range(2):
+        try:
+            with session_scope() as session:
+                session_row = ChatSessionsDAO.get_by_session_id(
+                    session=session,
+                    session_id=session_id,
+                )
+                if (
+                    session_row is not None
+                    and str(session_row.user_id) == str(user_id)
+                    and int(session_row.status) == 1
+                ):
+                    authorized = True
+                    rows = ChatMessagesDAO.list_by_session_id(
+                        session=session,
+                        session_id=session_id,
+                        limit=limit,
+                    )
+                else:
+                    authorized = False
+                    rows = []
+            break
+        except OperationalError as exc:
+            if attempt == 0 and _is_lost_connection(exc):
+                try:
+                    dispose_engine()
+                except Exception:
+                    pass
+                logger.warning(
+                    "get_session_messages db lost connection, retry once: session_id=%s user_id=%s err=%s",
+                    session_id,
+                    user_id,
+                    exc,
+                )
+                continue
+            logger.warning(
+                "get_session_messages db unavailable: session_id=%s user_id=%s err=%s",
+                session_id,
+                user_id,
+                exc,
+            )
+            authorized = False
+            rows = []
+            break
+
+    if not authorized:
+        return SessionMessageListResponse(
+            session_id=session_id,
+            user_id=user_id,
+            total=0,
+            messages=[],
+        )
+
+    messages = [
+        SessionMessageItem(
+            role=str(getattr(row, "role", "") or ""),
+            content=str(getattr(row, "content", "") or ""),
+            created_at=getattr(row, "created_at", None),
+        )
+        for row in rows
+        if str(getattr(row, "content", "") or "").strip()
+    ]
+    return SessionMessageListResponse(
+        session_id=session_id,
+        user_id=user_id,
+        total=len(messages),
+        messages=messages,
+    )

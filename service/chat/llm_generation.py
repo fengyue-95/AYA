@@ -16,7 +16,10 @@ from langchain.agents.middleware.tool_call_limit import ToolCallLimitMiddleware
 from langchain_core.messages import AIMessage
 
 from service.common.langchain_factory import build_default_chat_llm
-from service.common.langfuse_integration import get_langchain_callback
+from service.common.langfuse_integration import (
+    build_langchain_invoke_config,
+    get_langchain_callback,
+)
 
 
 _MULTI_BLANK_LINES = re.compile(r"\n{3,}")
@@ -37,9 +40,7 @@ def _build_chat_client_from_env(
     # 最大输出长度（不配置则交给模型默认）
     max_tokens_env = os.getenv("CHAT_MAX_TOKENS", "").strip()
     max_tokens = int(max_tokens_env) if max_tokens_env else None
-    _ = session_id
-    _ = callbacks
-    llm = build_default_chat_llm()
+    llm = build_default_chat_llm(session_id=session_id, callbacks=callbacks)
     if llm is None:
         return None
     model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "unknown")
@@ -70,6 +71,18 @@ def _extract_ai_content(message: Any) -> str:
                     chunks.append(part)
             return "\n".join(chunks).strip()
     return str(getattr(message, "content", "") or "").strip()
+
+
+def _invoke_llm_with_session_config(llm: Any, prompt: str, session_id: str | None) -> Any:
+    """调用 llm.invoke，并注入统一 session metadata。"""
+    invoke_config = build_langchain_invoke_config(session_id=session_id)
+    if invoke_config is None:
+        return llm.invoke(prompt)
+    try:
+        return llm.invoke(prompt, config=invoke_config)
+    except TypeError:
+        # 兼容不支持 config 形参的测试桩/旧对象
+        return llm.invoke(prompt)
 
 
 def polish_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
@@ -108,7 +121,7 @@ def polish_answer_for_frontend(answer: str, session_id: str | None = None) -> st
         f"原始内容：\n{raw_limited}"
     )
     try:
-        message = llm.invoke(polish_prompt)
+        message = _invoke_llm_with_session_config(llm, polish_prompt, session_id)
         polished = _extract_ai_content(message)
     except Exception:
         polished = ""
@@ -175,14 +188,10 @@ def generate_answer_with_tools(
     }
 
     # 将回调与 session_id 传入 Agent 执行链路（Langfuse 需要 session_id 字段）
-    invoke_config = None
-    if callbacks or session_id:
-        invoke_config = {}
-        if callbacks:
-            invoke_config["callbacks"] = callbacks
-        if session_id:
-            # Langfuse v3 使用 langfuse_session_id 写入顶层 session_id
-            invoke_config["metadata"] = {"langfuse_session_id": session_id, "session_id": session_id}
+    invoke_config = build_langchain_invoke_config(
+        session_id=session_id,
+        callbacks=callbacks,
+    )
 
     try:
         result = agent.invoke(payload, config=invoke_config)

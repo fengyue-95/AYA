@@ -218,7 +218,12 @@ class ManusCycle:
             return outputs[0]
         return "\n\n".join(outputs)
 
-    def run(self, goal: str, available_tools: list[object] | None = None) -> CycleState:
+    def run(
+        self,
+        goal: str,
+        available_tools: list[object] | None = None,
+        confirmed_slots: list[str] | None = None,
+    ) -> CycleState:
         """执行一次编排任务。
 
         设计原则：
@@ -244,10 +249,28 @@ class ManusCycle:
             goal=goal,
             plan_steps=state.plan.steps,
             available_tools=available_tools,
+            confirmed_slots=confirmed_slots,
         )
         if clarification is not None and clarification.needs_input:
             state.status = CycleStatus.NEEDS_USER_INPUT
             state.failure_reason = format_clarification_message(clarification)
+            slots = [str(item).strip() for item in clarification.missing_slots if str(item).strip()]
+            if not slots:
+                slots = [
+                    str(item.slot).strip()
+                    for item in clarification.questions
+                    if str(item.slot).strip()
+                ]
+            # 去重后写入状态，供上层恢复时复用。
+            dedup_slots: list[str] = []
+            seen_slots: set[str] = set()
+            for slot in slots:
+                if slot in seen_slots:
+                    continue
+                seen_slots.add(slot)
+                dedup_slots.append(slot)
+            state.awaiting_slots = dedup_slots
+            state.clarification_questions = clarification.to_payload().get("questions", [])
             self._emit(
                 "clarification.requested",
                 clarification.to_payload(),
@@ -553,6 +576,8 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
         "round_index": state.round_index,
         "completed_steps": state.completed_steps,
         "replan_count": state.replan_count,
+        "awaiting_slots": list(state.awaiting_slots),
+        "clarification_questions": list(state.clarification_questions),
         "replan_history": [
             {
                 "round_index": item.round_index,
@@ -575,6 +600,7 @@ def run_cycle(
     available_tools: list[object] | None = None,
     event_sink: CycleEventSink | None = None,
     cancel_event: Event | None = None,
+    confirmed_slots: list[str] | None = None,
 ) -> CycleState:
     """便捷调用入口。
 
@@ -588,4 +614,8 @@ def run_cycle(
         event_sink=event_sink,
         cancel_event=cancel_event,
     )
-    return cycle.run(goal, available_tools=available_tools)
+    return cycle.run(
+        goal,
+        available_tools=available_tools,
+        confirmed_slots=confirmed_slots,
+    )

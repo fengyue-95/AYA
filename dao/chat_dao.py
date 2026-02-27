@@ -208,3 +208,18 @@ class ChatMessagesDAO:
     @staticmethod
     def create_many(session: Session, items: Iterable[ChatMessage]) -> None:
         session.add_all(list(items))
+
+    @staticmethod
+    def list_by_session_id(
+        session: Session,
+        session_id: str,
+        limit: int = 200,
+    ) -> list[ChatMessage]:
+        """按会话查询消息列表（时间正序）。"""
+        stmt = (
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.message_id.asc())
+            .limit(limit)
+        )
+        return list(session.execute(stmt).scalars().all())

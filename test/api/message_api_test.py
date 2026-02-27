@@ -104,3 +104,53 @@ def test_get_user_sessions_retries_after_lost_connection(monkeypatch) -> None:
     result = message_api.get_user_sessions(user_id=19950617, limit=20)
     assert result.total == 1
     assert result.sessions[0].session_id == "s-ok"
+
+
+def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
+    rows = [
+        SimpleNamespace(
+            role="user",
+            content="你好",
+            created_at=datetime(2026, 2, 26, 10, 0, 0),
+        ),
+        SimpleNamespace(
+            role="assistant",
+            content="你好，我可以帮你规划行程",
+            created_at=datetime(2026, 2, 26, 10, 0, 1),
+        ),
+    ]
+    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
+    monkeypatch.setattr(
+        message_api.ChatSessionsDAO,
+        "get_by_session_id",
+        lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="19950617", status=1),
+    )
+    monkeypatch.setattr(
+        message_api.ChatMessagesDAO,
+        "list_by_session_id",
+        lambda **_kwargs: rows,
+    )
+
+    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    assert result.session_id == "s-1"
+    assert result.total == 2
+    assert result.messages[0].role == "user"
+    assert result.messages[1].role == "assistant"
+
+
+def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:
+    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
+    monkeypatch.setattr(
+        message_api.ChatSessionsDAO,
+        "get_by_session_id",
+        lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="other", status=1),
+    )
+    monkeypatch.setattr(
+        message_api.ChatMessagesDAO,
+        "list_by_session_id",
+        lambda **_kwargs: [SimpleNamespace(role="user", content="should not return", created_at=None)],
+    )
+
+    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    assert result.total == 0
+    assert result.messages == []

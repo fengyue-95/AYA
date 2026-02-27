@@ -13,7 +13,13 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
-from service.chat.chat import handle_chat
+from api.manus_run_store import (
+    load_run_events_after,
+    load_run_meta,
+    persist_run_event,
+    persist_run_init,
+)
+from service.chat.chat import SessionBusyError, handle_chat
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -139,6 +145,8 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
                 code = str((payload or {}).get("code") or "").upper()
                 record.status = "cancelled" if code == "CANCELLED" else "failed"
         subscribers = list(record.subscribers)
+        status_snapshot = record.status
+        terminal_snapshot = bool(record.terminal_emitted)
         await _cleanup_runs_locked()
 
     for queue in subscribers:
@@ -146,6 +154,12 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
             queue.put_nowait(envelope)
         except Exception:
             continue
+    await asyncio.to_thread(
+        persist_run_event,
+        envelope,
+        status=status_snapshot,
+        terminal_emitted=terminal_snapshot,
+    )
 
 
 async def _detach_subscriber(run_id: str, queue: asyncio.Queue) -> None:
@@ -173,6 +187,33 @@ async def _attach_and_replay(
     return record, queue, replay
 
 
+async def _find_active_run_by_session(session_id: str) -> str | None:
+    """查找同 session 的活动 run（终态以外）。"""
+    target = str(session_id or "").strip()
+    if not target:
+        return None
+    async with _RUNS_LOCK:
+        for run_id, record in _RUNS.items():
+            if record.session_id == target and not record.terminal_emitted:
+                return run_id
+    return None
+
+
+async def _load_resume_events_from_store(
+    run_id: str,
+    last_seq: int,
+) -> tuple[list[dict[str, Any]], str]:
+    """内存 run 不存在时，尝试从 Redis 回放历史事件。"""
+    meta = await asyncio.to_thread(load_run_meta, run_id)
+    replay = await asyncio.to_thread(load_run_events_after, run_id, last_seq)
+    if meta is None and not replay:
+        return [], "unknown"
+    session_id = str(getattr(meta, "session_id", "") or "unknown")
+    if session_id == "unknown" and replay:
+        session_id = str((replay[-1] or {}).get("session_id") or "unknown")
+    return replay, session_id
+
+
 async def _build_run(
     req: RunStartRequest,
     loop: asyncio.AbstractEventLoop,
@@ -185,8 +226,12 @@ async def _build_run(
         messages=[msg.model_dump() for msg in req.messages],
     )
     async with _RUNS_LOCK:
+        for item in _RUNS.values():
+            if item.session_id == req.session_id and not item.terminal_emitted:
+                raise SessionBusyError(f"session {req.session_id} already has running task")
         _RUNS[run_id] = record
         await _cleanup_runs_locked()
+    await asyncio.to_thread(persist_run_init, run_id, req.session_id, req.user_id)
 
     async def _worker() -> None:
         passthrough_blocklist = {"run.completed", "run.error"}
@@ -213,6 +258,13 @@ async def _build_run(
                 record.cancel_event,
                 req.force_new_intent,
             )
+        except SessionBusyError as exc:
+            await _publish_event(
+                run_id,
+                "run.error",
+                {"code": "SESSION_BUSY", "message": str(exc)},
+            )
+            return
         except Exception as exc:
             logger.exception("manus run failed: run_id=%s err=%s", run_id, exc)
             await _publish_event(
@@ -283,6 +335,23 @@ async def ws_manus_run(ws: WebSocket) -> None:
 
         if packet_type == "run.start":
             req = RunStartRequest(**first_packet)
+            busy_run_id = await _find_active_run_by_session(req.session_id)
+            if busy_run_id:
+                await ws.send_json(
+                    {
+                        "type": "run.error",
+                        "run_id": "unknown",
+                        "session_id": req.session_id,
+                        "seq": 0,
+                        "ts": _now_iso(),
+                        "payload": {
+                            "code": "SESSION_BUSY",
+                            "message": f"session {req.session_id} already has running task",
+                            "busy_run_id": busy_run_id,
+                        },
+                    }
+                )
+                return
             record = await _build_run(req, loop)
             run_id = record.run_id
             await _publish_event(run_id, "run.accepted", {"message": "accepted"})
@@ -294,14 +363,32 @@ async def ws_manus_run(ws: WebSocket) -> None:
             run_id = req.run_id
             record, queue, replay = await _attach_and_replay(run_id, after_seq=req.last_seq)
             if record is None:
+                replay, persisted_session_id = await _load_resume_events_from_store(
+                    run_id,
+                    req.last_seq,
+                )
+                if not replay:
+                    await ws.send_json(
+                        {
+                            "type": "run.error",
+                            "run_id": run_id,
+                            "session_id": "unknown",
+                            "seq": 0,
+                            "ts": _now_iso(),
+                            "payload": {"code": "RUN_NOT_FOUND", "message": "run not found"},
+                        }
+                    )
+                    return
+                for event in replay:
+                    await ws.send_json(event)
                 await ws.send_json(
                     {
-                        "type": "run.error",
+                        "type": "run.replayed",
                         "run_id": run_id,
-                        "session_id": "unknown",
-                        "seq": 0,
+                        "session_id": persisted_session_id,
+                        "seq": int((replay[-1] or {}).get("seq") or 0),
                         "ts": _now_iso(),
-                        "payload": {"code": "RUN_NOT_FOUND", "message": "run not found"},
+                        "payload": {"count": len(replay), "source": "redis"},
                     }
                 )
                 return
@@ -369,6 +456,17 @@ async def ws_manus_run(ws: WebSocket) -> None:
         await sender_task
     except WebSocketDisconnect:
         return
+    except SessionBusyError as exc:
+        await ws.send_json(
+            {
+                "type": "run.error",
+                "run_id": run_id or "unknown",
+                "session_id": "unknown",
+                "seq": 0,
+                "ts": _now_iso(),
+                "payload": {"code": "SESSION_BUSY", "message": str(exc)},
+            }
+        )
     except ValidationError as exc:
         await ws.send_json(
             {

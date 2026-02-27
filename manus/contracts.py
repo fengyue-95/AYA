@@ -188,6 +188,8 @@ class CycleState:
     action_fingerprints: list[str] = field(default_factory=list)
     action_result_cache: dict[str, ExecutionResult] = field(default_factory=dict)
     replan_history: list[ReplanRecord] = field(default_factory=list)
+    awaiting_slots: list[str] = field(default_factory=list)
+    clarification_questions: list[dict[str, Any]] = field(default_factory=list)
     trace: list[CycleTrace] = field(default_factory=list)
     final_answer: str = ""
     failure_reason: str = ""

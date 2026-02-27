@@ -18,9 +18,14 @@ from sqlalchemy import select
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from service.common.langchain_factory import build_chat_llm
+from service.common.langfuse_integration import build_langchain_invoke_config
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
 from service.chat.store import memory_store, semantic_store
+from service.chat.store.ttl_config import (
+    get_history_ttl_seconds,
+    get_state_ttl_seconds,
+)
 from service.common.vector_search import search_global_match
 from tool.InputNormalizer import SmartInputNormalizer
 
@@ -109,7 +114,15 @@ def resolve_domain_for_chat(
             raise RuntimeError("embedding 为空")
     except Exception as exc:
         logger.warning("Embedding 服务不可用，使用 hashing 向量兜底: %s", exc)
-        embedding_dim = int(os.getenv("CHAT_EMBEDDING_DIM", "128"))
+        raw_dim = str(
+            os.getenv("CHAT_EMBEDDING_DIM", os.getenv("VECTOR_SEARCH_DIM", "768"))
+        ).strip()
+        try:
+            embedding_dim = int(raw_dim)
+        except Exception:
+            embedding_dim = 768
+        if embedding_dim <= 0:
+            embedding_dim = 768
         current_vector = _hash_embedding(normalized, dim=embedding_dim)
 
     # 5) 全局缓存强命中（Redis）与向量库 Top1（Qdrant）
@@ -233,7 +246,7 @@ def resolve_domain_for_chat(
         decay_current = float(os.getenv("CHAT_DECAY_CURRENT", "0.7"))
         decay_prev = float(os.getenv("CHAT_DECAY_PREV", "0.3"))
         decay = (decay_current, decay_prev)
-        session_ttl = int(os.getenv("CHAT_SESSION_TTL", "1800"))
+        state_ttl = get_state_ttl_seconds()
         turn_count = (state.turn_count or 0) + 1
         semantic_store.save_state(
             redis_semantic,
@@ -243,7 +256,7 @@ def resolve_domain_for_chat(
             turn_count=turn_count,
             last_route=decision.route_type,
             decay=decay,
-            ttl_seconds=session_ttl,
+            ttl_seconds=state_ttl,
         )
     except Exception as exc:
         logger.warning("写入语义轨道失败，跳过缓存更新: %s", exc)
@@ -252,9 +265,7 @@ def resolve_domain_for_chat(
     if latest_msg is not None:
         try:
             history_max = int(os.getenv("CHAT_HISTORY_MAX", "10"))
-            history_ttl = int(os.getenv("CHAT_HISTORY_TTL", "0"))
-            if history_ttl <= 0:
-                history_ttl = int(os.getenv("CHAT_SESSION_TTL", "1800"))
+            history_ttl = get_history_ttl_seconds()
             memory_store.append_message(
                 redis_memory,
                 session_id=session_id,
@@ -376,12 +387,7 @@ def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
         ]
     )
     chain = prompt | llm | StrOutputParser()
-    # Langfuse v3 需要使用 langfuse_session_id 才能写入顶层 session_id
-    config = (
-        {"metadata": {"langfuse_session_id": session_id, "session_id": session_id}}
-        if session_id
-        else None
-    )
+    config = build_langchain_invoke_config(session_id=session_id)
     content = chain.invoke({"user_prompt": user_prompt}, config=config) or ""
     candidate = _extract_domain_id(content)
     if candidate in domain_ids:

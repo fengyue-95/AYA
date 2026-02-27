@@ -81,6 +81,19 @@ type SessionTaskListResponse = {
   sessions: SessionTaskItem[];
 };
 
+type SessionMessageItem = {
+  role: string;
+  content: string;
+  created_at?: string | null;
+};
+
+type SessionMessageListResponse = {
+  session_id: string;
+  user_id: number;
+  total: number;
+  messages: SessionMessageItem[];
+};
+
 type WsEnvelope = {
   type: string;
   run_id: string;
@@ -277,7 +290,42 @@ const loadSessionTasks = async () => {
   }
 };
 
-const openTaskSession = (sessionId: string) => {
+const loadSessionMessages = async (sessionId: string) => {
+  if (!sessionId) {
+    messages.value = [];
+    return;
+  }
+  const userId = currentUserId.value ?? DEFAULT_USER_ID;
+  try {
+    const resp = await fetch(
+      `/api/messages/sessions/${sessionId}/messages?user_id=${userId}&limit=500`,
+    );
+    if (!resp.ok) {
+      throw new Error(`加载会话历史失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as SessionMessageListResponse;
+    const history = Array.isArray(data.messages) ? data.messages : [];
+    if (currentSessionId.value !== sessionId) {
+      return;
+    }
+    messages.value = history
+      .filter((item) => String(item.content ?? "").trim())
+      .map((item) => {
+        const role = String(item.role ?? "").toLowerCase();
+        const normalizedRole: ChatMessage["role"] =
+          role === "user" || role === "assistant" || role === "system" ? role : "assistant";
+        return {
+          role: normalizedRole,
+          content: String(item.content ?? ""),
+        };
+      });
+  } catch (err) {
+    console.error("加载会话历史失败", err);
+    messages.value = [];
+  }
+};
+
+const openTaskSession = async (sessionId: string) => {
   if (!sessionId || sessionId === currentSessionId.value) {
     return;
   }
@@ -287,6 +335,7 @@ const openTaskSession = (sessionId: string) => {
   stopThinkingAnimation();
   currentSessionId.value = sessionId;
   resetChatView();
+  await loadSessionMessages(sessionId);
 };
 
 const deleteTaskSession = async (sessionId: string) => {

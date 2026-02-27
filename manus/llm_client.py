@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from manus.contracts import Action, CycleState, ExecutionResult
+from manus.tool_output_summarizer import ToolOutputSummarizer
 
 
 def _normalize_tool_name(name: str | None) -> str:
@@ -82,6 +83,8 @@ def build_chat_step_runner(
     - 每个 step 会在原始 user_prompt 基础上追加“当前步骤指令”
     """
 
+    summarizer = ToolOutputSummarizer(session_id=session_id)
+
     def _runner(action: Action, state: CycleState) -> ExecutionResult:
         """单步执行函数：把 Action 转成一次 LLM 调用。"""
         from service.chat.llm_generation import generate_answer_with_tools
@@ -142,12 +145,18 @@ def build_chat_step_runner(
                     error_type="EmptyToolOutput",
                     error_message="tool returned empty content",
                 )
+            summarized_output, summary_meta = summarizer.summarize_if_needed(
+                tool_name=str(getattr(selected_tools[0], "name", action.tool) or action.tool),
+                instruction=action.instruction,
+                raw_output=content,
+            )
             return ExecutionResult(
                 success=True,
-                output=content,
+                output=summarized_output,
                 metadata={
                     "raw_tool_output": True,
                     "raw_tool_name": getattr(selected_tools[0], "name", action.tool),
+                    **summary_meta,
                 },
             )
 

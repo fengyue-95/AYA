@@ -32,7 +32,10 @@ from langchain_community.embeddings import OllamaEmbeddings
 from service.common.langfuse_integration import get_langchain_callback
 
 
-def build_default_chat_llm() -> ChatOpenAI | None:
+def build_default_chat_llm(
+    session_id: str | None = None,
+    callbacks: list[Any] | None = None,
+) -> ChatOpenAI | None:
     """零参数默认 LLM 构建入口。
 
     统一约定：
@@ -76,8 +79,8 @@ def build_default_chat_llm() -> ChatOpenAI | None:
         base_url=base_url,
         temperature=temperature,
         max_tokens=max_tokens,
-        session_id=None,
-        callbacks=None,
+        session_id=session_id,
+        callbacks=callbacks,
     )
 
 

@@ -97,3 +97,43 @@ def test_build_chat_step_runner_keeps_all_tools_for_llm_action(monkeypatch) -> N
     result = runner(action, _build_state())
     assert result.success is True
     assert captured["tool_names"] == ["query-tickets", "maps_geo"]
+
+
+def test_build_chat_step_runner_applies_tool_summary(monkeypatch) -> None:
+    class FakeSummarizer:
+        def __init__(self, session_id=None):
+            _ = session_id
+
+        def summarize_if_needed(self, *, tool_name, instruction, raw_output):
+            _ = (tool_name, instruction, raw_output)
+            return "总结后的工具输出", {"tool_output_summary_applied": True}
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "ToolOutputSummarizer", FakeSummarizer)
+
+    class FakeTicketTool:
+        name = "query-tickets"
+        description = ""
+
+        def invoke(self, args):
+            return {"success": True, "args": args, "trains": [{"train_no": "G1"}]}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[FakeTicketTool()],
+        session_id="s-test",
+        max_rounds=2,
+    )
+    action = Action(
+        step_id="s1",
+        instruction="查询南京到杭州高铁",
+        tool="query_tickets",
+        tool_args={"from_station": "南京", "to_station": "杭州", "train_date": "2026-03-01"},
+    )
+
+    result = runner(action, _build_state())
+    assert result.success is True
+    assert result.output == "总结后的工具输出"
+    assert result.metadata.get("tool_output_summary_applied") is True

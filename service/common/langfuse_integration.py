@@ -102,6 +102,34 @@ def build_langfuse_kwargs(client: Any, session_id: str | None) -> dict[str, Any]
     return {"session_id": session_id}
 
 
+def build_langchain_session_metadata(session_id: str | None) -> dict[str, str]:
+    """构建 LangChain/Langfuse 通用会话元数据。"""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return {}
+    # Langfuse v3: langfuse_session_id 会映射为顶层 session_id
+    # 同时保留 session_id 便于业务日志侧排查。
+    return {"langfuse_session_id": sid, "session_id": sid}
+
+
+def build_langchain_invoke_config(
+    *,
+    session_id: str | None = None,
+    callbacks: list[Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """构建 LangChain invoke config（callbacks + metadata）。"""
+    config: dict[str, Any] = {}
+    if callbacks:
+        config["callbacks"] = callbacks
+    metadata = build_langchain_session_metadata(session_id)
+    if isinstance(extra_metadata, dict) and extra_metadata:
+        metadata.update(extra_metadata)
+    if metadata:
+        config["metadata"] = metadata
+    return config or None
+
+
 def log_tool_call(
     *,
     session_id: str | None,

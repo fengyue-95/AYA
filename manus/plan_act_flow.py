@@ -16,6 +16,7 @@ def run_manus_cycle(
     available_tools: list[object] | None = None,
     event_sink: CycleEventSink | None = None,
     cancel_event: Event | None = None,
+    confirmed_slots: list[str] | None = None,
 ) -> CycleState:
     """运行 manus 最小编排循环。
 
@@ -30,4 +31,5 @@ def run_manus_cycle(
         available_tools=available_tools,
         event_sink=event_sink,
         cancel_event=cancel_event,
+        confirmed_slots=confirmed_slots,
     )

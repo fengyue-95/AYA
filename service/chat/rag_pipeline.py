@@ -20,6 +20,7 @@ from algorithm.query_rewrite_keyword import rewrite_with_keyword
 from algorithm.query_rewrite_llm import rewrite_with_llm
 from service.common.embedding_provider import get_embedding
 from service.common.langchain_factory import build_chat_llm
+from service.common.langfuse_integration import build_langchain_invoke_config
 from service.common.vector_search import search_domain_knowledge, search_user_memory
 from tool.InputNormalizer import SmartInputNormalizer
 
@@ -111,11 +112,7 @@ def build_llm_rewriter_from_env(
         )
         # Langfuse v3 需要使用 metadata.langfuse_session_id 才会落到顶层 session_id
         # 同时保留 session_id 作为业务侧调试字段。
-        config = (
-            {"metadata": {"langfuse_session_id": session_id, "session_id": session_id}}
-            if session_id
-            else None
-        )
+        config = build_langchain_invoke_config(session_id=session_id)
         content = chain.invoke({"user_prompt": user_prompt}, config=config)
         return (content or "").strip()
 

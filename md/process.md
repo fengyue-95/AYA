@@ -377,3 +377,262 @@ flowchart TD
    - 增加 Pre-flight Check（时间上下文注入）
    - 增加日期/参数预检与自动纠偏
    - 增加语义失败识别（例如“日期无效”识别后自动重试）
+
+## 2026-02-25（二，昨天）
+
+昨天的重点不是新增单点功能，而是集中修 Manus 编排链路里“可运行但不稳定”的问题。以下按“问题 -> 根因 -> 处理 -> 验证”记录。
+
+**1. 会话接口不稳定（任务列表偶发空、创建失败）**
+1. 问题现象：
+   - 前端侧栏加载任务时出现 `500`；
+   - 新建会话偶发失败；
+   - 日志出现 `OperationalError(2013): Lost connection to MySQL server during query`。
+2. 根因分析：
+   - 连接池中存在失效连接，读取会话列表/写入会话时直接命中坏连接；
+   - 断连场景缺少统一自愈动作（释放引擎 + 重试）；
+   - 启动链路在部分场景下存在“DB 配置初始化早于 .env 加载”的风险。
+3. 解决办法：
+   - 在 `api/message.py`、`api/session.py` 对 `2006/2013` 断连错误增加“一次重试”；
+   - 遇到断连先调用 `dispose_engine()` 清理旧连接池，再重建连接；
+   - 明确要求运行前先加载 `.env`，避免回落到错误默认地址。
+4. 验证结果：
+   - `GET /api/messages/sessions` 不再返回 500；
+   - `POST /api/sessions` 成功率恢复；
+   - 断连后能自动恢复，不需要手动重启服务。
+
+**2. WebSocket 运行链路“无响应/断线后状态丢失”**
+1. 问题现象：
+   - 前端发送后长时间无事件；
+   - 控制台反复 `WebSocket connection failed`；
+   - 断线重连后任务进度断档，前端状态不连续。
+2. 根因分析：
+   - run 生命周期事件未完整建模（accepted/plan/step/tool/final/completed）；
+   - 缺少事件序号与历史回放能力；
+   - 前端“停止”按钮缺少与后端 run 的直接控制通道。
+3. 解决办法：
+   - 新增 `api/manus_ws.py` 的 run 生命周期编排；
+   - 每条事件带 `seq`，并缓存 run history；
+   - 新增 `run.cancel`（停止）和 `run.resume(run_id,last_seq)`（断线续传）；
+   - 终态 run 保留短时间，允许补历史。
+4. 验证结果：
+   - 发送后可稳定收到 `run.accepted -> plan.created -> ... -> run.completed/run.error`；
+   - 断线后按 `seq` 补事件，前端状态连续；
+   - 停止按钮能直接中断当前 run。
+
+**3. 工具请求与响应对不上（UI 显示错位）**
+1. 问题现象：
+   - `tool.request` 和 `tool.response` 在前端被拆成两条不对应记录；
+   - 请求是 A，响应显示在 B 的卡片里。
+2. 根因分析：
+   - 仅按轮次/tool_name 关联，碰到重试/回退时发生歧义；
+   - 缺少唯一调用标识。
+3. 解决办法：
+   - 在 `manus/executor.py` 为每次调用生成 `call_id`；
+   - `tool.request/tool.response` 都携带 `call_id + round_index + step_id`；
+   - 前端按 `call_id` 一对一归并展示。
+4. 验证结果：
+   - 请求/响应卡片稳定一一对应，重试/回退场景不再串行错位。
+
+**4. 任务结束后没有在对话区落最终回答**
+1. 问题现象：
+   - 任务进度显示“已完成”，但聊天区没有 assistant 回复；
+   - 前端出现 `assistant reply is empty`。
+2. 根因分析：
+   - 终态事件到达顺序不稳定：`run.completed` 可能早于 `assistant.final`；
+   - 前端缺少终态兜底拼装逻辑。
+3. 解决办法：
+   - 后端保证最终答案事件正常发出；
+   - 前端在终态仍无答案时，使用 `final_answer/result_summary` 生成 assistant 消息；
+   - 明确空输出时返回错误态而不是静默结束。
+4. 验证结果：
+   - 任务结束后聊天区必有最终可读回复（成功摘要或失败原因）。
+
+**5. 上下文记忆缺失（补充信息后仍反复追问）**
+1. 问题现象：
+   - 用户已补充“明天/南京/确认”等信息，系统仍继续问同类问题；
+   - 看起来像“没有把补充消息并入上下文”。
+2. 根因分析：
+   - 补充消息与普通提问未分型处理；
+   - clarifier 的缺口检查没有使用最新补充后的查询串；
+   - 缺少“已确认字段”的去重机制，导致重复追问。
+3. 解决办法：
+   - 增加补充消息类型：补充消息进入 `standalone_query` 追加链；
+   - 每轮缺口检查前读取最新聚合查询；
+   - 对已确认字段做去重与状态更新，避免二次确认循环。
+4. 验证结果：
+   - 用户补充后可继续执行后续步骤，重复追问明显减少。
+
+**6. 工具参数丢失（`tool_args={}`）**
+1. 问题现象：
+   - 首轮/纠错后执行时，日志显示 `tool_args` 变成空对象；
+   - 导致工具调用无有效参数，进而触发空结果。
+2. 根因分析：
+   - `corrector` 返回 `updated_action` 后，`cycle` 只更新了 instruction/tool，未同步写回 `step.tool_args`；
+   - 执行阶段读取到旧 step 数据。
+3. 解决办法：
+   - 在 `manus/cycle.py` 的 `decision.updated_action` 分支同步更新：
+     - `step.tool_name = updated_action.tool`
+     - `step.tool_args = updated_action.tool_args`
+   - 同时保留 action 层与 step 层一致性。
+4. 验证结果：
+   - 纠错/回退后工具参数不再丢失，执行请求体正确。
+
+**7. 空输出失败后的错误 replan 行为（仅重置，不重规划）**
+1. 问题现象：
+   - `replan` 后只是把当前步骤状态重置再跑一遍，不产生新子步骤；
+   - 重试多次仍执行同一动作。
+2. 根因分析：
+   - replan 逻辑仅做状态回滚，没有调用 `create_plan` 基于当前失败步骤重新拆解。
+3. 解决办法：
+   - 将 replan 改为：以当前失败步骤目标为输入，重新调用 planner 生成子步骤；
+   - 子步骤插入当前 cycle 流程执行；
+   - 子步骤完成后回到父步骤做复核（父步骤不提前标记 done）。
+4. 验证结果：
+   - replan 时能看到 `s1.rp1.1 / s1.rp1.2 ...` 子步骤；
+   - 子流程结束后仍会回父步骤验收，任务完成条件更准确。
+
+**8. 同参数工具重复调用（无效轮询）**
+1. 问题现象：
+   - 同一 `tool + instruction + tool_args` 在单步骤内被多次调用；
+   - 输出一直相同，浪费轮次和时间。
+2. 根因分析：
+   - 缺少 action 级别去重缓存；
+   - 纠错策略改变话术但未改变实际调用参数。
+3. 解决办法：
+   - 增加 `action fingerprint`（tool + instruction + tool_args 哈希）；
+   - 在步骤循环内命中相同 fingerprint 时走缓存结果或提前判定不可继续。
+4. 验证结果：
+   - 重复调用显著减少，单步骤耗时下降。
+
+**9. 工具输出被截断，前端看不到完整原始 JSON**
+1. 问题现象：
+   - 调用结果尾部出现 `...`，关键信息不可见；
+   - 影响评估与排障。
+2. 根因分析：
+   - 执行链路中对大文本做了截断策略；
+   - 展示层也进行了二次省略。
+3. 解决办法：
+   - 移除 executor/cycle 中对工具输出的截断；
+   - 保留原始 JSON 透传，前端仅做可视化折叠，不改原文。
+4. 验证结果：
+   - 工具请求/响应可完整查看，评估与复盘信息完整。
+
+**10. Planner 工具信息序列化报错（StructuredTool not JSON serializable）**
+1. 问题现象：
+   - 报错：`Object of type StructuredTool is not JSON serializable`；
+   - 编排失败后被降级到 single-shot。
+2. 根因分析：
+   - 将 LangChain `StructuredTool` 直接放入 JSON 序列化链路；
+   - 规划阶段与执行阶段混用了“可执行工具对象”与“可序列化工具描述”。
+3. 解决办法：
+   - 统一改为 agent/tool-calling 路径处理工具，不再把工具对象直接 JSON 化；
+   - 仅在需要展示/记录时使用可序列化描述。
+4. 验证结果：
+   - Planner/Executor 不再因 StructuredTool 序列化失败而中断。
+
+**11. Agent 调用 400（messages 内容类型错误）**
+1. 问题现象：
+   - `BadRequestError: invalid type: sequence, expected a string`。
+2. 根因分析：
+   - MCP 工具返回内容中包含 list/dict，未统一为字符串消息体；
+   - provider 在反序列化 messages 时拒绝非 string content。
+3. 解决办法：
+   - 在 `service/common/mcp_async_pool.py`、`service/common/langchain_tool_loader.py` 增加输出标准化；
+   - 统一把工具消息内容转换为可安全序列化的字符串。
+4. 验证结果：
+   - agent.invoke 稳定，不再触发该 400。
+
+**12. 任务失败后的下一条用户输入被误判为“补充消息”**
+1. 问题现象：
+   - 外层任务已失败，用户新输入却被当作旧任务补充，导致“重新规划 + 普通回复”双路径并发。
+2. 根因分析：
+   - 会话状态机缺少“失败终态隔离”；
+   - 输入路由没有根据 run 终态切断补充链。
+3. 解决办法：
+   - 任务进入失败终态后，后续用户输入按“新问题”处理；
+   - 仅在 `awaiting_user_input` 明确态才走补充链路。
+4. 验证结果：
+   - 失败后再次输入不会污染旧任务流程。
+
+**13. 运行参数配置化（但仍有默认值争议）**
+1. 本次已做：
+   - 增加并接入 `MANUS_MAX_ROUNDS/MANUS_MAX_STEP_RETRIES/MANUS_MAX_FALLBACKS_PER_STEP/MANUS_MAX_REPLANS/MANUS_LOOP_WINDOW/MANUS_DRIFT_REVIEW_INTERVAL`；
+   - `cycle` 默认走 `OrchestrationConfig.from_env()`。
+2. 当前争议点（待继续）：
+   - 目前实现仍保留代码默认值 fallback；
+   - 目标是“完全依赖 `.env`，不做兜底”。
+3. 下一步动作：
+   - 将 `runtime.py` 改为 strict env 模式（缺失/非法直接报错），并同步 `.env.example`。
+
+**14. 测试与回归**
+1. 昨天补充/更新的关键测试：
+   - `test/manus/manus_mvp_cycle_test.py`
+   - `test/manus/llm_client_test.py`
+   - `test/tool/tool_loader_test.py`
+   - `test/tool/query_tickets_real_test.py`
+2. 目的：
+   - 覆盖 replan 注入、工具消息标准化、参数处理、实时事件链路等核心风险点。
+
+**15. 昨天产出文档**
+1. `md/manus_ws_realtime_改造方案.md`：
+   - 沉淀 WS 协议、run.cancel、run.resume、事件补偿机制。
+2. `md/process.md`（本节）：
+   - 追加问题驱动的改造记录，便于后续排障和复盘。
+
+## 2026-02-26（三）
+
+今天执行了多轮对话 `P0` 的最小落地改造，重点是“补充消息准确回填 + 会话并发闸门 + 失败终态隔离 + 配置严格化”。
+
+**1. P0-1：补充消息按槽位精确回填（不再全量灌槽位）**
+1. 新增 `service/chat/store/slot_normalizer.py`：
+   - 提供槽位 canonical 归一（同义槽位合并）
+   - 提供槽位去重（按 canonical）
+   - 提供“补充文本 -> 命中槽位”匹配
+2. `service/chat/store/runtime_state.py` 改造：
+   - `awaiting_slots/asked_slots/resolved_slots` 统一 canonical 化
+   - `apply_user_supplement_to_awaiting_slots` 从“写入所有 awaiting”改为“仅写入命中槽位”
+3. `manus/clarifier.py` 改造：
+   - `confirmed_slots`、`missing_slots`、`question.slot` 全部 canonical 化后再去重/过滤
+4. 结果：
+   - 用户补“明天”只会命中日期槽位，不会误填城市槽位
+   - 同义槽位（如“发车时间/出发时间”）不会重复追问
+
+**2. P0-2：会话并发闸门（同 session 同时只跑一个任务）**
+1. `service/chat/chat.py`：
+   - 新增 `SessionBusyError`
+   - 新增会话运行锁（`_ACTIVE_SESSION_RUNS` + `Lock`）
+   - `handle_chat` 外层包裹并发闸门，保证 finally 释放
+2. `api/chat.py`：
+   - 捕获 `SessionBusyError`，返回 HTTP `409`
+3. `api/manus_ws.py`：
+   - `run.start` 前检查同 session 活跃 run，忙时返回 `run.error(code=SESSION_BUSY)`
+   - `_build_run` 内部二次检查，防竞态
+   - worker 捕获 `SessionBusyError` 并回传可识别错误码
+
+**3. P0-3：失败终态隔离（只有 needs_user_input 才走 supplement）**
+1. `service/chat/turn_goal.py`：
+   - supplement 触发条件收敛为：`runtime_status == needs_user_input && awaiting_slots 非空`
+   - 若 LLM/兜底误判为 supplement，但运行态不允许，则强制改为 `new_intent`
+2. 结果：
+   - 失败/中止后下一条输入不再误并入旧任务补充链
+
+**4. P0-4：编排参数 strict env（无代码默认兜底）**
+1. `manus/runtime.py`：
+   - `from_env()` 改为必填读取，缺失/非法/越界直接抛 `RuntimeError`
+2. `.env.example`：
+   - 补充说明：6 个编排参数为 strict 必填
+3. 结果：
+   - 配置问题前置暴露，不再“静默 fallback”
+
+**5. 测试回归**
+1. 新增测试：
+   - `test/chat/runtime_state_test.py`
+   - `test/api/chat_api_test.py`
+   - `test/manus/runtime_test.py`
+2. 更新测试：
+   - `test/chat/turn_goal_test.py`
+   - `test/manus/clarifier_test.py`
+3. 本地执行：
+   - `pytest -q test/chat/runtime_state_test.py test/chat/turn_goal_test.py test/manus/clarifier_test.py test/api/chat_api_test.py test/manus/runtime_test.py`
+   - `pytest -q test/api/message_api_test.py test/api/session_api_test.py test/manus/manus_mvp_cycle_test.py test/manus/llm_client_test.py`
+   - 结果：全部通过（15 + 19）。

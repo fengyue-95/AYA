@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 import os
+import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from threading import Event
-from typing import Callable, Sequence
+from threading import Event, Lock
+from typing import Any, Callable, Sequence
 
 from manus.contracts import CycleStatus
 from manus.cycle import build_cycle_plan_payload
@@ -29,7 +31,20 @@ from service.chat.rag_pipeline import (
     retrieve_rag_context,
 )
 from service.chat.turn_goal import merge_orchestration_goal
+from service.chat.turn_goal import TurnGoalResult
+from service.chat.turn_goal import TurnRuntimeContext
 from service.chat.store import memory_store
+from service.chat.store.runtime_state import (
+    SessionRuntimeState,
+    apply_user_supplement_to_awaiting_slots,
+    load_runtime_state,
+    save_runtime_state,
+)
+from service.chat.store.ttl_config import (
+    get_history_ttl_seconds,
+    get_runtime_ttl_seconds,
+)
+from service.chat.store.slot_normalizer import dedupe_slot_names
 from service.common.embedding_provider import get_embedding
 from service.common.redis_pool import get_redis_clients
 from service.common.langchain_tool_loader import build_langchain_toolset
@@ -41,6 +56,31 @@ ManusEventSink = Callable[[str, dict], None]
 _MEMORY_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, int(os.getenv("CHAT_MEMORY_ASYNC_WORKERS", "2")))
 )
+_ACTIVE_SESSION_LOCK = Lock()
+_ACTIVE_SESSION_RUNS: set[str] = set()
+
+
+class SessionBusyError(RuntimeError):
+    """同一会话存在并发运行中的任务。"""
+
+
+def _acquire_session_run(session_id: str) -> None:
+    """会话并发闸门：同一 session 同时仅允许一个运行。"""
+    key = str(session_id or "").strip()
+    if not key:
+        raise SessionBusyError("session_id is empty")
+    with _ACTIVE_SESSION_LOCK:
+        if key in _ACTIVE_SESSION_RUNS:
+            raise SessionBusyError(f"session {key} already has running task")
+        _ACTIVE_SESSION_RUNS.add(key)
+
+
+def _release_session_run(session_id: str) -> None:
+    key = str(session_id or "").strip()
+    if not key:
+        return
+    with _ACTIVE_SESSION_LOCK:
+        _ACTIVE_SESSION_RUNS.discard(key)
 
 
 def _persist_assistant_reply(
@@ -50,6 +90,7 @@ def _persist_assistant_reply(
     user_content: str,
     assistant_reply: str,
     decision_meta: DecisionMeta,
+    assistant_thinking: str = "",
 ) -> None:
     """将 assistant 回复异步写入 Redis List 与长期记忆库。
 
@@ -60,13 +101,21 @@ def _persist_assistant_reply(
     if not assistant_reply:
         return
 
-    # 1) 写入 Redis List（记忆轨道）：用于会话短期历史展示与 Prompt 拼接
+    # 1) 写入 Redis List（记忆轨道）：用于会话短期历史展示与 Prompt 拼接。
+    #    顺序要求：先写 assistant_thinking，再写 assistant。
     try:
         _, redis_memory = get_redis_clients()
         history_max = int(os.getenv("CHAT_HISTORY_MAX", "10"))
-        history_ttl = int(os.getenv("CHAT_HISTORY_TTL", "0"))
-        if history_ttl <= 0:
-            history_ttl = int(os.getenv("CHAT_SESSION_TTL", "1800"))
+        history_ttl = get_history_ttl_seconds()
+        if assistant_thinking.strip():
+            memory_store.append_message(
+                redis_memory,
+                session_id=session_id,
+                role="assistant_thinking",
+                content=assistant_thinking,
+                max_len=history_max,
+                ttl_seconds=history_ttl,
+            )
         memory_store.append_message(
             redis_memory,
             session_id=session_id,
@@ -132,6 +181,118 @@ def _get_latest_user_content(messages: Sequence[MessageLike]) -> str:
         messages[-1],
     )
     return getattr(latest_user, "content", "") or ""
+
+
+def _normalize_text_no_newline(value: str) -> str:
+    """移除真实/字面量换行，保持其余字符不做裁剪。"""
+    text = str(value or "")
+    # 真实换行符
+    text = text.replace("\r", " ").replace("\n", " ")
+    # 字面量换行（例如 "\\n"、"\\\\n"）
+    text = re.sub(r"\\+[nr]", " ", text)
+    return text
+
+
+def _try_parse_json_text(value: str, max_depth: int = 2) -> object | None:
+    """尽力把 JSON 文本（含二次转义文本）还原成对象。"""
+    candidate = str(value or "").strip()
+    if not candidate:
+        return None
+    parsed: object | None = None
+    for _ in range(max_depth + 1):
+        if not isinstance(candidate, str):
+            break
+        if not candidate.startswith("{") and not candidate.startswith("[") and not candidate.startswith('"'):
+            break
+        try:
+            parsed = json.loads(candidate)
+        except Exception:
+            break
+        if isinstance(parsed, str):
+            candidate = parsed.strip()
+            continue
+        return parsed
+    return parsed if not isinstance(parsed, str) else None
+
+
+def _normalize_thinking_value(value: Any) -> Any:
+    """归一化 thinking 值：去换行、尽量解析 JSON，并保持可序列化。"""
+    payload: Any = value
+    if isinstance(value, str):
+        restored = _try_parse_json_text(value)
+        if restored is not None:
+            return _normalize_thinking_value(restored)
+        return _normalize_text_no_newline(value)
+    if isinstance(payload, dict):
+        normalized: dict[str, Any] = {}
+        for key, item in payload.items():
+            normalized[str(key)] = _normalize_thinking_value(item)
+        return normalized
+    if isinstance(payload, (list, tuple, set)):
+        return [_normalize_thinking_value(item) for item in payload]
+    if isinstance(payload, (int, float, bool)) or payload is None:
+        return payload
+    return _normalize_text_no_newline(str(payload))
+
+
+def _build_assistant_thinking_payload(manus_plan_payload: dict | None) -> str:
+    """从 manus 计划执行态提取紧凑 JSON（单行、无换行）。"""
+    if not isinstance(manus_plan_payload, dict):
+        return ""
+    steps = manus_plan_payload.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return ""
+
+    normalized_steps: list[dict[str, Any]] = []
+    for idx, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            continue
+        normalized_step: dict[str, Any] = {
+            "index": idx,
+            "step_id": _normalize_text_no_newline(str(step.get("step_id", "") or "")),
+            "objective": _normalize_text_no_newline(str(step.get("objective", "") or "")),
+            "status": _normalize_text_no_newline(str(step.get("status", "") or "")),
+            "completion_criteria": _normalize_text_no_newline(
+                str(step.get("completion_criteria", "") or "")
+            ),
+            "tool_name": _normalize_text_no_newline(str(step.get("tool_name", "") or "")),
+            "tool_args": _normalize_thinking_value(step.get("tool_args", {})),
+            "result_summary": _normalize_thinking_value(step.get("result_summary", "")),
+            "last_error": _normalize_thinking_value(step.get("last_error", "")),
+        }
+        calls = step.get("calls")
+        normalized_calls: list[dict[str, Any]] = []
+        if isinstance(calls, list) and calls:
+            for call_idx, call in enumerate(calls, start=1):
+                if not isinstance(call, dict):
+                    continue
+                normalized_calls.append(
+                    {
+                        "index": call_idx,
+                        "method": _normalize_text_no_newline(str(call.get("method", "") or "")),
+                        "tool_name": _normalize_text_no_newline(
+                            str(call.get("tool_name", "") or "")
+                        ),
+                        "round_index": call.get("round_index", 0),
+                        "request": _normalize_thinking_value(call.get("request", {})),
+                        "response": _normalize_thinking_value(call.get("response", {})),
+                    }
+                )
+        normalized_step["calls"] = normalized_calls
+        normalized_steps.append(normalized_step)
+
+    thinking_payload: dict[str, Any] = {
+        "goal": _normalize_text_no_newline(str(manus_plan_payload.get("goal", "") or "")),
+        "status": _normalize_text_no_newline(str(manus_plan_payload.get("status", "") or "")),
+        "round_index": manus_plan_payload.get("round_index", 0),
+        "completed_steps": manus_plan_payload.get("completed_steps", 0),
+        "replan_count": manus_plan_payload.get("replan_count", 0),
+        "failure_reason": _normalize_text_no_newline(
+            str(manus_plan_payload.get("failure_reason", "") or "")
+        ),
+        "steps": normalized_steps,
+    }
+    return json.dumps(thinking_payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def _ensure_chat_session(
@@ -310,6 +471,124 @@ def _is_manus_enabled(force_enable: bool = False) -> bool:
     }
 
 
+def _load_session_runtime_state(session_id: str) -> SessionRuntimeState:
+    """读取会话运行态（失败时返回空态，不阻断主流程）。"""
+    try:
+        _, redis_text = get_redis_clients()
+        return load_runtime_state(redis_text, session_id)
+    except Exception as exc:
+        logger.warning("load runtime state failed: session_id=%s err=%s", session_id, exc)
+        return SessionRuntimeState()
+
+
+def _persist_session_runtime_state(session_id: str, state: SessionRuntimeState) -> None:
+    """写入会话运行态（失败仅告警）。"""
+    try:
+        _, redis_text = get_redis_clients()
+        ttl = get_runtime_ttl_seconds()
+        save_runtime_state(redis_text, session_id, state, ttl_seconds=ttl)
+    except Exception as exc:
+        logger.warning("save runtime state failed: session_id=%s err=%s", session_id, exc)
+
+
+def _dedupe_slots(slots: list[str]) -> list[str]:
+    return dedupe_slot_names(slots)
+
+
+def _update_runtime_state_after_run(
+    *,
+    runtime_state: SessionRuntimeState,
+    turn_goal_base: str,
+    assistant_reply: str,
+    manus_plan_payload: dict | None,
+) -> SessionRuntimeState:
+    """根据本轮结果更新会话运行态。"""
+    base_goal = str(turn_goal_base or "").strip()
+    if base_goal:
+        runtime_state.base_goal = base_goal
+
+    if isinstance(manus_plan_payload, dict):
+        status = str(manus_plan_payload.get("status") or "").strip().lower()
+        runtime_state.last_run_status = status or runtime_state.last_run_status or "idle"
+        runtime_state.conversation_mode = runtime_state.last_run_status
+        runtime_state.last_failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
+
+        awaiting_slots = manus_plan_payload.get("awaiting_slots")
+        question_rows = manus_plan_payload.get("clarification_questions")
+        merged_slots: list[str] = []
+        if isinstance(awaiting_slots, list):
+            merged_slots.extend(str(item).strip() for item in awaiting_slots if str(item).strip())
+        if isinstance(question_rows, list):
+            for row in question_rows:
+                if not isinstance(row, dict):
+                    continue
+                slot = str(row.get("slot") or "").strip()
+                if slot:
+                    merged_slots.append(slot)
+        merged_slots = _dedupe_slots(merged_slots)
+
+        if status == "needs_user_input":
+            runtime_state.awaiting_slots = merged_slots
+            runtime_state.asked_slots = _dedupe_slots(runtime_state.asked_slots + merged_slots)
+        else:
+            runtime_state.awaiting_slots = []
+            if status in {"completed"}:
+                runtime_state.last_failure_reason = ""
+    else:
+        # 非 manus 链路默认按“本轮已产出”处理，避免误保留等待态。
+        runtime_state.last_run_status = "completed" if assistant_reply.strip() else "failed"
+        runtime_state.conversation_mode = runtime_state.last_run_status
+        runtime_state.awaiting_slots = []
+        if runtime_state.last_run_status == "completed":
+            runtime_state.last_failure_reason = ""
+
+    runtime_state.normalize()
+    return runtime_state
+
+
+def _resolve_current_run_status(
+    manus_plan_payload: dict | None,
+    assistant_reply: str,
+) -> str:
+    """解析当前运行状态，用于后续运行态决策。"""
+    if isinstance(manus_plan_payload, dict):
+        status = str(manus_plan_payload.get("status") or "").strip().lower()
+        if status:
+            return status
+    return "completed" if str(assistant_reply or "").strip() else "failed"
+
+
+def _compute_next_turn_goal_base(
+    *,
+    turn_goal: TurnGoalResult,
+    manus_plan_payload: dict | None,
+    assistant_reply: str,
+) -> str:
+    """计算下一轮会话基座目标。
+
+    目标：
+    - 默认沿用旧逻辑：优先 base_goal；
+    - full_replan：切换到新的完整目标；
+    - incremental supplement：当前轮已成功（或仍在补槽）时，累计本轮补充，
+      避免多轮追加时前一轮补充丢失。
+    """
+    next_base = turn_goal.base_goal or turn_goal.orchestration_goal
+    if turn_goal.turn_type != "supplement":
+        return next_base
+
+    if turn_goal.supplement_mode == "full_replan":
+        return turn_goal.orchestration_goal or turn_goal.effective_goal or next_base
+
+    run_status = _resolve_current_run_status(manus_plan_payload, assistant_reply)
+    if (
+        turn_goal.supplement_mode == "incremental"
+        and run_status in {"completed", "needs_user_input"}
+    ):
+        return turn_goal.orchestration_goal or next_base
+
+    return next_base
+
+
 def _generate_with_manus_orchestration(
     *,
     orchestration_goal: str,
@@ -320,6 +599,7 @@ def _generate_with_manus_orchestration(
     event_sink: ManusEventSink | None = None,
     force_enable: bool = False,
     cancel_event: Event | None = None,
+    confirmed_slots: list[str] | None = None,
 ) -> tuple[str, dict | None]:
     """通过 manus MVP 循环生成回答；失败时返回空字符串并由上层回退。"""
     if not _is_manus_enabled(force_enable=force_enable):
@@ -342,6 +622,7 @@ def _generate_with_manus_orchestration(
             available_tools=runtime_tools,
             event_sink=event_sink,
             cancel_event=cancel_event,
+            confirmed_slots=confirmed_slots,
         )
         plan_payload = build_cycle_plan_payload(state)
         if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
@@ -372,7 +653,7 @@ def _generate_with_manus_orchestration(
         logger.warning("manus orchestration failed, fallback to single-shot: %s", exc)
     return "", None
 
-def handle_chat(
+def _handle_chat_impl(
     user_id: int,
     session_id: str,
     messages: Sequence[MessageLike],
@@ -391,6 +672,7 @@ def handle_chat(
     )
     # 提取最新用户消息（用于会话标题与消息落库）
     latest_user_content = _get_latest_user_content(messages)
+    runtime_state = _load_session_runtime_state(session_id)
 
     # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
     (
@@ -473,17 +755,28 @@ def handle_chat(
         standalone_query=rewrite_result.standalone_query,
         session_id=session_id,
         force_new_intent=force_new_intent,
+        runtime_context=TurnRuntimeContext(
+            last_run_status=runtime_state.last_run_status,
+            base_goal=runtime_state.base_goal,
+            awaiting_slots=list(runtime_state.awaiting_slots),
+        ),
     )
+    if turn_goal.turn_type == "supplement":
+        runtime_state.base_goal = turn_goal.base_goal
+        apply_user_supplement_to_awaiting_slots(runtime_state, latest_user_content)
     logger.info(
-        "turn merged: type=%s reason=%s orchestration_goal_len=%d",
+        "turn merged: type=%s mode=%s reason=%s mode_reason=%s orchestration_goal_len=%d effective_goal_len=%d",
         turn_goal.turn_type,
+        turn_goal.supplement_mode,
         turn_goal.reason,
+        turn_goal.mode_reason,
         len(turn_goal.orchestration_goal),
+        len(turn_goal.effective_goal),
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
     # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
     assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
-        orchestration_goal=turn_goal.orchestration_goal,
+        orchestration_goal=turn_goal.effective_goal or turn_goal.orchestration_goal,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         runtime_tools=runtime_tools,
@@ -491,6 +784,7 @@ def handle_chat(
         event_sink=manus_event_sink,
         force_enable=force_manus,
         cancel_event=manus_cancel_event,
+        confirmed_slots=list(runtime_state.resolved_slots.keys()),
     )
     if not assistant_reply:
         if runtime_tools:
@@ -503,6 +797,18 @@ def handle_chat(
         else:
             assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
     assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
+    next_turn_goal_base = _compute_next_turn_goal_base(
+        turn_goal=turn_goal,
+        manus_plan_payload=manus_plan_payload if isinstance(manus_plan_payload, dict) else None,
+        assistant_reply=assistant_reply,
+    )
+    runtime_state = _update_runtime_state_after_run(
+        runtime_state=runtime_state,
+        turn_goal_base=next_turn_goal_base,
+        assistant_reply=assistant_reply,
+        manus_plan_payload=manus_plan_payload if isinstance(manus_plan_payload, dict) else None,
+    )
+    _persist_session_runtime_state(session_id, runtime_state)
     logger.info("assistant reply generated: length=%d", len(assistant_reply))
 
     # 8) 构建决策元数据（便于观测与审计）
@@ -524,6 +830,9 @@ def handle_chat(
         standalone_query=rewrite_result.standalone_query,
         orchestration_goal=turn_goal.orchestration_goal,
         turn_type=turn_goal.turn_type,
+        supplement_mode=turn_goal.supplement_mode,
+        effective_goal=turn_goal.effective_goal,
+        mode_reason=turn_goal.mode_reason,
         hit_count=hit_count,
         max_score=max_score,
         doc_ids=doc_ids,
@@ -531,6 +840,9 @@ def handle_chat(
 
     if assistant_reply:
         try:
+            assistant_thinking = _build_assistant_thinking_payload(
+                manus_plan_payload if isinstance(manus_plan_payload, dict) else None
+            )
             # 异步写入：避免主链路在 Redis/Qdrant IO 上阻塞
             _MEMORY_EXECUTOR.submit(
                 _persist_assistant_reply,
@@ -540,6 +852,7 @@ def handle_chat(
                 latest_user_content,
                 assistant_reply,
                 decision_meta,
+                assistant_thinking,
             )
         except Exception as exc:
             logger.warning("提交异步记忆写入任务失败: %s", exc)
@@ -558,6 +871,9 @@ def handle_chat(
         standalone_query=rewrite_result.standalone_query,
         orchestration_goal=turn_goal.orchestration_goal,
         turn_type=turn_goal.turn_type,
+        supplement_mode=turn_goal.supplement_mode,
+        effective_goal=turn_goal.effective_goal,
+        mode_reason=turn_goal.mode_reason,
         rag_docs=domain_refs,
         memory_docs=memory_refs,
         domain_hint=domain_hint,
@@ -571,3 +887,30 @@ def handle_chat(
         message_count=len(messages),
         context=context,
     )
+
+
+def handle_chat(
+    user_id: int,
+    session_id: str,
+    messages: Sequence[MessageLike],
+    domain: str = "default",
+    manus_event_sink: ManusEventSink | None = None,
+    force_manus: bool = False,
+    manus_cancel_event: Event | None = None,
+    force_new_intent: bool = False,
+) -> ChatHandleResult:
+    """处理聊天请求（含会话并发闸门）。"""
+    _acquire_session_run(session_id)
+    try:
+        return _handle_chat_impl(
+            user_id=user_id,
+            session_id=session_id,
+            messages=messages,
+            domain=domain,
+            manus_event_sink=manus_event_sink,
+            force_manus=force_manus,
+            manus_cancel_event=manus_cancel_event,
+            force_new_intent=force_new_intent,
+        )
+    finally:
+        _release_session_run(session_id)

@@ -19,6 +19,19 @@ from service.chat.llm_generation import generate_answer_with_tools
 
 
 class LLMGenerationTest(unittest.TestCase):
+    def test_build_chat_client_passes_session_to_default_builder(self) -> None:
+        with patch("service.chat.llm_generation.build_default_chat_llm") as mock_builder:
+            fake_llm = object()
+            mock_builder.return_value = fake_llm
+            callback = object()
+            output = llm_generation._build_chat_client_from_env(
+                session_id="sess-123",
+                callbacks=[callback],
+            )
+        self.assertIsNotNone(output)
+        self.assertIs(output[0], fake_llm)
+        mock_builder.assert_called_once_with(session_id="sess-123", callbacks=[callback])
+
     def test_generate_answer_with_tools_fake_llm(self) -> None:
         # 使用假模型返回固定输出，避免真实网络调用
         fake_llm = FakeMessagesListChatModel(responses=[AIMessage(content="ok")])
@@ -63,7 +76,8 @@ class LLMGenerationTest(unittest.TestCase):
     def test_polish_answer_with_llm(self) -> None:
         class FakeLLM:
             @staticmethod
-            def invoke(_prompt):
+            def invoke(_prompt, config=None):
+                _ = config
                 return AIMessage(content="段落1\n\n- 条目A\n- 条目B")
 
         with (
@@ -77,7 +91,8 @@ class LLMGenerationTest(unittest.TestCase):
     def test_polish_answer_fallback_when_llm_error(self) -> None:
         class BrokenLLM:
             @staticmethod
-            def invoke(_prompt):
+            def invoke(_prompt, config=None):
+                _ = config
                 raise RuntimeError("boom")
 
         with (
@@ -87,6 +102,27 @@ class LLMGenerationTest(unittest.TestCase):
             mock_build.return_value = (BrokenLLM(), "fake", 0.0, None)
             output = llm_generation.polish_answer_for_frontend("原文\n\n\n内容")
         self.assertEqual(output, "原文\n\n内容")
+
+    def test_polish_answer_injects_langfuse_session_metadata(self) -> None:
+        class FakeLLM:
+            def __init__(self) -> None:
+                self.last_config = None
+
+            def invoke(self, _prompt, config=None):
+                self.last_config = config
+                return AIMessage(content="ok")
+
+        fake_llm = FakeLLM()
+        with (
+            patch.dict("os.environ", {"CHAT_POLISH_ENABLED": "1"}),
+            patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build,
+        ):
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            _ = llm_generation.polish_answer_for_frontend("原文", session_id="sess-777")
+        self.assertIsInstance(fake_llm.last_config, dict)
+        metadata = fake_llm.last_config.get("metadata") or {}
+        self.assertEqual(metadata.get("session_id"), "sess-777")
+        self.assertEqual(metadata.get("langfuse_session_id"), "sess-777")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,34 @@ from typing import Any, Dict, List, Optional, Sequence
 from algorithm.semantic_pull_router import VectorMatch
 
 
+def _get_vector_search_dim() -> int:
+    """读取向量检索维度配置，默认 768。"""
+    raw = str(os.getenv("VECTOR_SEARCH_DIM", "768")).strip()
+    try:
+        value = int(raw)
+    except Exception:
+        return 768
+    return value if value > 0 else 768
+
+
+def _normalize_vector_dim(vector: Sequence[float]) -> list[float]:
+    """将检索向量归一化到配置维度。
+
+    策略：
+    - 长度不足：右侧补 0
+    - 长度超出：截断到目标长度
+    """
+    target_dim = _get_vector_search_dim()
+    values = list(vector or [])
+    if not values:
+        return values
+    if len(values) == target_dim:
+        return values
+    if len(values) > target_dim:
+        return values[:target_dim]
+    return values + [0.0] * (target_dim - len(values))
+
+
 def _http_json(
     method: str,
     url: str,
@@ -74,6 +102,7 @@ def _detect_vector_name(qdrant_url: str, collection: str, headers: Dict[str, str
 
 def search_global_match(vector: Sequence[float],collection: str) -> Optional[VectorMatch]:
     """使用 Qdrant 搜索全局最相似向量（Top1）。"""
+    vector = _normalize_vector_dim(vector)
     # 向量为空时直接返回
     if not vector:
         return None
@@ -141,6 +170,7 @@ def search_domain_knowledge(
     - 强制带 domain_id 过滤，避免跨域污染
     - 返回包含 score/payload 的列表
     """
+    vector = _normalize_vector_dim(vector)
     # 向量为空直接返回，避免无意义请求
     if not vector:
         return []
@@ -208,6 +238,7 @@ def search_user_memory(
     - 强制带 domain_id + user_id 过滤
     - 返回包含 score/payload 的列表
     """
+    vector = _normalize_vector_dim(vector)
     # 向量为空直接返回
     if not vector:
         return []

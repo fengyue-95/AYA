@@ -13,20 +13,24 @@ DEFAULT_LOOP_WINDOW = 3
 DEFAULT_DRIFT_REVIEW_INTERVAL = 4
 
 
-def _get_env_int(name: str, default: int) -> int:
-    """读取整型环境变量。
+def _get_required_env_int(name: str, minimum: int) -> int:
+    """读取必填整型环境变量（严格模式）。
 
-    兜底策略：
-    - 未配置：返回 default
-    - 非法值：返回 default
+    约束：
+    - 未配置：抛出 RuntimeError
+    - 非法整型：抛出 RuntimeError
+    - 小于 minimum：抛出 RuntimeError
     """
     raw = os.getenv(name, "").strip()
     if not raw:
-        return default
+        raise RuntimeError(f"{name} is required in .env")
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
-        return default
+        raise RuntimeError(f"{name} must be an integer, got: {raw}") from None
+    if value < minimum:
+        raise RuntimeError(f"{name} must be >= {minimum}, got: {value}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -51,26 +55,12 @@ class OrchestrationConfig:
 
     @classmethod
     def from_env(cls) -> "OrchestrationConfig":
-        """从环境变量读取配置并做边界保护。"""
+        """从环境变量读取配置（严格模式，不做默认值兜底）。"""
         return cls(
-            max_rounds=max(1, _get_env_int("MANUS_MAX_ROUNDS", DEFAULT_MAX_ROUNDS)),
-            max_step_retries=max(
-                0, _get_env_int("MANUS_MAX_STEP_RETRIES", DEFAULT_MAX_STEP_RETRIES)
-            ),
-            max_fallbacks_per_step=max(
-                0,
-                _get_env_int(
-                    "MANUS_MAX_FALLBACKS_PER_STEP",
-                    DEFAULT_MAX_FALLBACKS_PER_STEP,
-                ),
-            ),
-            max_replans=max(0, _get_env_int("MANUS_MAX_REPLANS", DEFAULT_MAX_REPLANS)),
-            loop_window=max(2, _get_env_int("MANUS_LOOP_WINDOW", DEFAULT_LOOP_WINDOW)),
-            drift_review_interval=max(
-                0,
-                _get_env_int(
-                    "MANUS_DRIFT_REVIEW_INTERVAL",
-                    DEFAULT_DRIFT_REVIEW_INTERVAL,
-                ),
-            ),
+            max_rounds=_get_required_env_int("MANUS_MAX_ROUNDS", minimum=1),
+            max_step_retries=_get_required_env_int("MANUS_MAX_STEP_RETRIES", minimum=0),
+            max_fallbacks_per_step=_get_required_env_int("MANUS_MAX_FALLBACKS_PER_STEP", minimum=0),
+            max_replans=_get_required_env_int("MANUS_MAX_REPLANS", minimum=0),
+            loop_window=_get_required_env_int("MANUS_LOOP_WINDOW", minimum=2),
+            drift_review_interval=_get_required_env_int("MANUS_DRIFT_REVIEW_INTERVAL", minimum=0),
         )

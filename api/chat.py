@@ -1,11 +1,11 @@
 """聊天相关 API。"""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.entity.chat_context import ChatContext
-from service.chat.chat import handle_chat
+from service.chat.chat import SessionBusyError, handle_chat
 
 router = APIRouter()
 
@@ -49,12 +49,15 @@ class ChatResponse(BaseModel):
 @router.post("/chat", response_model=ChatResponse)
 def chat(payload: ChatRequest) -> ChatResponse:
     """接收聊天请求。"""
-    result = handle_chat(
-        payload.user_id,
-        payload.session_id,
-        payload.messages,
-        force_new_intent=payload.force_new_intent,
-    )
+    try:
+        result = handle_chat(
+            payload.user_id,
+            payload.session_id,
+            payload.messages,
+            force_new_intent=payload.force_new_intent,
+        )
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return ChatResponse(
         session_id=result.session_id,
