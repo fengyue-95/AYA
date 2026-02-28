@@ -58,6 +58,15 @@ class StepExecutor:
         self._event_sink = event_sink
         self._tool_arg_resolver = tool_arg_resolver or RuntimeToolArgResolver()
 
+    def bind_event_sink(self, event_sink: ExecutionEventSink | None) -> None:
+        """绑定/替换事件接收器。
+
+        设计目的：
+        - 允许上层编排器在构造后统一接管事件出口；
+        - 避免工具事件绕过编排层，造成事件入口分散。
+        """
+        self._event_sink = event_sink
+
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         """向上层派发执行事件（异常吞掉，避免影响主流程）。"""
         if self._event_sink is None:

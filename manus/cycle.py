@@ -46,19 +46,31 @@ class ManusCycle:
         cancel_event: Event | None = None,
     ) -> None:
         self._planner = planner or Planner()
-        self._executor = executor or StepExecutor(event_sink=event_sink)
+        self._executor = executor or StepExecutor()
         self._evaluator = evaluator or StepEvaluator()
         self._corrector = corrector or StepCorrector()
         self._config = config or OrchestrationConfig.from_env()
         self._event_sink = event_sink
         self._cancel_event = cancel_event
+        # 事件入口统一化：
+        # - 所有 cycle 事件通过 _emit 发出；
+        # - executor 内部 tool.request/tool.response 也绑定到 _emit；
+        # 这样可保证上层（WS reducer）看到的是一条统一事件流，而非多处散射出口。
+        self._executor.bind_event_sink(self._emit)
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
-        """向上层派发实时事件（失败不影响编排主流程）。"""
+        """向上层派发实时事件（失败不影响编排主流程）。
+
+        入口约束：
+        - 本类内禁止直接调用外部 sink，必须统一走 _emit；
+        - payload 非 dict 时自动兜底包装，避免上层 reducer 解析失败；
+        - 上层异常不反抛，避免阻塞编排主链路。
+        """
+        safe_payload = payload if isinstance(payload, dict) else {"value": payload}
         if self._event_sink is None:
             return
         try:
-            self._event_sink(event_type, payload)
+            self._event_sink(event_type, safe_payload)
         except Exception:
             return
 
@@ -306,7 +318,11 @@ class ManusCycle:
             step.status = StepStatus.ACTIVE
             self._emit(
                 "step.started",
-                {"step_id": step.step_id, "status": step.status.value},
+                {
+                    "step_id": step.step_id,
+                    "status": step.status.value,
+                    "round_index": state.round_index,
+                },
             )
             self._trace(
                 state,
@@ -516,6 +532,7 @@ class ManusCycle:
                     "status": state.status.value,
                     "completed_steps": state.completed_steps,
                     "total_steps": len(state.plan.steps),
+                    "final_answer": state.final_answer,
                 },
             )
         return state
@@ -608,7 +625,7 @@ def run_cycle(
     """
     planner = Planner()
     cycle = ManusCycle(
-        executor=StepExecutor(step_runner=step_runner, event_sink=event_sink),
+        executor=StepExecutor(step_runner=step_runner),
         planner=planner,
         config=config,
         event_sink=event_sink,

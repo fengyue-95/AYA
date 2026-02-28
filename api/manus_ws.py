@@ -13,12 +13,14 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
+from api.entity.manus_event_schema import RunState, RunStatus
 from api.manus_run_store import (
     load_run_events_after,
     load_run_meta,
     persist_run_event,
     persist_run_init,
 )
+from manus.state_machine import reduce_raw_event
 from service.chat.chat import SessionBusyError, handle_chat
 
 router = APIRouter()
@@ -32,16 +34,24 @@ _TERMINAL_EVENTS = {"run.completed", "run.error"}
 
 @dataclass
 class RunRecord:
-    """单个 run 的服务端状态与事件历史。"""
+    """单个 run 的服务端状态与事件历史。
+
+    字段说明：
+    - reducer_state: reducer 聚合态快照（RunState），作为统一状态真相；
+    - turn_id: 当前会话回合标识，便于多轮串联追踪；
+    - status/terminal_emitted: 向旧链路兼容的轻量镜像字段（前端和存储仍在使用）。
+    """
 
     run_id: str
     session_id: str
     user_id: int
     messages: list[dict[str, str]]
+    turn_id: str = field(default_factory=lambda: str(uuid4()))
     status: str = "running"
     seq: int = 0
     history: list[dict[str, Any]] = field(default_factory=list)
     subscribers: set[asyncio.Queue] = field(default_factory=set)
+    reducer_state: RunState | None = None
     cancel_event: Event = field(default_factory=Event)
     worker_task: asyncio.Task | None = None
     terminal_emitted: bool = False
@@ -92,6 +102,246 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _iso_from_datetime(value: datetime) -> str:
+    """将 datetime 统一转为前端使用的 ISO UTC 文本。"""
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _to_jsonable_question_rows(value: Any) -> list[dict[str, Any]]:
+    """标准化 clarification.questions 为 dict 列表。"""
+    rows: list[dict[str, Any]] = []
+    for item in list(value or []):
+        if isinstance(item, dict):
+            rows.append(dict(item))
+        elif hasattr(item, "model_dump"):
+            rows.append(dict(item.model_dump(mode="json")))
+    return rows
+
+
+def _to_jsonable_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """标准化输入消息，避免出现非字符串字段污染事件协议。"""
+    normalized: list[dict[str, str]] = []
+    for item in list(messages or []):
+        role = str((item or {}).get("role") or "")
+        content = str((item or {}).get("content") or "")
+        if not role and not content:
+            continue
+        normalized.append({"role": role, "content": content})
+    return normalized
+
+
+def _map_run_status_to_legacy(state: RunState) -> tuple[str, bool]:
+    """将 reducer 的 RunStatus 映射为当前 WS 兼容状态。"""
+    status = state.status
+    if status == RunStatus.COMPLETED:
+        return "completed", True
+    if status == RunStatus.FAILED:
+        return "failed", True
+    if status == RunStatus.ABORTED:
+        return "cancelled", True
+    if status == RunStatus.WAITING_USER:
+        return "needs_user_input", False
+    return "running", False
+
+
+def _canonical_type_and_payload(
+    event_type: str,
+    payload: dict[str, Any],
+    record: RunRecord,
+) -> tuple[str, dict[str, Any]] | None:
+    """将现有 dot 事件转换为 canonical 事件类型与 payload。
+
+    说明：
+    - 当前前端和存储仍消费 dot 事件，因此这里是“入口转换层”；
+    - reducer 只认 canonical 事件，本函数负责桥接两个协议；
+    - 返回 None 表示该事件暂不纳入 reducer（保留旧透传行为）。
+    """
+    data = payload if isinstance(payload, dict) else {}
+    if event_type == "run.accepted":
+        return (
+            "RUN_ACCEPTED",
+            {
+                "message": str(data.get("message") or "accepted"),
+                "user_id": int(record.user_id),
+                "force_new_intent": bool(data.get("force_new_intent") or False),
+                "messages": _to_jsonable_messages(record.messages),
+            },
+        )
+    if event_type == "plan.created":
+        return (
+            "PLAN_CREATED",
+            {
+                "goal": str(data.get("goal") or ""),
+                "status": str(data.get("status") or "running"),
+                "steps": list(data.get("steps") or []),
+                "round_index": int(data.get("round_index") or 0),
+                "completed_steps": int(data.get("completed_steps") or 0),
+                "replan_count": int(data.get("replan_count") or 0),
+                "failure_reason": str(data.get("failure_reason") or ""),
+                "final_answer": str(data.get("final_answer") or ""),
+                "awaiting_slots": list(data.get("awaiting_slots") or []),
+                "clarification_questions": _to_jsonable_question_rows(
+                    data.get("clarification_questions")
+                ),
+                "replan_history": list(data.get("replan_history") or []),
+            },
+        )
+    if event_type == "step.started":
+        return (
+            "STEP_STARTED",
+            {
+                "step_id": str(data.get("step_id") or ""),
+                "status": str(data.get("status") or "active"),
+                "round_index": data.get("round_index"),
+            },
+        )
+    if event_type == "tool.request":
+        return (
+            "TOOL_REQUESTED",
+            {
+                "call_id": str(data.get("call_id") or ""),
+                "step_id": str(data.get("step_id") or ""),
+                "tool_name": str(data.get("tool_name") or ""),
+                "request": dict(data.get("request") or {}),
+                "round_index": data.get("round_index"),
+            },
+        )
+    if event_type == "tool.response":
+        return (
+            "TOOL_RESPONDED",
+            {
+                "call_id": str(data.get("call_id") or ""),
+                "step_id": str(data.get("step_id") or ""),
+                "tool_name": str(data.get("tool_name") or ""),
+                "response": dict(data.get("response") or {}),
+                "round_index": data.get("round_index"),
+                "success": data.get("success"),
+                "duration_ms": data.get("duration_ms"),
+            },
+        )
+    if event_type == "step.updated":
+        return (
+            "STEP_UPDATED",
+            {
+                "step_id": str(data.get("step_id") or ""),
+                "status": str(data.get("status") or "pending"),
+                "result_summary": str(data.get("result_summary") or ""),
+                "error": str(data.get("error") or ""),
+            },
+        )
+    if event_type == "replan.applied":
+        return (
+            "REPLAN_APPLIED",
+            {
+                "replaced_step_id": str(data.get("replaced_step_id") or ""),
+                "new_step_ids": list(data.get("new_step_ids") or []),
+                "reason": str(data.get("reason") or ""),
+                "round_index": data.get("round_index"),
+            },
+        )
+    if event_type == "clarification.requested":
+        return (
+            "CLARIFICATION_REQUESTED",
+            {
+                "needs_input": bool(data.get("needs_input", True)),
+                "reason": str(data.get("reason") or ""),
+                "missing_slots": list(data.get("missing_slots") or []),
+                "questions": _to_jsonable_question_rows(data.get("questions")),
+            },
+        )
+    if event_type == "assistant.final":
+        return (
+            "ASSISTANT_FINAL",
+            {
+                "text": str(data.get("text") or ""),
+                "message_id": str(data.get("message_id") or "") or None,
+            },
+        )
+    if event_type == "run.completed":
+        return (
+            "RUN_COMPLETED",
+            {
+                "status": str(data.get("status") or "completed"),
+                "completed_steps": int(data.get("completed_steps") or 0),
+                "total_steps": int(data.get("total_steps") or 0),
+                "final_answer": str(data.get("final_answer") or ""),
+            },
+        )
+    if event_type == "run.error":
+        code = str(data.get("code") or "").upper()
+        if code == "CANCELLED":
+            return (
+                "RUN_CANCELLED",
+                {
+                    "code": code,
+                    "message": str(data.get("message") or "cancelled"),
+                },
+            )
+        return (
+            "RUN_FAILED",
+            {
+                "code": code or "UNKNOWN",
+                "message": str(data.get("message") or ""),
+                "detail": str(data.get("detail") or ""),
+            },
+        )
+    if event_type == "run.replayed":
+        return (
+            "RUN_REPLAYED",
+            {
+                "count": int(data.get("count") or 0),
+                "source": str(data.get("source") or ""),
+                "from_seq": data.get("from_seq"),
+                "to_seq": data.get("to_seq"),
+            },
+        )
+    if event_type == "user.supplement.received":
+        return (
+            "USER_SUPPLEMENT_RECEIVED",
+            {
+                "text": str(data.get("text") or ""),
+                "resolved_slots": list(data.get("resolved_slots") or []),
+            },
+        )
+    if event_type == "user.new_intent.received":
+        return (
+            "USER_NEW_INTENT_RECEIVED",
+            {
+                "text": str(data.get("text") or ""),
+            },
+        )
+    return None
+
+
+def _build_canonical_event(
+    record: RunRecord,
+    event_type: str,
+    payload: dict[str, Any],
+    next_seq: int,
+) -> dict[str, Any] | None:
+    """构造 reducer 所需的 canonical event。"""
+    mapped = _canonical_type_and_payload(event_type, payload, record)
+    if mapped is None:
+        return None
+    canonical_type, canonical_payload = mapped
+    ts = datetime.now(timezone.utc)
+    return {
+        "event_id": str(uuid4()),
+        "type": canonical_type,
+        "run_id": record.run_id,
+        "thread_id": record.session_id,
+        "turn_id": record.turn_id,
+        "seq": int(next_seq),
+        "ts": ts,
+        "source": "api.manus_ws",
+        "payload": canonical_payload,
+        "raw_event": {
+            "type": event_type,
+            "payload": dict(payload or {}),
+        },
+    }
+
+
 async def _cleanup_runs_locked() -> None:
     """清理过期的终态 run，避免内存增长。"""
     now = time.time()
@@ -117,36 +367,67 @@ async def _cleanup_runs_locked() -> None:
 
 
 async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) -> None:
-    """写入 run 历史并广播给订阅连接。"""
+    """写入 run 历史并广播给订阅连接。
+
+    处理链路：
+    1) 将 legacy dot 事件映射为 canonical 事件；
+    2) 交给 reducer 做合法性校验与状态迁移；
+    3) reducer 接纳后才生成 envelope、广播、持久化。
+    """
     async with _RUNS_LOCK:
         record = _RUNS.get(run_id)
         if record is None:
             return
         if record.terminal_emitted:
             return
-        record.seq += 1
+        safe_payload = payload if isinstance(payload, dict) else {"value": payload}
+        next_seq = record.seq + 1
+        canonical_event = _build_canonical_event(record, event_type, safe_payload, next_seq)
+        ts = datetime.now(timezone.utc)
+        if canonical_event is not None:
+            reduced = reduce_raw_event(record.reducer_state, canonical_event)
+            if not reduced.accepted:
+                logger.warning(
+                    "manus event rejected by reducer: run_id=%s type=%s reason=%s",
+                    run_id,
+                    event_type,
+                    reduced.reason,
+                )
+                return
+            record.reducer_state = reduced.state
+            record.seq = int(reduced.state.last_seq)
+            status_snapshot, terminal_snapshot = _map_run_status_to_legacy(reduced.state)
+            record.status = status_snapshot
+            record.terminal_emitted = terminal_snapshot
+            ts = reduced.state.updated_at
+        else:
+            # 兼容未纳入 canonical 的历史事件，保持原先透传行为。
+            record.seq = next_seq
+            status_snapshot = record.status
+            terminal_snapshot = record.terminal_emitted
+            if event_type in _TERMINAL_EVENTS:
+                terminal_snapshot = True
+                if event_type == "run.completed":
+                    status_snapshot = "completed"
+                else:
+                    code = str((safe_payload or {}).get("code") or "").upper()
+                    status_snapshot = "cancelled" if code == "CANCELLED" else "failed"
+                record.status = status_snapshot
+                record.terminal_emitted = terminal_snapshot
+
         record.updated_at = time.time()
         envelope = {
             "type": event_type,
             "run_id": run_id,
             "session_id": record.session_id,
             "seq": record.seq,
-            "ts": _now_iso(),
-            "payload": payload or {},
+            "ts": _iso_from_datetime(ts),
+            "payload": safe_payload,
         }
         record.history.append(envelope)
         if len(record.history) > _RUN_HISTORY_LIMIT:
             record.history = record.history[-_RUN_HISTORY_LIMIT:]
-        if event_type in _TERMINAL_EVENTS:
-            record.terminal_emitted = True
-            if event_type == "run.completed":
-                record.status = "completed"
-            else:
-                code = str((payload or {}).get("code") or "").upper()
-                record.status = "cancelled" if code == "CANCELLED" else "failed"
         subscribers = list(record.subscribers)
-        status_snapshot = record.status
-        terminal_snapshot = bool(record.terminal_emitted)
         await _cleanup_runs_locked()
 
     for queue in subscribers:
@@ -158,7 +439,7 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
         persist_run_event,
         envelope,
         status=status_snapshot,
-        terminal_emitted=terminal_snapshot,
+        terminal_emitted=bool(terminal_snapshot),
     )
 
 
@@ -297,15 +578,28 @@ async def _build_run(
         if final_text:
             await _publish_event(run_id, "assistant.final", {"text": final_text})
             if not record.terminal_emitted:
-                await _publish_event(
-                    run_id,
-                    "run.completed",
-                    {
-                        "status": plan_status,
-                        "completed_steps": completed_steps,
-                        "total_steps": total_steps,
-                    },
-                )
+                if plan_status.strip().lower() == "needs_user_input":
+                    # 需要用户补充信息属于本轮未闭环，终态按 run.error 收口，
+                    # 避免 reducer 在 WAITING_USER 状态下拒绝 run.completed。
+                    await _publish_event(
+                        run_id,
+                        "run.error",
+                        {
+                            "code": "NEEDS_USER_INPUT",
+                            "message": plan_reason or final_text,
+                        },
+                    )
+                else:
+                    await _publish_event(
+                        run_id,
+                        "run.completed",
+                        {
+                            "status": plan_status,
+                            "completed_steps": completed_steps,
+                            "total_steps": total_steps,
+                            "final_answer": plan_final or final_text,
+                        },
+                    )
             return
 
         if not record.terminal_emitted:
@@ -354,7 +648,14 @@ async def ws_manus_run(ws: WebSocket) -> None:
                 return
             record = await _build_run(req, loop)
             run_id = record.run_id
-            await _publish_event(run_id, "run.accepted", {"message": "accepted"})
+            await _publish_event(
+                run_id,
+                "run.accepted",
+                {
+                    "message": "accepted",
+                    "force_new_intent": bool(req.force_new_intent),
+                },
+            )
             record, queue, replay = await _attach_and_replay(run_id, after_seq=0)
             if record is None:
                 raise RuntimeError("run record disappeared")

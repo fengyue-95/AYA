@@ -45,3 +45,86 @@ def test_load_resume_events_from_store_uses_event_session_when_meta_missing(monk
     assert len(replay) == 1
     assert session_id == "s-event"
 
+
+def test_publish_event_accepts_valid_event_and_persists(monkeypatch) -> None:
+    persisted: list[dict] = []
+
+    def _fake_persist(event: dict, *, status: str, terminal_emitted: bool) -> None:
+        persisted.append(
+            {
+                "event": dict(event),
+                "status": status,
+                "terminal_emitted": terminal_emitted,
+            }
+        )
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", _fake_persist)
+
+    async def _case() -> manus_ws.RunRecord:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        run_id = "r-valid"
+        record = manus_ws.RunRecord(
+            run_id=run_id,
+            session_id="s-valid",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "你好"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[run_id] = record
+        await manus_ws._publish_event(
+            run_id,
+            "run.accepted",
+            {"message": "accepted", "force_new_intent": False},
+        )
+        return record
+
+    record = asyncio.run(_case())
+    assert record.seq == 1
+    assert record.reducer_state is not None
+    assert record.reducer_state.status.value == "accepted"
+    assert len(record.history) == 1
+    assert record.history[0]["type"] == "run.accepted"
+    assert len(persisted) == 1
+    assert persisted[0]["event"]["seq"] == 1
+
+
+def test_publish_event_rejects_invalid_transition(monkeypatch) -> None:
+    persisted: list[dict] = []
+
+    def _fake_persist(event: dict, *, status: str, terminal_emitted: bool) -> None:
+        persisted.append(
+            {
+                "event": dict(event),
+                "status": status,
+                "terminal_emitted": terminal_emitted,
+            }
+        )
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", _fake_persist)
+
+    async def _case() -> manus_ws.RunRecord:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        run_id = "r-invalid"
+        record = manus_ws.RunRecord(
+            run_id=run_id,
+            session_id="s-invalid",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "你好"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[run_id] = record
+        # 首事件直接 step.started：对 RunFSM 来说是非法转移，应该被 reducer 拒绝。
+        await manus_ws._publish_event(
+            run_id,
+            "step.started",
+            {"step_id": "s1", "status": "active", "round_index": 1},
+        )
+        return record
+
+    record = asyncio.run(_case())
+    assert record.seq == 0
+    assert record.reducer_state is None
+    assert record.history == []
+    assert persisted == []
