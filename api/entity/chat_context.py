@@ -77,6 +77,17 @@ class ManusPlanContext(BaseModel):
     steps: list[ManusPlanStepContext] = Field(default_factory=list, description="步骤列表")
 
 
+class GeneratedFileContext(BaseModel):
+    """任务执行中生成的文件。"""
+
+    session_id: str = Field(default="", description="会话 ID")
+    path: str = Field(default="", description="文件绝对路径")
+    relative_path: str = Field(default="", description="会话目录下相对路径")
+    name: str = Field(default="", description="文件名")
+    size: int = Field(default=0, description="文件大小（字节）")
+    download_url: str = Field(default="", description="下载地址")
+
+
 class ChatContext(BaseModel):
     """聊天链路上下文。"""
 
@@ -99,6 +110,7 @@ class ChatContext(BaseModel):
     memory_docs: list[dict] = Field(description="长期记忆结构化引用（TopK）")
     domain_hint: str = Field(description="领域关键词提示")
     assistant_reply: str = Field(description="LLM 最终回答")
+    generated_files: list[GeneratedFileContext] = Field(default_factory=list, description="本轮生成文件列表")
     decision_meta: DecisionMeta = Field(description="决策元数据对象")
     manus_plan: ManusPlanContext | None = Field(default=None, description="manus 计划与执行信息")
 

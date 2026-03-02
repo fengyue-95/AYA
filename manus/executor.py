@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from manus.contracts import Action, CycleState, ExecutionResult, PlanStep
 from manus.tool_arg_resolver import RuntimeToolArgResolver
+from service.common.tool_runtime_events import bind_tool_event_context
 
 StepRunner = Callable[[Action, CycleState], ExecutionResult | str]
 ExecutionEventSink = Callable[[str, dict[str, Any]], None]
@@ -86,6 +87,26 @@ class StepExecutor:
     #     if len(text) <= max_len:
     #         return text
     #     return f"{text[:max_len]}..."
+
+    @staticmethod
+    def _append_generated_file(state: CycleState, file_info: dict[str, Any]) -> None:
+        """Collect generated files and dedupe by session+relative_path/path."""
+        if not isinstance(file_info, dict):
+            return
+        path = str(file_info.get("path") or "").strip()
+        rel = str(file_info.get("relative_path") or "").strip()
+        session_id = str(file_info.get("session_id") or state.session_id or "").strip()
+        if not path and not rel:
+            return
+        signature = f"{session_id}|{rel}|{path}"
+        for index, item in enumerate(state.generated_files):
+            old_session = str(item.get("session_id") or "").strip()
+            old_rel = str(item.get("relative_path") or "").strip()
+            old_path = str(item.get("path") or "").strip()
+            if signature == f"{old_session}|{old_rel}|{old_path}":
+                state.generated_files[index] = dict(file_info)
+                return
+        state.generated_files.append(dict(file_info))
 
     def build_action(self, step: PlanStep, state: CycleState | None = None) -> Action:
         """从步骤构建原子 Action（执行期动态解析参数）。"""
@@ -167,7 +188,14 @@ class StepExecutor:
             return result
 
         try:
-            raw = self._step_runner(action, state)
+            with bind_tool_event_context(
+                emitter=self._emit,
+                step_id=action.step_id,
+                round_index=state.round_index,
+                session_id=state.session_id,
+                generated_file_sink=lambda row: self._append_generated_file(state, row),
+            ):
+                raw = self._step_runner(action, state)
             if isinstance(raw, ExecutionResult):
                 result = raw
             else:

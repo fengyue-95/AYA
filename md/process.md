@@ -636,3 +636,189 @@ flowchart TD
    - `pytest -q test/chat/runtime_state_test.py test/chat/turn_goal_test.py test/manus/clarifier_test.py test/api/chat_api_test.py test/manus/runtime_test.py`
    - `pytest -q test/api/message_api_test.py test/api/session_api_test.py test/manus/manus_mvp_cycle_test.py test/manus/llm_client_test.py`
    - 结果：全部通过（15 + 19）。
+
+## 2026-02-28（六）
+
+昨天（2026-02-28）主要完成了 AYA 与本地 Browser HITL 的端到端打通，并推进 Docker 化与前端交互改造。
+
+**1. 核心目标与完成内容**
+1. Browser 工具链整合：
+   - 在 AYA 主链路中，默认注入并优先使用 `browser_session_start/browser_session_status/browser_session_control/browser_session_result`；
+   - 工具入口统一到本地 `tool/local/browser_hitl_tool.py`，通过 `/api/browser-hitl/*` 与后端会话管理对接。
+2. Docker 运行链路梳理：
+   - 统一 `docker compose build app` + `docker compose up -d` 启动方式；
+   - app 容器内集成 Xvfb + x11vnc + noVNC，浏览器可通过 noVNC 远程可视化操作。
+3. 前端 Browser HITL 面板联调：
+   - 增加 noVNC 入口与会话状态展示；
+   - 支持“人工接管 / 恢复自动 / 停止 / 刷新状态”；
+   - 面板改为从右侧滑入，并支持主界面挤压布局；
+   - 新增侧边栏折叠按钮（隐藏/展开左侧任务栏）。
+
+**2. 主要问题、根因与处理办法**
+1. 问题：前端创建会话接口返回 `422 Unprocessable Entity`。
+   - 根因：前端请求体与后端 `sessions` 入参结构不一致，且请求路径与 Browser HITL API 不匹配。
+   - 处理：前端改为对接 `/api/browser-hitl/sessions` 及对应状态/控制接口，按后端 schema 发送与解析。
+   - 结果：会话创建恢复正常（HTTP 200）。
+2. 问题：任务执行完成后，右侧面板不弹出/结果未回传到对话区。
+   - 根因：工具输出中的 Browser 会话信息（`session_id/status/novnc_url`）未被前端稳定提取与驱动 UI 状态。
+   - 处理：统一 Browser 工具输出解析逻辑；前端收到 `tool.response` 后更新会话态并展示面板。
+   - 结果：可看到实时 noVNC 画面与会话控制按钮。
+3. 问题：右侧弹层存在上/下/右空白，浏览器区域未铺满，出现大块黑边和滚动条。
+   - 根因：弹层容器与 iframe 高宽策略不一致，且 noVNC 画布与容器比例不匹配。
+   - 处理：调整 Drawer 与 iframe 容器布局（去冗余内边距、固定可视区高度、右侧贴边）；noVNC 使用 `autoconnect=true&resize=scale&view_only=0`。
+   - 结果：展示面积明显改善；黑边问题被收敛到“远端分辨率/比例”可控范围。
+4. 问题：Browser 步骤未等待终态就被判结束，导致“任务提前完成/浏览器被中断”。
+   - 根因：`browser_session_start` 后没有持续轮询到终态（`done/failed/stopped`）再返回。
+   - 处理：在编排执行链路加入 `start -> result/status` 轮询等待机制，并提供超时与轮询间隔参数。
+   - 结果：步骤按 Browser 会话终态收敛后再进入下一步。
+5. 问题：Docker 环境下 Langfuse 无追踪、`session_id` 断链。
+   - 根因：
+     - `docker-compose.yml` 未完整透传 `LANGFUSE_*` 环境变量；
+     - `.env` 写法存在 `KEY = "VALUE"` 形式，解析不稳定；
+     - manus 规划/澄清/执行链路中部分 LLM 调用未透传 `session_id`。
+   - 处理：
+     - compose 增加 `LANGFUSE_PUBLIC_KEY/SECRET_KEY/BASE_URL/HOST`；
+     - `langfuse_integration` 增加环境值清洗与 `BASE_URL/HOST` 兼容回退；
+     - `session_id` 贯通到 `planner/clarifier/cycle/plan_act_flow/chat`。
+   - 结果：容器内可识别 Langfuse 配置，追踪与会话维度对齐。
+6. 问题：容器访问局域网 MySQL/Redis 时偶发连接丢失（`Connection closed by server` / `Lost connection`）。
+   - 根因：容器网络到局域网服务链路在长连接场景下稳定性不足，连接池复用连接可能失效。
+   - 处理：启用“失败后重连一次”策略，并补充连接池/超时参数（Redis 与 MySQL）用于稳定性调优。
+   - 结果：短时抖动下请求可自动恢复，避免整轮任务直接失败。
+
+**3. 过程决策与经验**
+1. 前后端协议冲突时，优先“前端兼容后端”而不是反向改后端，避免破坏已有 API 语义。
+2. Browser HITL 面板优先保证可用性（可见、可接管、可恢复），再做视觉细节微调。
+3. Docker 场景下追踪系统（Langfuse）问题，优先检查三件事：env 透传、env 解析格式、`session_id` 贯通。
+
+**4. 后续待办（从昨天延续）**
+1. 继续收敛 noVNC 黑边（通过动态分辨率/视口同步进一步减少留白）。
+2. 进一步限制 Planner 工具候选集合，避免在检索型步骤误选 `send_email` 等不相关工具。
+3. 持续观察局域网 MySQL/Redis 连接稳定性，必要时增加更严格的健康检查与连接回收策略。
+
+## 2026-03-01（日）
+
+昨天（2026-03-01）是一次集中排障日，核心是“任务编排稳定性 + Browser HITL 终态控制 + Docker 观测链路修复”。
+
+**1. 主要问题复盘（详细）**
+1. 问题：Browser 步骤经常提前失败，报错 `browser session is not completed yet: status=running`。
+   - 现象：
+     - 浏览器侧仍在执行，编排侧却先判失败；
+     - 任务出现“步骤未完成但流程已结束”的错觉。
+   - 根因：
+     - `browser_session_start` 之后的等待逻辑仍有超时门槛；
+     - 会话还在 `running` 时就触发失败分支。
+   - 解决办法：
+     - 改造 `manus/llm_client.py`：`start -> status/result` 持续轮询，直到 `done/failed/stopped` 再返回；
+     - 新增明确语义：`BROWSER_HITL_RESULT_TIMEOUT_SECONDS <= 0` 表示无限等待终态；
+     - 超时场景输出结构化诊断信息（等待时长、超时阈值、session_id）。
+   - 验证结果：
+     - Browser 步骤不再因为中间态 `running` 提前中断；
+     - 仅在真实终态或显式超时时收口。
+
+2. 问题：重任务被错误拆成 1 步，出现“写完文件就任务完成”。
+   - 现象：
+     - 例如“用 html 写俄罗斯方块并在本地浏览器运行”被规划成单步；
+     - 没有形成“生成代码 -> 写文件 -> 启服务 -> 浏览器验证”的闭环。
+   - 根因：
+     - Planner 对“开发+运行+验证”类复合任务缺少强制拆步规则；
+     - LLM 规划在复杂目标下倾向最短路径。
+   - 解决办法：
+     - 在 `manus/planner.py` 增加网页开发并本地运行场景的强制多步模板；
+     - 仅当满足关键词组合（html/web + build/写代码 + run/浏览器）时触发；
+     - 步骤数受 `MANUS_MAX_STEPS` 约束。
+   - 验证结果：
+     - 此类任务稳定拆为 3-4 步；
+     - 单步草率完成问题收敛。
+
+3. 问题：工具选择跑偏，出现步骤建议 `send_email` 或所有步骤都回落到 `llm`。
+   - 现象：
+     - 与当前目标无关的工具被推荐；
+     - 规划可读但执行不可落地。
+   - 根因：
+     - 工具分配兜底策略过于宽松；
+     - 对工具白名单与安全兜底约束不足。
+   - 解决办法：
+     - Planner 工具分配改为 `generate_answer_with_tools` 注入 tool_specs；
+     - 非法工具名不采纳，禁止“首工具兜底”误选高副作用工具；
+     - 在可用浏览器工具时，优先浏览器兜底而非邮件类工具。
+   - 验证结果：
+     - 无关工具误选显著降低；
+     - 步骤工具与目标一致性提升。
+
+4. 问题：前端频繁出现“请求失败，请稍后重试”，WS 日志只见 `accepted -> open -> closed`。
+   - 现象：
+     - 页面提示失败，但后端未必崩溃；
+     - 同会话下新请求可能立即被拒绝。
+   - 根因：
+     - WebSocket 首包超时/断线重连与 run 状态收口存在竞态；
+     - 同 `session_id` 并发闸门触发 `SESSION_BUSY`；
+     - 已存在 run 未终态时，新 run.start 会被拒绝。
+   - 解决办法：
+     - 保持同 session 单 run 的并发约束；
+     - 前端按 run 状态处理重连/恢复，异常时回退 HTTP；
+     - 终态收口统一由 `run.completed/run.error` 驱动，减少“假失败”提示。
+   - 验证结果：
+     - 可区分“真实失败”与“连接中断/会话繁忙”；
+     - run 事件链路更可解释。
+
+5. 问题：Docker 运行后 Langfuse 丢失，且 session 维度不连续。
+   - 现象：
+     - 本地开发可追踪，容器内无 trace 或 trace 断裂；
+     - 某些编排子链路不带 session_id。
+   - 根因：
+     - compose 未完整透传 `LANGFUSE_*`；
+     - 部分 LLM 调用链未统一传递 session_id；
+     - 环境变量格式与读取逻辑不统一。
+   - 解决办法：
+     - `docker-compose.yml` 补齐 `LANGFUSE_PUBLIC_KEY/SECRET_KEY/BASE_URL/HOST`；
+     - `session_id` 贯穿 planner/clarifier/cycle/chat；
+     - Langfuse 集成层增加环境值清洗与 `BASE_URL/HOST` 兼容。
+   - 验证结果：
+     - Docker 环境可恢复 Langfuse 可观测性；
+     - 会话维度追踪连续。
+
+6. 问题：容器访问局域网 MySQL/Redis 偶发断连（`Lost connection` / `Connection closed by server`）。
+   - 现象：
+     - 长会话执行中断，run 事件持久化失败；
+     - API 层出现短暂不可用。
+   - 根因：
+     - 局域网连接抖动 + 连接池复用失效连接；
+     - 缺少失效连接快速回收与重试。
+   - 解决办法：
+     - DAO/API 侧增加“断连后短退避重试”；
+     - 连接池失效时主动 `dispose/reconnect`；
+     - 补充 MySQL/Redis 超时与保活参数。
+   - 验证结果：
+     - 短时网络抖动下可自动恢复，任务不中断率提升。
+
+7. 问题：Browser HITL 前端面板出现黑边、空白区、滚动条、布局覆盖等体验问题。
+   - 现象：
+     - 右侧面板有上/下/右留白；
+     - noVNC 画布被压缩到底部或出现大面积黑区；
+     - 页面出现显眼滚动条。
+   - 根因：
+     - 抽屉容器与 iframe/noVNC 尺寸策略不一致；
+     - 视口缩放参数与容器高度计算冲突。
+   - 解决办法：
+     - 面板统一为右侧滑出并挤压主内容，取消覆盖式弹层；
+     - 去除多余 padding/margin，容器三边贴齐；
+     - noVNC 统一 `autoconnect=true&resize=scale&view_only=0`；
+     - 视觉层隐藏冗余滚动条并优化控制区布局。
+   - 验证结果：
+     - 交互可用性明显改善，人工接管路径稳定。
+
+**2. 配置与代码收敛结果**
+1. Docker 默认值与 `.env/.env.example` 对齐，关键参数（尤其 Browser 等待策略）避免“代码默认与运行时覆盖不一致”。
+2. Planner、Executor、WS、前端面板四条链路都完成过一轮回归，重点覆盖：
+   - 任务拆步合理性；
+   - Browser 会话终态判断；
+   - 工具选择正确性；
+   - 失败可解释性（错误码/错误信息）。
+
+**3. 昨天结束时的结论**
+1. 系统已从“能跑通 demo”进入“可持续排障和可解释运行”的阶段。
+2. 仍需持续优化的方向：
+   - 前端 WS 断线重连体验（减少用户看到“请求失败”）；
+   - Browser 步骤结果在多轮中的强一致传递（降低占位词残留风险）；
+   - 局域网数据库在长任务下的稳定性监控与阈值告警。

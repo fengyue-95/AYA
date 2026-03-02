@@ -475,7 +475,11 @@ async def _find_active_run_by_session(session_id: str) -> str | None:
         return None
     async with _RUNS_LOCK:
         for run_id, record in _RUNS.items():
-            if record.session_id == target and not record.terminal_emitted:
+            if (
+                record.session_id == target
+                and not record.terminal_emitted
+                and not record.cancel_event.is_set()
+            ):
                 return run_id
     return None
 
@@ -508,7 +512,11 @@ async def _build_run(
     )
     async with _RUNS_LOCK:
         for item in _RUNS.values():
-            if item.session_id == req.session_id and not item.terminal_emitted:
+            if (
+                item.session_id == req.session_id
+                and not item.terminal_emitted
+                and not item.cancel_event.is_set()
+            ):
                 raise SessionBusyError(f"session {req.session_id} already has running task")
         _RUNS[run_id] = record
         await _cleanup_runs_locked()

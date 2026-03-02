@@ -46,7 +46,7 @@ from service.chat.store.ttl_config import (
 )
 from service.chat.store.slot_normalizer import dedupe_slot_names
 from service.common.embedding_provider import get_embedding
-from service.common.redis_pool import get_redis_clients
+from service.common.redis_pool import get_redis_clients, reset_redis_clients
 from service.common.langchain_tool_loader import build_langchain_toolset
 from service.common.vector_search import upsert_user_memory
 
@@ -255,8 +255,6 @@ def _build_assistant_thinking_payload(manus_plan_payload: dict | None) -> str:
             "completion_criteria": _normalize_text_no_newline(
                 str(step.get("completion_criteria", "") or "")
             ),
-            "tool_name": _normalize_text_no_newline(str(step.get("tool_name", "") or "")),
-            "tool_args": _normalize_thinking_value(step.get("tool_args", {})),
             "result_summary": _normalize_thinking_value(step.get("result_summary", "")),
             "last_error": _normalize_thinking_value(step.get("last_error", "")),
         }
@@ -361,18 +359,52 @@ def _build_domain_hint(domain_id: str) -> str:
 
 def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]]:
     """组装 Prompt 相关字段（从模板中读取，必要时兜底）。"""
+    def with_browser_hitl_defaults(raw_tools: list[str]) -> list[str]:
+        enabled = os.getenv("BROWSER_HITL_TOOLS_ENABLED", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        tools = [str(item or "").strip() for item in (raw_tools or []) if str(item or "").strip()]
+        if not enabled:
+            return tools
+        defaults = [
+            "browser_session_start",
+            "browser_session_status",
+            "browser_session_control",
+            "browser_session_result",
+        ]
+        seen = set(tools)
+        for name in defaults:
+            if name in seen:
+                continue
+            tools.append(name)
+            seen.add(name)
+        return tools
+
     try:
         template = _resolve_prompt_template(domain_id)
     except Exception as exc:
         logger.warning("读取 prompt_templates 失败，使用兜底 system_prompt: %s", exc)
-        return "You are a helpful assistant.", "{{input}}", [], []
+        return (
+            "You are a helpful assistant.",
+            "{{input}}",
+            with_browser_hitl_defaults([]),
+            [],
+        )
 
     if template and template.system_prompt:
-        tools = template.tools or []
+        tools = with_browser_hitl_defaults(template.tools or [])
         mcp_servers = template.mcp_servers or []
         user_template = template.user_template or "{{input}}"
         return template.system_prompt, user_template, tools, mcp_servers
-    return "You are a helpful assistant.", "{{input}}", [], []
+    return (
+        "You are a helpful assistant.",
+        "{{input}}",
+        with_browser_hitl_defaults([]),
+        [],
+    )
 
 
 def _build_history_snapshot(messages: Sequence[MessageLike], limit: int = 5) -> list[str]:
@@ -473,22 +505,43 @@ def _is_manus_enabled(force_enable: bool = False) -> bool:
 
 def _load_session_runtime_state(session_id: str) -> SessionRuntimeState:
     """读取会话运行态（失败时返回空态，不阻断主流程）。"""
-    try:
-        _, redis_text = get_redis_clients()
-        return load_runtime_state(redis_text, session_id)
-    except Exception as exc:
-        logger.warning("load runtime state failed: session_id=%s err=%s", session_id, exc)
-        return SessionRuntimeState()
+    for attempt in range(2):
+        try:
+            _, redis_text = get_redis_clients()
+            return load_runtime_state(redis_text, session_id)
+        except Exception as exc:
+            if attempt == 0:
+                logger.warning(
+                    "load runtime state failed, reconnect and retry once: session_id=%s err=%s",
+                    session_id,
+                    exc,
+                )
+                reset_redis_clients()
+                continue
+            logger.warning("load runtime state failed: session_id=%s err=%s", session_id, exc)
+            return SessionRuntimeState()
+    return SessionRuntimeState()
 
 
 def _persist_session_runtime_state(session_id: str, state: SessionRuntimeState) -> None:
     """写入会话运行态（失败仅告警）。"""
-    try:
-        _, redis_text = get_redis_clients()
-        ttl = get_runtime_ttl_seconds()
-        save_runtime_state(redis_text, session_id, state, ttl_seconds=ttl)
-    except Exception as exc:
-        logger.warning("save runtime state failed: session_id=%s err=%s", session_id, exc)
+    for attempt in range(2):
+        try:
+            _, redis_text = get_redis_clients()
+            ttl = get_runtime_ttl_seconds()
+            save_runtime_state(redis_text, session_id, state, ttl_seconds=ttl)
+            return
+        except Exception as exc:
+            if attempt == 0:
+                logger.warning(
+                    "save runtime state failed, reconnect and retry once: session_id=%s err=%s",
+                    session_id,
+                    exc,
+                )
+                reset_redis_clients()
+                continue
+            logger.warning("save runtime state failed: session_id=%s err=%s", session_id, exc)
+            return
 
 
 def _dedupe_slots(slots: list[str]) -> list[str]:
@@ -558,6 +611,30 @@ def _resolve_current_run_status(
     return "completed" if str(assistant_reply or "").strip() else "failed"
 
 
+def _extract_generated_files(manus_plan_payload: dict | None) -> list[dict[str, Any]]:
+    """Extract generated_files from manus payload for frontend rendering."""
+    if not isinstance(manus_plan_payload, dict):
+        return []
+    rows = manus_plan_payload.get("generated_files")
+    if not isinstance(rows, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        normalized.append(
+            {
+                "session_id": str(item.get("session_id") or ""),
+                "path": str(item.get("path") or ""),
+                "relative_path": str(item.get("relative_path") or ""),
+                "name": str(item.get("name") or ""),
+                "size": int(item.get("size") or 0),
+                "download_url": str(item.get("download_url") or ""),
+            }
+        )
+    return normalized
+
+
 def _compute_next_turn_goal_base(
     *,
     turn_goal: TurnGoalResult,
@@ -623,6 +700,7 @@ def _generate_with_manus_orchestration(
             event_sink=event_sink,
             cancel_event=cancel_event,
             confirmed_slots=confirmed_slots,
+            session_id=session_id,
         )
         plan_payload = build_cycle_plan_payload(state)
         if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
@@ -878,6 +956,9 @@ def _handle_chat_impl(
         memory_docs=memory_refs,
         domain_hint=domain_hint,
         assistant_reply=assistant_reply,
+        generated_files=_extract_generated_files(
+            manus_plan_payload if isinstance(manus_plan_payload, dict) else None
+        ),
         decision_meta=decision_meta,
         manus_plan=manus_plan_payload,
     )

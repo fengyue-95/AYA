@@ -14,9 +14,12 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from service.common.redis_pool import get_redis_clients
+import redis
+
+from service.common.redis_pool import get_redis_clients, reset_redis_clients
 
 logger = logging.getLogger(__name__)
+_RETRYABLE_REDIS_ERRORS = (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -89,11 +92,25 @@ def _get_redis_text_client():
         return None
 
 
+def _redis_text_call_with_retry(fn, *, op_name: str):
+    """执行 Redis 文本客户端调用，断连时重连后重试一次。"""
+    for attempt in range(2):
+        client = _get_redis_text_client()
+        if client is None:
+            return None
+        try:
+            return fn(client)
+        except _RETRYABLE_REDIS_ERRORS as exc:
+            if attempt == 0:
+                logger.warning("%s redis connection lost, reconnect and retry once: %s", op_name, exc)
+                reset_redis_clients()
+                continue
+            logger.warning("%s redis unavailable after retry: %s", op_name, exc)
+            return None
+
+
 def persist_run_init(run_id: str, session_id: str, user_id: int, status: str = "running") -> None:
     """初始化 run 元信息。"""
-    client = _get_redis_text_client()
-    if client is None:
-        return
     now = int(time.time())
     meta = {
         "run_id": str(run_id or ""),
@@ -104,12 +121,16 @@ def persist_run_init(run_id: str, session_id: str, user_id: int, status: str = "
         "terminal_emitted": "0",
         "updated_at": str(now),
     }
-    try:
+
+    def _op(client):
         meta_key = _meta_key(run_id)
         events_key = _events_key(run_id)
         client.hset(meta_key, mapping=meta)
         client.expire(meta_key, _EVENT_RETAIN_SECONDS)
         client.expire(events_key, _EVENT_RETAIN_SECONDS)
+
+    try:
+        _redis_text_call_with_retry(_op, op_name="persist_run_init")
     except Exception as exc:
         logger.warning("persist_run_init failed: run_id=%s err=%s", run_id, exc)
 
@@ -121,9 +142,6 @@ def persist_run_event(
     terminal_emitted: bool,
 ) -> None:
     """持久化单条事件并更新 run 元信息。"""
-    client = _get_redis_text_client()
-    if client is None:
-        return
     run_id = str((envelope or {}).get("run_id") or "").strip()
     if not run_id:
         return
@@ -132,7 +150,8 @@ def persist_run_event(
     meta_key = _meta_key(run_id)
     events_key = _events_key(run_id)
     payload = json.dumps(envelope or {}, ensure_ascii=False, separators=(",", ":"))
-    try:
+
+    def _op(client):
         client.zadd(events_key, {payload: float(seq)})
         # 仅保留最近 N 条，避免无限增长。
         zsize = int(client.zcard(events_key) or 0)
@@ -152,20 +171,24 @@ def persist_run_event(
         )
         client.expire(meta_key, _EVENT_RETAIN_SECONDS)
         client.expire(events_key, _EVENT_RETAIN_SECONDS)
+
+    try:
+        _redis_text_call_with_retry(_op, op_name="persist_run_event")
     except Exception as exc:
         logger.warning("persist_run_event failed: run_id=%s seq=%s err=%s", run_id, seq, exc)
 
 
 def load_run_meta(run_id: str) -> PersistedRunMeta | None:
     """读取 run 元信息。"""
-    client = _get_redis_text_client()
-    if client is None:
-        return None
     run_id = str(run_id or "").strip()
     if not run_id:
         return None
+
+    def _op(client):
+        return client.hgetall(_meta_key(run_id)) or {}
+
     try:
-        raw = client.hgetall(_meta_key(run_id)) or {}
+        raw = _redis_text_call_with_retry(_op, op_name="load_run_meta") or {}
     except Exception as exc:
         logger.warning("load_run_meta failed: run_id=%s err=%s", run_id, exc)
         return None
@@ -189,21 +212,22 @@ def load_run_events_after(
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """读取 `seq > after_seq` 的事件列表。"""
-    client = _get_redis_text_client()
-    if client is None:
-        return []
     run_id = str(run_id or "").strip()
     if not run_id:
         return []
     max_items = _EVENT_REPLAY_LIMIT if limit is None else max(1, int(limit))
-    try:
-        raw_items = client.zrangebyscore(
+
+    def _op(client):
+        return client.zrangebyscore(
             _events_key(run_id),
             f"({int(max(0, after_seq))}",
             "+inf",
             start=0,
             num=max_items,
         )
+
+    try:
+        raw_items = _redis_text_call_with_retry(_op, op_name="load_run_events_after") or []
     except Exception as exc:
         logger.warning("load_run_events_after failed: run_id=%s after_seq=%s err=%s", run_id, after_seq, exc)
         return []

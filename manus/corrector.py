@@ -38,6 +38,24 @@ class StepCorrector:
         """
         kind = outcome.failure_kind or "unknown"
         reason = outcome.reason or result.error_message or "step failed"
+        normalized_tool = str(action.tool or "").strip().lower().replace("-", "_")
+        error_type = str(result.error_type or "").strip()
+
+        # browser_session_start 必须等到终态（done/failed/stopped）后才允许步骤结束。
+        # 因此当会话仍未终态时，不允许通过 replan 绕过浏览器步骤。
+        if normalized_tool == "browser_session_start" and error_type in {
+            "BrowserSessionNotCompleted",
+            "BrowserSessionTimeout",
+        }:
+            if step.retry_count < config.max_step_retries:
+                return CorrectionDecision(
+                    strategy=CorrectionStrategy.RETRY,
+                    reason=f"retry waiting browser terminal state: {reason}",
+                )
+            return CorrectionDecision(
+                strategy=CorrectionStrategy.ASK_USER,
+                reason=f"browser session still running, need user decision: {reason}",
+            )
 
         if kind == "explicit":
             # 1) 先尝试同策略重试（成本最低）。

@@ -10,11 +10,32 @@ import os
 from typing import Any, Dict
 
 
+def _clean_env(value: str | None) -> str:
+    """规范化环境变量文本（去空白/包裹引号）。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        text = text[1:-1].strip()
+    return text
+
+
+def _langfuse_public_key() -> str:
+    return _clean_env(os.getenv("LANGFUSE_PUBLIC_KEY"))
+
+
+def _langfuse_secret_key() -> str:
+    return _clean_env(os.getenv("LANGFUSE_SECRET_KEY"))
+
+
+def _langfuse_host() -> str:
+    # 兼容 LANGFUSE_BASE_URL / LANGFUSE_HOST 两种命名
+    return _clean_env(os.getenv("LANGFUSE_BASE_URL")) or _clean_env(os.getenv("LANGFUSE_HOST"))
+
+
 def _langfuse_enabled() -> bool:
     """判断 Langfuse 是否启用（以密钥是否存在为准）。"""
-    return bool(
-        os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")
-    )
+    return bool(_langfuse_public_key() and _langfuse_secret_key())
 
 
 _LANGFUSE_CLIENT: Any | None = None
@@ -31,9 +52,9 @@ def _get_langfuse_client() -> Any | None:
         from langfuse import Langfuse  # type: ignore
 
         _LANGFUSE_CLIENT = Langfuse(
-            public_key=os.getenv("LANGFUSE_PUBLIC_KEY"),
-            secret_key=os.getenv("LANGFUSE_SECRET_KEY"),
-            host=os.getenv("LANGFUSE_BASE_URL"),
+            public_key=_langfuse_public_key(),
+            secret_key=_langfuse_secret_key(),
+            host=_langfuse_host(),
         )
         return _LANGFUSE_CLIENT
     except Exception:

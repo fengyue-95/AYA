@@ -268,3 +268,37 @@ def test_reject_invalid_step_transition() -> None:
     assert reject.accepted is False
     assert "invalid step transition" in reject.reason
 
+
+def test_waiting_user_accepts_plan_created_and_assistant_final() -> None:
+    events = [
+        _event(type_name="RUN_ACCEPTED", seq=1, payload={"message": "accepted"}),
+        _event(
+            type_name="PLAN_CREATED",
+            seq=2,
+            payload={"goal": "缺参数任务", "status": "running", "steps": []},
+        ),
+        _event(
+            type_name="CLARIFICATION_REQUESTED",
+            seq=3,
+            payload={
+                "needs_input": True,
+                "reason": "缺少日期",
+                "missing_slots": ["date"],
+                "questions": [{"slot": "date", "question": "请提供日期", "required": True}],
+            },
+        ),
+        _event(
+            type_name="PLAN_CREATED",
+            seq=4,
+            payload={"goal": "缺参数任务", "status": "needs_user_input", "steps": []},
+        ),
+        _event(
+            type_name="ASSISTANT_FINAL",
+            seq=5,
+            payload={"text": "请先补充日期信息。"},
+        ),
+    ]
+
+    state, _ = _apply_events(events)
+    assert state.status == RunStatus.WAITING_USER
+    assert state.final_answer == "请先补充日期信息。"

@@ -38,15 +38,14 @@ class ToolLoaderTest(unittest.TestCase):
         reset_tool_caches()
 
     def test_load_local_tool_registry(self) -> None:
-        # 本地工具注册表应包含邮箱和搜索工具
+        # 本地工具注册表应包含邮箱和 browser HITL 工具
         registry = load_local_tool_registry()
         self.assertIn("send_email", registry)
         self.assertEqual(registry["send_email"].name, "send_email")
-        self.assertIn("web_search", registry)
-        self.assertIn("google_search", registry)
-        self.assertIn("duckduckgo_search", registry)
-        self.assertIn("bing_search", registry)
-        self.assertIn("baidu_search", registry)
+        self.assertIn("browser_session_start", registry)
+        self.assertIn("browser_session_status", registry)
+        self.assertIn("browser_session_control", registry)
+        self.assertIn("browser_session_result", registry)
 
     def test_load_local_tool_registry_skip_broken_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -26,6 +26,7 @@ from langchain_core.tools import StructuredTool
 
 from service.common.mcp_async_pool import get_mcp_tool_pool
 from service.common.tool_loader import MCPServerConfig, ToolSpec, load_local_tool_registry, load_mcp_registry
+from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,43 @@ def _tool_spec_to_structured_tool(spec: ToolSpec) -> StructuredTool | None:
 
     args_schema = _build_args_schema(spec.name, spec.input_schema or {})
 
+    def _is_success(raw: Any) -> bool:
+        if isinstance(raw, dict):
+            err = raw.get("error")
+            if isinstance(err, str) and err.strip():
+                return False
+        return True
+
     def _safe_handler(**kwargs: Any) -> str:
-        raw = spec.handler(**kwargs)
-        return _coerce_tool_result_text(raw)
+        started = time.perf_counter()
+        call_id = emit_tool_request(
+            spec.name,
+            {"tool_args": dict(kwargs or {})},
+        )
+        try:
+            raw = spec.handler(**kwargs)
+            text = _coerce_tool_result_text(raw)
+            emit_tool_response(
+                call_id=call_id,
+                tool_name=spec.name,
+                success=_is_success(raw),
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                response={"output": text},
+            )
+            return text
+        except Exception as exc:
+            emit_tool_response(
+                call_id=call_id,
+                tool_name=spec.name,
+                success=False,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                response={
+                    "output": "",
+                    "error_type": exc.__class__.__name__,
+                    "error_message": str(exc),
+                },
+            )
+            raise
 
     tool = StructuredTool.from_function(
         func=_safe_handler,

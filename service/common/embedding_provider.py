@@ -1,9 +1,4 @@
-"""Embedding 提供方封装（LangChain Embeddings）。
-
-优先级：
-1) 若显式指定 CHAT_EMBEDDING_PROVIDER=ollama，则使用 LangChain OllamaEmbeddings。
-2) 若显式指定 CHAT_EMBEDDING_PROVIDER=openai，则使用 LangChain OpenAIEmbeddings。
-3) 自动选择：若设置了 OLLAMA_EMBED_BASE_URL，则优先 Ollama，否则使用 OpenAI。
+"""Embedding 提供方封装（LangChain Embeddings，仅 Ollama）。
 
 异常由调用方处理（通常回退到 hashing embedding）。
 """

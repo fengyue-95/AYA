@@ -25,8 +25,6 @@ except Exception:
     pass
 
 from langchain_openai import ChatOpenAI
-from langchain_openai import OpenAIEmbeddings
-
 from langchain_community.embeddings import OllamaEmbeddings
 
 from service.common.langfuse_integration import get_langchain_callback
@@ -143,20 +141,6 @@ def resolve_chat_provider_config(
 
 
 @lru_cache(maxsize=4)
-def _build_openai_embeddings(
-    api_key: str,
-    base_url: str | None,
-    model: str,
-) -> OpenAIEmbeddings:
-    """构建并缓存 OpenAI Embeddings 客户端。"""
-    return OpenAIEmbeddings(
-        api_key=api_key,
-        base_url=base_url,
-        model=model,
-    )
-
-
-@lru_cache(maxsize=4)
 def _build_ollama_embeddings(
     base_url: str,
     model: str,
@@ -169,41 +153,18 @@ def _build_ollama_embeddings(
 
 
 def build_embeddings_from_env() -> Tuple[Any, str, str]:
-    """根据环境变量构建 LangChain Embeddings 实例。
+    """根据环境变量构建 LangChain Embeddings 实例（仅 Ollama）。
 
     返回：(embeddings, provider, model)
     """
-    provider = os.getenv("CHAT_EMBEDDING_PROVIDER", "").strip().lower()
-
     ollama_url = os.getenv("OLLAMA_EMBED_BASE_URL", "").strip()
     ollama_model = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text:latest").strip()
-
-    openai_base_url = os.getenv("EMBEDDING_BASE_URL", "").strip() or None
-    if not openai_base_url:
-        openai_base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
-    openai_api_key = os.getenv("EMBEDDING_API_KEY", "").strip()
-    if not openai_api_key:
-        openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    openai_model = os.getenv("EMBEDDING_MODEL", "").strip()
-    if not openai_model:
-        openai_model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small").strip()
-
-    if provider == "ollama" or (not provider and ollama_url):
-        if not ollama_url:
-            raise RuntimeError("OLLAMA_EMBED_BASE_URL 未配置")
-        embeddings = _build_ollama_embeddings(ollama_url, ollama_model)
-        return embeddings, "ollama", ollama_model
-
-    if provider == "openai" or not provider:
-        if not openai_api_key:
-            raise RuntimeError("OPENAI_API_KEY/EMBEDDING_API_KEY 未配置")
-        embeddings = _build_openai_embeddings(openai_api_key, openai_base_url, openai_model)
-        return embeddings, "openai", openai_model
-
-    raise RuntimeError(f"未知 embedding provider: {provider}")
+    if not ollama_url:
+        raise RuntimeError("OLLAMA_EMBED_BASE_URL 未配置")
+    embeddings = _build_ollama_embeddings(ollama_url, ollama_model)
+    return embeddings, "ollama", ollama_model
 
 
 def reset_embeddings_cache() -> None:
     """清理 Embeddings 缓存（测试场景使用）。"""
-    _build_openai_embeddings.cache_clear()
     _build_ollama_embeddings.cache_clear()

@@ -79,33 +79,29 @@ def test_mvp_cycle_handles_empty_success_with_fallback() -> None:
     assert state.plan.steps[0].fallback_count == 1
 
 
-def test_planner_returns_tool_and_args_and_executor_uses_it() -> None:
+def test_planner_outputs_steps_only_and_executor_defaults_to_llm() -> None:
     class FakeTool:
-        name = "web_search"
-        description = "search the web"
+        name = "browser_session_start"
+        description = "start browser hitl session"
 
     def fake_generator(_goal: str, _tools: list[dict[str, str]]):
         return {
             "steps": [
                 {
-                    "objective": "检索最近新闻",
-                    "completion_criteria": "返回新闻摘要",
-                    "tool": "web_search",
-                    "tool_args": {"query": "AI news"},
+                    "objective": "启动浏览器任务",
+                    "completion_criteria": "返回会话信息",
                 }
             ]
         }
 
     planner = Planner(plan_generator=fake_generator)
-    plan = planner.create_plan("帮我看新闻", available_tools=[FakeTool()])
+    plan = planner.create_plan("启动浏览器任务", available_tools=[FakeTool()])
     assert len(plan.steps) == 1
-    assert plan.steps[0].tool_name == "web_search"
-    assert plan.steps[0].tool_args == {"query": "AI news"}
 
     executor = StepExecutor(step_runner=lambda _a, _s: ExecutionResult(success=True, output="ok"))
     action = executor.build_action(plan.steps[0])
-    assert action.tool == "web_search"
-    assert action.tool_args == {"query": "AI news"}
+    assert action.tool == "llm"
+    assert action.tool_args == {}
 
 
 def test_planner_max_steps_from_env(monkeypatch) -> None:
@@ -117,20 +113,14 @@ def test_planner_max_steps_from_env(monkeypatch) -> None:
                 {
                     "objective": "step1",
                     "completion_criteria": "done1",
-                    "tool": "llm",
-                    "tool_args": {},
                 },
                 {
                     "objective": "step2",
                     "completion_criteria": "done2",
-                    "tool": "llm",
-                    "tool_args": {},
                 },
                 {
                     "objective": "step3",
                     "completion_criteria": "done3",
-                    "tool": "llm",
-                    "tool_args": {},
                 },
             ]
         }
@@ -140,54 +130,55 @@ def test_planner_max_steps_from_env(monkeypatch) -> None:
     assert len(plan.steps) == 2
 
 
-def test_planner_backfills_known_args_at_plan_time(monkeypatch) -> None:
-    class FakeTool:
-        name = "query-tickets"
-        description = "query train tickets"
+def test_planner_enforces_multistep_for_web_build_and_local_run_goal() -> None:
+    class FileWriteTool:
+        name = "file_write"
+        description = "write file"
 
-    def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
-        return '{"assignments":[{"step_id":"s1","tool_args":{"date":"2026-03-01","from_station":"南京","to_station":"杭州"}}]}'
+    class BashBackgroundTool:
+        name = "bash_background"
+        description = "run command in background"
 
-    import service.chat.llm_generation as llm_generation
-
-    monkeypatch.setattr(llm_generation, "generate_answer_with_tools", fake_generate_answer_with_tools)
+    class BrowserTool:
+        name = "browser_session_start"
+        description = "start browser hitl session"
 
     def fake_generator(_goal: str, _tools):
         return {
             "steps": [
                 {
-                    "objective": "查询车票",
-                    "completion_criteria": "返回车次信息",
-                    "tool": "query-tickets",
-                    "tool_args": {
-                        "from_station": "南京",
-                        "to_station": "杭州",
-                        "date": "待补充",
-                    },
+                    "objective": "用html写一个俄罗斯方块小游戏，并在本地浏览器中运行这个小游戏",
+                    "completion_criteria": "完成需求",
                 }
             ]
         }
 
     planner = Planner(plan_generator=fake_generator)
-    plan = planner.create_plan("查询 2026-03-01 南京到杭州高铁", available_tools=[FakeTool()])
-    assert plan.steps[0].tool_args["date"] == "2026-03-01"
-    assert plan.steps[0].tool_args["from_station"] == "南京"
-    assert plan.steps[0].tool_args["to_station"] == "杭州"
+    plan = planner.create_plan(
+        "用html写一个俄罗斯方块小游戏，并在本地浏览器中运行这个小游戏",
+        available_tools=[FileWriteTool(), BashBackgroundTool(), BrowserTool()],
+    )
+
+    assert len(plan.steps) == 4
+    assert plan.steps[0].objective
+    assert plan.steps[1].objective
+    assert plan.steps[2].objective
+    assert plan.steps[3].objective
 
 
-def test_planner_generate_plan_by_llm_prefers_agent_when_tools_present(monkeypatch) -> None:
+def test_planner_generate_plan_by_llm_does_not_inject_tool_specs(monkeypatch) -> None:
     class FakeTool:
         name = "query-tickets"
         description = "query train tickets"
 
-    captured = {"called": False, "tool_count": 0}
+    captured = {"called": False, "tool_specs_count": -1}
 
     def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
+        _ = max_rounds
         captured["called"] = True
-        captured["tool_count"] = len(tool_specs or [])
+        captured["tool_specs_count"] = len(tool_specs or [])
         return (
-            '{"steps":[{"objective":"查询车票","completion_criteria":"返回车次",'
-            '"tool":"query-tickets","tool_args":{"from_station":"南京南","to_station":"杭州东","train_date":"2026-03-01"}}]}'
+            '{"steps":[{"objective":"查询车票","completion_criteria":"返回车次"}]}'
         )
 
     import service.chat.llm_generation as llm_generation
@@ -197,7 +188,7 @@ def test_planner_generate_plan_by_llm_prefers_agent_when_tools_present(monkeypat
     planner = Planner()
     payload = planner._generate_plan_by_llm("查询南京到杭州高铁", [FakeTool()])
     assert captured["called"] is True
-    assert captured["tool_count"] == 1
+    assert captured["tool_specs_count"] == 0
     assert isinstance(payload, dict)
     steps = payload.get("steps")
     assert isinstance(steps, list) and len(steps) == 1

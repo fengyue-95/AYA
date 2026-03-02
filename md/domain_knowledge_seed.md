@@ -12,11 +12,9 @@ This document explains how to seed the domain knowledge dataset into Qdrant.
 - `QDRANT_DISTANCE` (default: `Cosine`)
 - `QDRANT_VECTOR_NAME` (optional, named vector)
 
-Embedding provider (uses existing config):
-- `CHAT_EMBEDDING_PROVIDER=ollama|openai`
-- `OLLAMA_EMBED_BASE_URL` / `OLLAMA_EMBED_MODEL`
-- `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL`
-- `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_EMBEDDING_MODEL`
+Embedding provider (Ollama only):
+- `OLLAMA_EMBED_BASE_URL` (required)
+- `OLLAMA_EMBED_MODEL` (default: `nomic-embed-text:latest`)
 
 ## Run
 ```bash

@@ -133,6 +133,7 @@ def detect_missing_info_by_llm(
     plan_steps: Sequence[PlanStep],
     available_tools: Sequence[object] | None,
     confirmed_slots: Sequence[str] | None = None,
+    session_id: str | None = None,
 ) -> ClarificationResult | None:
     """使用 LLM 判断是否缺少关键输入信息。"""
     if not _is_llm_strategy_enabled():
@@ -182,7 +183,7 @@ def detect_missing_info_by_llm(
             system_prompt="你是任务执行前的缺失信息审查器。可调用可用工具了解能力边界，但最终只输出严格 JSON。",
             user_prompt=prompt,
             tool_specs=list(available_tools or []),
-            session_id=None,
+            session_id=session_id,
             max_rounds=max(1, _safe_int_env("MANUS_CLARIFIER_TOOL_MAX_ROUNDS", default=2, minimum=1)),
         )
     except Exception:

@@ -38,8 +38,11 @@ def _build_mysql_dsn() -> str:
 @lru_cache(maxsize=1)
 def get_engine():
     """Create (or reuse) the SQLAlchemy engine."""
-    pool_recycle = int(os.getenv("MYSQL_POOL_RECYCLE", "1800"))
+    # 默认 300s 回收连接，降低拿到被服务端回收连接（2006/2013）的概率。
+    pool_recycle = int(os.getenv("MYSQL_POOL_RECYCLE", "300"))
     pool_timeout = int(os.getenv("MYSQL_POOL_TIMEOUT", "30"))
+    pool_size = int(os.getenv("MYSQL_POOL_SIZE", "5"))
+    max_overflow = int(os.getenv("MYSQL_MAX_OVERFLOW", "10"))
     connect_timeout = int(os.getenv("MYSQL_CONNECT_TIMEOUT", "10"))
     read_timeout = int(os.getenv("MYSQL_READ_TIMEOUT", "30"))
     write_timeout = int(os.getenv("MYSQL_WRITE_TIMEOUT", "30"))
@@ -48,6 +51,8 @@ def get_engine():
         pool_pre_ping=True,
         pool_recycle=pool_recycle,
         pool_timeout=pool_timeout,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         connect_args={
             "connect_timeout": connect_timeout,
             "read_timeout": read_timeout,

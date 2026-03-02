@@ -20,7 +20,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from service.common.langchain_factory import build_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
 from service.common.embedding_provider import get_embedding
-from service.common.redis_pool import get_redis_clients
+from service.common.redis_pool import get_redis_clients, reset_redis_clients
 from service.chat.store import memory_store, semantic_store
 from service.chat.store.ttl_config import (
     get_history_ttl_seconds,
@@ -97,15 +97,25 @@ def resolve_domain_for_chat(
     if not normalized:
         return domain or "general", [], None, None, "NO_CACHE", "empty_input"
 
-    # 2) 初始化 Redis 客户端
-    redis_semantic, redis_memory = get_redis_clients()
-
-    # 3) 读取当前会话语义状态（若 Redis 不可用则降级为空状态）
-    try:
-        state = semantic_store.load_state(redis_semantic, session_id)
-    except Exception as exc:
-        logger.warning("读取语义状态失败，降级为空状态: %s", exc)
-        state = semantic_store.SemanticState(None, None, None, None, None)
+    # 2) 初始化 Redis 客户端 + 读取语义状态（断连时重连后重试一次）
+    redis_semantic = None
+    redis_memory = None
+    state = semantic_store.SemanticState(None, None, None, None, None)
+    for attempt in range(2):
+        try:
+            redis_semantic, redis_memory = get_redis_clients()
+            state = semantic_store.load_state(redis_semantic, session_id)
+            break
+        except Exception as exc:
+            if attempt == 0:
+                logger.warning("读取语义状态失败，重连 Redis 后重试一次: %s", exc)
+                reset_redis_clients()
+                continue
+            logger.warning("读取语义状态失败，降级为空状态: %s", exc)
+            redis_semantic = None
+            redis_memory = None
+            state = semantic_store.SemanticState(None, None, None, None, None)
+            break
 
     # 4) 生成当前输入【最近一句话的向量】向量（优先真实 Embedding，失败则回退到 hashing）
     try:
@@ -114,9 +124,7 @@ def resolve_domain_for_chat(
             raise RuntimeError("embedding 为空")
     except Exception as exc:
         logger.warning("Embedding 服务不可用，使用 hashing 向量兜底: %s", exc)
-        raw_dim = str(
-            os.getenv("CHAT_EMBEDDING_DIM", os.getenv("VECTOR_SEARCH_DIM", "768"))
-        ).strip()
+        raw_dim = str(os.getenv("VECTOR_SEARCH_DIM", "768")).strip()
         try:
             embedding_dim = int(raw_dim)
         except Exception:
@@ -137,7 +145,7 @@ def resolve_domain_for_chat(
         # 计算全局缓存 key（基于归一化输入的 MD5）
         global_key = router.global_cache_key(normalized)
         # 从 Redis 读取全局缓存内容（可能为空）
-        global_cache = redis_memory.hgetall(global_key) or {}
+        global_cache = (redis_memory.hgetall(global_key) if redis_memory is not None else {}) or {}
         # 读取缓存里的 domain_id
         global_domain = global_cache.get("domain_id")
         # 读取缓存里的 confidence（若存在则转 float）
@@ -222,7 +230,7 @@ def resolve_domain_for_chat(
         if decision.offset >= 0.95 and decision.inertia <= 0.70:
             try:
                 global_key = router.global_cache_key(normalized)
-                existing = redis_memory.hgetall(global_key) or {}
+                existing = (redis_memory.hgetall(global_key) if redis_memory is not None else {}) or {}
                 existing_conf = None
                 if "confidence" in existing:
                     try:
@@ -230,14 +238,15 @@ def resolve_domain_for_chat(
                     except (TypeError, ValueError):
                         existing_conf = None
                 if existing_conf is None or decision.offset > existing_conf:
-                    redis_memory.hset(
-                        global_key,
-                        mapping={
-                            "domain_id": global_match.domain_id,
-                            "confidence": f"{decision.offset:.6f}",
-                        },
-                    )
-                    redis_memory.expire(global_key, 7 * 24 * 3600)
+                    if redis_memory is not None:
+                        redis_memory.hset(
+                            global_key,
+                            mapping={
+                                "domain_id": global_match.domain_id,
+                                "confidence": f"{decision.offset:.6f}",
+                            },
+                        )
+                        redis_memory.expire(global_key, 7 * 24 * 3600)
             except Exception as exc:
                 logger.warning("写入全局意图缓存失败: %s", exc)
 
@@ -248,16 +257,17 @@ def resolve_domain_for_chat(
         decay = (decay_current, decay_prev)
         state_ttl = get_state_ttl_seconds()
         turn_count = (state.turn_count or 0) + 1
-        semantic_store.save_state(
-            redis_semantic,
-            session_id,
-            current_vector=current_vector,
-            current_domain=resolved_domain_id,
-            turn_count=turn_count,
-            last_route=decision.route_type,
-            decay=decay,
-            ttl_seconds=state_ttl,
-        )
+        if redis_semantic is not None:
+            semantic_store.save_state(
+                redis_semantic,
+                session_id,
+                current_vector=current_vector,
+                current_domain=resolved_domain_id,
+                turn_count=turn_count,
+                last_route=decision.route_type,
+                decay=decay,
+                ttl_seconds=state_ttl,
+            )
     except Exception as exc:
         logger.warning("写入语义轨道失败，跳过缓存更新: %s", exc)
 
@@ -266,14 +276,15 @@ def resolve_domain_for_chat(
         try:
             history_max = int(os.getenv("CHAT_HISTORY_MAX", "10"))
             history_ttl = get_history_ttl_seconds()
-            memory_store.append_message(
-                redis_memory,
-                session_id=session_id,
-                role=latest_msg.role,
-                content=latest_msg.content,
-                max_len=history_max,
-                ttl_seconds=history_ttl,
-            )
+            if redis_memory is not None:
+                memory_store.append_message(
+                    redis_memory,
+                    session_id=session_id,
+                    role=latest_msg.role,
+                    content=latest_msg.content,
+                    max_len=history_max,
+                    ttl_seconds=history_ttl,
+                )
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)
 

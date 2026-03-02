@@ -17,7 +17,7 @@ class EmbeddingProviderTest(unittest.TestCase):
             patch("service.common.embedding_provider.build_embeddings_from_env") as mock_build,
             patch("service.common.embedding_provider.log_embedding_call") as mock_log,
         ):
-            mock_build.return_value = (FakeEmbeddings(), "openai", "fake-model")
+            mock_build.return_value = (FakeEmbeddings(), "ollama", "nomic-embed-text:latest")
             vector = get_embedding("hello", session_id="sess-1")
             self.assertEqual(vector, [0.1, 0.2])
             mock_log.assert_called()

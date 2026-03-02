@@ -7,12 +7,24 @@ const currentUserId = ref<number | null>(null);
 const creatingSession = ref(false);
 const sending = ref(false);
 const loadingTasks = ref(false);
+const sidebarCollapsed = ref(false);
 
 const DEFAULT_USER_ID = 19950617;
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
   content: string;
+  generated_files?: GeneratedFileItem[];
+  elapsed_seconds?: number;
+};
+
+type GeneratedFileItem = {
+  session_id: string;
+  path: string;
+  relative_path: string;
+  name: string;
+  size: number;
+  download_url: string;
 };
 
 type ManusCall = {
@@ -28,8 +40,6 @@ type ManusPlanStep = {
   step_id: string;
   objective: string;
   completion_criteria: string;
-  tool_name: string;
-  tool_args: Record<string, unknown>;
   status: string;
   retry_count: number;
   fallback_count: number;
@@ -64,6 +74,7 @@ type ChatResponse = {
   context?: {
     assistant_reply?: string;
     manus_plan?: ManusPlan;
+    generated_files?: GeneratedFileItem[];
   };
 };
 
@@ -79,6 +90,11 @@ type SessionTaskListResponse = {
   user_id: number;
   total: number;
   sessions: SessionTaskItem[];
+};
+
+type SessionCreateResponse = {
+  session_id: string;
+  user_id: number;
 };
 
 type SessionMessageItem = {
@@ -103,6 +119,33 @@ type WsEnvelope = {
   payload: Record<string, unknown>;
 };
 
+type BrowserHitlAction = "pause_for_human" | "resume" | "stop";
+type FilePreviewTab = "preview" | "source";
+type RightPanelMode = "none" | "browser" | "file";
+
+const BROWSER_HITL_TOOLS = new Set([
+  "browser_session_start",
+  "browser_session_status",
+  "browser_session_control",
+  "browser_session_result",
+]);
+const BROWSER_HITL_TERMINAL_STATUSES = new Set(["done", "failed", "stopped"]);
+const BROWSER_HITL_AUTO_CLOSE_DELAY_MS = 600;
+const FILE_PANEL_TOOLS = new Set(["file_write", "file_read"]);
+
+const normalizeToolName = (name: unknown): string => {
+  const raw = String(name ?? "").trim().toLowerCase();
+  if (!raw) {
+    return "";
+  }
+  return raw.replace(/-/g, "_");
+};
+
+const isBrowserHitlTool = (name: unknown): boolean => {
+  const normalized = normalizeToolName(name);
+  return normalized ? BROWSER_HITL_TOOLS.has(normalized) : false;
+};
+
 const messages = ref<ChatMessage[]>([]);
 const hasMessages = computed(() => messages.value.length > 0);
 const manusPlan = ref<ManusPlan | null>(null);
@@ -111,15 +154,36 @@ const planPanelExpanded = ref(true);
 const thinkingTick = ref(0);
 const requestVersion = ref(0);
 const sessionTasks = ref<SessionTaskItem[]>([]);
-const taskTotal = ref(0);
 const taskListScrolling = ref(false);
+const taskSectionCollapsed = ref(false);
+const taskMenuSessionId = ref<string | null>(null);
 let taskListScrollTimer: ReturnType<typeof setTimeout> | null = null;
 const wsConnection = ref<WebSocket | null>(null);
 const activeRunId = ref<string | null>(null);
 const lastReceivedSeq = ref(0);
 const cancelRequested = ref(false);
+const browserHitlVisible = ref(false);
+const browserHitlSessionId = ref("");
+const browserHitlStatus = ref("idle");
+const browserHitlNovncUrl = ref("");
+const browserHitlError = ref("");
+const browserHitlBusy = ref(false);
+const browserHitlRaw = ref<Record<string, unknown> | null>(null);
+let browserHitlAutoCloseTimer: ReturnType<typeof setTimeout> | null = null;
+const rightPanelMode = ref<RightPanelMode>("none");
+const filePreviewVisible = ref(false);
+const filePreviewPath = ref("");
+const filePreviewStatus = ref("idle");
+const filePreviewError = ref("");
+const filePreviewTab = ref<FilePreviewTab>("preview");
+const filePreviewContent = ref("");
+const filePreviewRawRequest = ref<Record<string, unknown> | null>(null);
+const filePreviewRawResponse = ref<Record<string, unknown> | null>(null);
+let filePreviewStreamTimer: ReturnType<typeof setInterval> | null = null;
+const runGeneratedFiles = ref<GeneratedFileItem[]>([]);
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
+const currentRunStartedAtMs = ref<number | null>(null);
 
 const startThinkingAnimation = () => {
   thinkingTick.value = 0;
@@ -140,6 +204,16 @@ const stopThinkingAnimation = () => {
 };
 
 const thinkingText = computed(() => `思考中${".".repeat(thinkingTick.value + 1)}`);
+const thinkingElapsedSeconds = computed(() => {
+  if (!sending.value || !currentRunStartedAtMs.value) {
+    return 0;
+  }
+  // bind computed to animation tick, so seconds refresh in realtime while running
+  const _tick = thinkingTick.value;
+  void _tick;
+  return Math.max(0, Math.floor((Date.now() - currentRunStartedAtMs.value) / 1000));
+});
+const rightPanelVisible = computed(() => browserHitlVisible.value || filePreviewVisible.value);
 const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
 const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
 const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
@@ -186,17 +260,49 @@ const latestReplanText = computed(() => {
 
 const statusLabel = (status: string) => {
   const mapping: Record<string, string> = {
+    idle: "空闲",
     pending: "待执行",
     active: "执行中",
     done: "已完成",
     failed: "失败",
     skipped: "跳过",
+    stopped: "已停止",
+    waiting_human: "人工接管中",
     completed: "已完成",
     running: "执行中",
     aborted: "已终止",
     needs_user_input: "需用户确认",
   };
   return mapping[status] || status;
+};
+
+const formatTaskClock = (raw: string | null | undefined): string => {
+  const text = String(raw ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  const dt = new Date(text);
+  if (Number.isNaN(dt.getTime())) {
+    return "";
+  }
+  return dt.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+};
+
+const taskPreviewText = (task: SessionTaskItem): string => {
+  const domain = String(task.last_domain ?? "").trim();
+  const normalizedDomain = domain.toLowerCase();
+  if (
+    domain &&
+    !["tech", "general", "default", "unknown", "other"].includes(normalizedDomain) &&
+    domain.length > 4
+  ) {
+    return domain;
+  }
+  return "";
 };
 
 const formatJson = (value: unknown) => {
@@ -211,6 +317,584 @@ const formatJson = (value: unknown) => {
   } catch {
     return String(value);
   }
+};
+
+const formatFileSize = (size: number) => {
+  const bytes = Number(size ?? 0);
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const buildDownloadUrlBySessionFile = (sessionId: string, relativePath: string) => {
+  const sid = String(sessionId ?? "").trim();
+  const rel = String(relativePath ?? "").trim();
+  if (!sid || !rel) {
+    return "";
+  }
+  return `/api/files/download?session_id=${encodeURIComponent(sid)}&path=${encodeURIComponent(rel)}`;
+};
+
+const parseSessionFilePath = (path: string): { session_id: string; relative_path: string } => {
+  const text = String(path ?? "").trim();
+  if (!text) {
+    return { session_id: "", relative_path: "" };
+  }
+  const normalized = text.replace(/\\/g, "/");
+  const marker = "/session_files/";
+  const idx = normalized.indexOf(marker);
+  if (idx < 0) {
+    return { session_id: "", relative_path: "" };
+  }
+  const tail = normalized.slice(idx + marker.length);
+  const firstSlash = tail.indexOf("/");
+  if (firstSlash < 0) {
+    return { session_id: "", relative_path: "" };
+  }
+  return {
+    session_id: tail.slice(0, firstSlash).trim(),
+    relative_path: tail.slice(firstSlash + 1).trim(),
+  };
+};
+
+const generatedFileKey = (item: GeneratedFileItem): string =>
+  `${item.session_id}|${item.relative_path}|${item.path}|${item.download_url}`;
+
+const mergeGeneratedFiles = (
+  base: GeneratedFileItem[],
+  incoming: GeneratedFileItem[],
+): GeneratedFileItem[] => {
+  if (!incoming.length) {
+    return [...base];
+  }
+  const merged = [...base];
+  const seen = new Set(merged.map((item) => generatedFileKey(item)));
+  for (const row of incoming) {
+    const key = generatedFileKey(row);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    merged.push(row);
+  }
+  return merged;
+};
+
+const inferFileTypeLabel = (name: string): string => {
+  const lower = String(name ?? "").toLowerCase();
+  if (/\.(html?|css|js|jsx|ts|tsx|vue|py|java|go|rs|cpp|c|h|json|yaml|yml|xml|md)$/.test(lower)) {
+    return "代码";
+  }
+  if (/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(lower)) {
+    return "图片";
+  }
+  if (/\.(txt|log|csv)$/.test(lower)) {
+    return "文本";
+  }
+  if (/\.(zip|tar|gz|rar|7z)$/.test(lower)) {
+    return "压缩包";
+  }
+  return "文件";
+};
+
+const formatGeneratedFileMeta = (file: GeneratedFileItem): string => {
+  const type = inferFileTypeLabel(file.name);
+  const size = formatFileSize(file.size);
+  return size ? `${type} · ${size}` : type;
+};
+
+const openAllSessionFiles = (files: GeneratedFileItem[]) => {
+  const firstWithSession = files.find((item) => String(item.session_id ?? "").trim());
+  const sessionId = String(firstWithSession?.session_id ?? currentSessionId.value ?? "").trim();
+  if (!sessionId) {
+    return;
+  }
+  const url = `/api/files/list?session_id=${encodeURIComponent(sessionId)}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+};
+
+const normalizeGeneratedFiles = (raw: unknown): GeneratedFileItem[] => {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const rows: GeneratedFileItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    const path = String(row.path ?? "").trim();
+    const parsed = parseSessionFilePath(path);
+    const session_id =
+      String(row.session_id ?? "").trim() || parsed.session_id || String(currentSessionId.value ?? "").trim();
+    const relative_path = String(row.relative_path ?? "").trim() || parsed.relative_path;
+    const downloadUrl =
+      String(row.download_url ?? "").trim() || buildDownloadUrlBySessionFile(session_id, relative_path);
+    const name =
+      String(row.name ?? "").trim() ||
+      (relative_path ? relative_path.split("/").pop() ?? "" : path ? path.split("/").pop() ?? "" : "");
+    if (!downloadUrl || !name) {
+      continue;
+    }
+    rows.push({
+      session_id,
+      path,
+      relative_path,
+      name,
+      size: Number(row.size ?? 0),
+      download_url: downloadUrl,
+    });
+  }
+  return rows;
+};
+
+const attachGeneratedFilesToLatestAssistant = (files: GeneratedFileItem[]) => {
+  if (!files.length) {
+    return;
+  }
+  const index = [...messages.value]
+    .map((msg, idx) => ({ msg, idx }))
+    .reverse()
+    .find((item) => item.msg.role === "assistant")?.idx;
+  if (index === undefined) {
+    messages.value = [
+      ...messages.value,
+      {
+        role: "assistant",
+        content: "已生成以下文件：",
+        generated_files: files,
+      },
+    ];
+    return;
+  }
+  const target = messages.value[index];
+  const existing = Array.isArray(target.generated_files) ? target.generated_files : [];
+  const merged = mergeGeneratedFiles(existing, files);
+  messages.value[index] = {
+    ...target,
+    generated_files: merged,
+  };
+};
+
+const getCurrentElapsedSeconds = (): number | undefined => {
+  if (!currentRunStartedAtMs.value) {
+    return undefined;
+  }
+  const elapsed = Math.round((Date.now() - currentRunStartedAtMs.value) / 1000);
+  return Math.max(0, elapsed);
+};
+
+const appendAssistantMessage = (content: string, elapsedSeconds?: number) => {
+  const text = String(content ?? "").trim();
+  if (!text) {
+    return;
+  }
+  const message: ChatMessage = {
+    role: "assistant",
+    content: text,
+  };
+  const elapsed = elapsedSeconds ?? getCurrentElapsedSeconds();
+  if (Number.isFinite(elapsed)) {
+    message.elapsed_seconds = Number(elapsed);
+  }
+  messages.value = [...messages.value, message];
+};
+
+const isFilePanelTool = (name: unknown): boolean => {
+  const normalized = normalizeToolName(name);
+  return normalized ? FILE_PANEL_TOOLS.has(normalized) : false;
+};
+
+const guessFilePath = (value: unknown): string => {
+  return String(value ?? "").trim();
+};
+
+const isObjectRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+const extractFileToolArgs = (requestPayload: Record<string, unknown>) => {
+  const toolArgs = isObjectRecord(requestPayload.tool_args) ? requestPayload.tool_args : requestPayload;
+  const path =
+    guessFilePath(toolArgs.path) ||
+    guessFilePath(toolArgs.file_path) ||
+    guessFilePath(requestPayload.path) ||
+    guessFilePath(requestPayload.file_path);
+  const contentRaw =
+    toolArgs.content ?? requestPayload.content ?? toolArgs.text ?? requestPayload.text ?? "";
+  const content =
+    typeof contentRaw === "string"
+      ? contentRaw
+      : contentRaw === null || contentRaw === undefined
+        ? ""
+        : formatJson(contentRaw);
+  return { path, content };
+};
+
+const canPreviewAsHtml = computed(() => {
+  const path = filePreviewPath.value.toLowerCase();
+  return path.endsWith(".html") || path.endsWith(".htm");
+});
+
+const normalizeNoVncUrl = (rawUrl: unknown): string => {
+  const text = String(rawUrl ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  try {
+    const url = new URL(text, window.location.origin);
+    // 优先使用本地缩放，避免在小视口下出现滚动条。
+    url.searchParams.set("autoconnect", "true");
+    url.searchParams.set("resize", "scale");
+    url.searchParams.set("view_only", "0");
+    return url.toString();
+  } catch {
+    return text;
+  }
+};
+
+const safeParseJson = (value: unknown): Record<string, unknown> | null => {
+  if (!value) {
+    return null;
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  const text = value.trim();
+  if (!text) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const extractResponseObject = (responsePayload: Record<string, unknown>): Record<string, unknown> | null => {
+  const output = responsePayload.output;
+  const direct = safeParseJson(output);
+  if (direct) {
+    return direct;
+  }
+  const content = responsePayload.content;
+  if (!Array.isArray(content) || content.length === 0) {
+    return null;
+  }
+  for (const item of content) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const text = (item as Record<string, unknown>).text;
+    const parsed = safeParseJson(text);
+    if (parsed) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+const ensureRightPanelFile = () => {
+  if (browserHitlAutoCloseTimer) {
+    clearTimeout(browserHitlAutoCloseTimer);
+    browserHitlAutoCloseTimer = null;
+  }
+  browserHitlVisible.value = false;
+  rightPanelMode.value = "file";
+  filePreviewVisible.value = true;
+};
+
+const stopFilePreviewStreaming = () => {
+  if (filePreviewStreamTimer) {
+    clearInterval(filePreviewStreamTimer);
+    filePreviewStreamTimer = null;
+  }
+};
+
+const streamFilePreviewContent = (content: string) => {
+  stopFilePreviewStreaming();
+  const target = String(content ?? "");
+  if (!target) {
+    filePreviewContent.value = "";
+    return;
+  }
+  filePreviewContent.value = "";
+  const total = target.length;
+  filePreviewStreamTimer = setInterval(() => {
+    const currentLen = filePreviewContent.value.length;
+    if (currentLen >= total) {
+      stopFilePreviewStreaming();
+      return;
+    }
+    const remaining = total - currentLen;
+    const chunkSize = Math.max(24, Math.ceil(remaining / 16));
+    filePreviewContent.value = target.slice(0, Math.min(total, currentLen + chunkSize));
+    if (filePreviewContent.value.length >= total) {
+      stopFilePreviewStreaming();
+    }
+  }, 18);
+};
+
+const applyFileWriteRequest = (requestPayload: Record<string, unknown>) => {
+  const { path, content } = extractFileToolArgs(requestPayload);
+  if (!path && !content) {
+    return;
+  }
+  ensureRightPanelFile();
+  filePreviewRawRequest.value = requestPayload;
+  filePreviewRawResponse.value = null;
+  filePreviewPath.value = path || filePreviewPath.value;
+  filePreviewStatus.value = "running";
+  filePreviewError.value = "";
+  if (!path || canPreviewAsHtml.value) {
+    filePreviewTab.value = "preview";
+  } else {
+    filePreviewTab.value = "source";
+  }
+  if (content) {
+    streamFilePreviewContent(content);
+    return;
+  }
+  stopFilePreviewStreaming();
+  filePreviewContent.value = "";
+};
+
+const extractGeneratedFilesFromResponsePayload = (
+  responsePayload: Record<string, unknown>,
+): GeneratedFileItem[] => {
+  const parsed = extractResponseObject(responsePayload);
+  if (!parsed) {
+    return [];
+  }
+  const direct = normalizeGeneratedFiles([parsed]);
+  if (direct.length) {
+    return direct;
+  }
+  if (Array.isArray(parsed.files)) {
+    const rows = normalizeGeneratedFiles(parsed.files);
+    if (rows.length) {
+      return rows;
+    }
+  }
+  const data = parsed.data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const rows = normalizeGeneratedFiles([data]);
+    if (rows.length) {
+      return rows;
+    }
+  }
+  return [];
+};
+
+const collectRunGeneratedFiles = (files: GeneratedFileItem[]) => {
+  if (!files.length) {
+    return;
+  }
+  runGeneratedFiles.value = mergeGeneratedFiles(runGeneratedFiles.value, files);
+};
+
+const applyFileWriteResponse = (
+  success: unknown,
+  responsePayload: Record<string, unknown>,
+  fallbackRequest: Record<string, unknown> | null,
+) => {
+  ensureRightPanelFile();
+  filePreviewRawResponse.value = responsePayload;
+  const parsed = extractResponseObject(responsePayload);
+  if (parsed) {
+    const path = guessFilePath(parsed.path) || guessFilePath(parsed.file_path);
+    if (path) {
+      filePreviewPath.value = path;
+    }
+    const parsedContent = parsed.content;
+    if (parsedContent !== undefined && parsedContent !== null) {
+      const renderedContent =
+        typeof parsedContent === "string" ? parsedContent : formatJson(parsedContent);
+      stopFilePreviewStreaming();
+      filePreviewContent.value = renderedContent;
+    }
+  }
+  if (!filePreviewPath.value && fallbackRequest) {
+    const fallback = extractFileToolArgs(fallbackRequest);
+    if (fallback.path) {
+      filePreviewPath.value = fallback.path;
+    }
+  }
+  if (filePreviewContent.value.length === 0 && fallbackRequest) {
+    const fallback = extractFileToolArgs(fallbackRequest);
+    if (fallback.content) {
+      filePreviewContent.value = fallback.content;
+    }
+  }
+  const ok = Boolean(success);
+  filePreviewStatus.value = ok ? "done" : "failed";
+  if (!ok) {
+    filePreviewError.value = String(responsePayload.error ?? responsePayload.error_message ?? "写入失败");
+  }
+  const generated = extractGeneratedFilesFromResponsePayload(responsePayload);
+  if (generated.length) {
+    collectRunGeneratedFiles(generated);
+  }
+};
+
+const ensureBrowserHitlVisible = () => {
+  if (browserHitlAutoCloseTimer) {
+    clearTimeout(browserHitlAutoCloseTimer);
+    browserHitlAutoCloseTimer = null;
+  }
+  filePreviewVisible.value = false;
+  rightPanelMode.value = "browser";
+  browserHitlVisible.value = true;
+};
+
+const applyBrowserHitlSnapshot = (snapshot: Record<string, unknown>) => {
+  ensureBrowserHitlVisible();
+  browserHitlRaw.value = snapshot;
+
+  const sessionCandidate = snapshot.session;
+  const session =
+    sessionCandidate && typeof sessionCandidate === "object" && !Array.isArray(sessionCandidate)
+      ? (sessionCandidate as Record<string, unknown>)
+      : null;
+  const merged = session ?? snapshot;
+
+  const sessionId = String(merged.session_id ?? merged.sessionId ?? "").trim();
+  if (sessionId) {
+    browserHitlSessionId.value = sessionId;
+  }
+  const status = String(merged.status ?? "").trim().toLowerCase();
+  if (status) {
+    browserHitlStatus.value = status;
+  }
+  const novncUrl = normalizeNoVncUrl(
+    snapshot.novnc_url ?? merged.novnc_url ?? browserHitlNovncUrl.value ?? "",
+  );
+  if (novncUrl) {
+    browserHitlNovncUrl.value = novncUrl;
+  }
+  const error = String(merged.error ?? snapshot.error ?? "").trim();
+  browserHitlError.value = error;
+
+  if (status && BROWSER_HITL_TERMINAL_STATUSES.has(status)) {
+    const currentSessionId = browserHitlSessionId.value;
+    browserHitlAutoCloseTimer = setTimeout(() => {
+      // 仅在当前会话仍处于终态时自动收起，避免与下一次浏览器任务冲突。
+      if (
+        browserHitlSessionId.value === currentSessionId &&
+        BROWSER_HITL_TERMINAL_STATUSES.has(String(browserHitlStatus.value || "").toLowerCase())
+      ) {
+        browserHitlVisible.value = false;
+      }
+      browserHitlAutoCloseTimer = null;
+    }, BROWSER_HITL_AUTO_CLOSE_DELAY_MS);
+  }
+};
+
+const applyBrowserHitlToolResponse = (toolName: string, responsePayload: Record<string, unknown>) => {
+  if (!isBrowserHitlTool(toolName)) {
+    return;
+  }
+  const parsed = extractResponseObject(responsePayload);
+  if (parsed) {
+    applyBrowserHitlSnapshot(parsed);
+    return;
+  }
+  applyBrowserHitlSnapshot({
+    tool_name: toolName,
+    response: responsePayload,
+  });
+};
+
+const fetchBrowserHitlConfig = async () => {
+  try {
+    const resp = await fetch("/api/browser-hitl/config");
+    if (!resp.ok) {
+      return;
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    const novncUrl = normalizeNoVncUrl(data.novnc_url ?? "");
+    if (novncUrl) {
+      browserHitlNovncUrl.value = novncUrl;
+    }
+  } catch {
+    // ignore
+  }
+};
+
+const refreshBrowserHitlStatus = async () => {
+  const sessionId = browserHitlSessionId.value.trim();
+  if (!sessionId) {
+    return;
+  }
+  browserHitlBusy.value = true;
+  try {
+    const resp = await fetch(`/api/browser-hitl/sessions/${sessionId}`);
+    if (!resp.ok) {
+      throw new Error(`刷新失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    applyBrowserHitlSnapshot(data);
+  } catch (err) {
+    browserHitlError.value = String((err as Error)?.message || err || "刷新失败");
+  } finally {
+    browserHitlBusy.value = false;
+  }
+};
+
+const controlBrowserHitl = async (action: BrowserHitlAction) => {
+  const sessionId = browserHitlSessionId.value.trim();
+  if (!sessionId) {
+    return;
+  }
+  browserHitlBusy.value = true;
+  try {
+    const resp = await fetch(`/api/browser-hitl/sessions/${sessionId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(text || `操作失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    applyBrowserHitlSnapshot(data);
+  } catch (err) {
+    browserHitlError.value = String((err as Error)?.message || err || "操作失败");
+  } finally {
+    browserHitlBusy.value = false;
+  }
+};
+
+const maybeStopBrowserHitlOnRunEnd = () => {
+  const sessionId = browserHitlSessionId.value.trim();
+  if (!sessionId) {
+    return;
+  }
+  const status = String(browserHitlStatus.value || "").toLowerCase();
+  if (["done", "failed", "stopped"].includes(status)) {
+    return;
+  }
+  void controlBrowserHitl("stop");
+};
+
+const closeRightPanel = () => {
+  browserHitlVisible.value = false;
+  filePreviewVisible.value = false;
+  rightPanelMode.value = "none";
 };
 
 const isEmptyObject = (value: unknown) =>
@@ -262,12 +946,88 @@ const onTaskListScroll = () => {
   }, 700);
 };
 
+const toggleTaskSection = () => {
+  taskSectionCollapsed.value = !taskSectionCollapsed.value;
+  if (taskSectionCollapsed.value) {
+    closeTaskMenu();
+  }
+};
+
+const closeTaskMenu = () => {
+  taskMenuSessionId.value = null;
+};
+
+const toggleTaskMenu = (sessionId: string) => {
+  taskMenuSessionId.value = taskMenuSessionId.value === sessionId ? null : sessionId;
+};
+
+const onGlobalClickForTaskMenu = () => {
+  closeTaskMenu();
+};
+
+const isEditableTarget = (target: EventTarget | null): boolean => {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    return true;
+  }
+  return Boolean(target.closest("[contenteditable='true']"));
+};
+
+const onGlobalShortcutKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing) {
+    return;
+  }
+  if (isEditableTarget(event.target)) {
+    return;
+  }
+  if (!(event.metaKey || event.ctrlKey)) {
+    return;
+  }
+  if (event.key.toLowerCase() !== "k") {
+    return;
+  }
+  event.preventDefault();
+  void createSession();
+};
+
+const resetBrowserHitlPanel = () => {
+  if (browserHitlAutoCloseTimer) {
+    clearTimeout(browserHitlAutoCloseTimer);
+    browserHitlAutoCloseTimer = null;
+  }
+  browserHitlVisible.value = false;
+  browserHitlSessionId.value = "";
+  browserHitlStatus.value = "idle";
+  browserHitlError.value = "";
+  browserHitlBusy.value = false;
+  browserHitlRaw.value = null;
+};
+
+const resetFilePreviewPanel = () => {
+  stopFilePreviewStreaming();
+  filePreviewVisible.value = false;
+  filePreviewPath.value = "";
+  filePreviewStatus.value = "idle";
+  filePreviewError.value = "";
+  filePreviewTab.value = "preview";
+  filePreviewContent.value = "";
+  filePreviewRawRequest.value = null;
+  filePreviewRawResponse.value = null;
+};
+
 const resetChatView = () => {
   messages.value = [];
   manusPlan.value = null;
   expandedSteps.value = {};
   planPanelExpanded.value = true;
   taskInput.value = "";
+  resetBrowserHitlPanel();
+  resetFilePreviewPanel();
+  runGeneratedFiles.value = [];
+  rightPanelMode.value = "none";
 };
 
 const loadSessionTasks = async () => {
@@ -280,11 +1040,9 @@ const loadSessionTasks = async () => {
     }
     const data = (await resp.json()) as SessionTaskListResponse;
     sessionTasks.value = data.sessions ?? [];
-    taskTotal.value = data.total ?? sessionTasks.value.length;
   } catch (err) {
     console.error("加载任务失败", err);
     sessionTasks.value = [];
-    taskTotal.value = 0;
   } finally {
     loadingTasks.value = false;
   }
@@ -357,6 +1115,90 @@ const deleteTaskSession = async (sessionId: string) => {
   }
 };
 
+const normalizeSessionCreateResponse = (raw: unknown): SessionCreateResponse | null => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const payload = raw as Record<string, unknown>;
+  const sessionIdRaw = payload.session_id ?? payload.sessionId;
+  const userIdRaw = payload.user_id ?? payload.userId ?? payload.uid ?? DEFAULT_USER_ID;
+  const session_id = String(sessionIdRaw ?? "").trim();
+  const parsedUser = Number(userIdRaw);
+  if (!session_id || !Number.isFinite(parsedUser)) {
+    return null;
+  }
+  return {
+    session_id,
+    user_id: parsedUser,
+  };
+};
+
+const requestCreateSession = async (userId: number): Promise<SessionCreateResponse> => {
+  const requestVariants: Array<{
+    label: string;
+    url: string;
+    init: RequestInit;
+  }> = [
+    {
+      label: "json.user_id",
+      url: "/api/sessions",
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: userId }),
+      },
+    },
+    {
+      label: "empty-body",
+      url: "/api/sessions",
+      init: {
+        method: "POST",
+      },
+    },
+    {
+      label: "query.user_id",
+      url: `/api/sessions?user_id=${encodeURIComponent(String(userId))}`,
+      init: {
+        method: "POST",
+      },
+    },
+    {
+      label: "json.userId",
+      url: "/api/sessions",
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: userId }),
+      },
+    },
+  ];
+
+  let lastErrorDetail = "";
+  for (const variant of requestVariants) {
+    const resp = await fetch(variant.url, variant.init);
+    const rawText = await resp.text();
+    if (!resp.ok) {
+      const detail = rawText.trim();
+      lastErrorDetail = `${variant.label}: ${resp.status}${detail ? ` ${detail}` : ""}`;
+      continue;
+    }
+    let parsed: unknown = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch (err) {
+      lastErrorDetail = `${variant.label}: 响应非 JSON (${String(err)})`;
+      continue;
+    }
+    const normalized = normalizeSessionCreateResponse(parsed);
+    if (normalized) {
+      return normalized;
+    }
+    lastErrorDetail = `${variant.label}: 响应缺少 session_id/user_id`;
+  }
+
+  throw new Error(`创建会话失败，尝试多种入参后仍失败: ${lastErrorDetail || "unknown error"}`);
+};
+
 const createSession = async (
   options: { preserveComposerState?: boolean; bumpRequestVersion?: boolean } = {},
 ) => {
@@ -377,20 +1219,7 @@ const createSession = async (
     currentSessionId.value = null;
   }
   try {
-    const resp = await fetch("/api/sessions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ user_id: 19950617 }),
-    });
-    if (!resp.ok) {
-      throw new Error(`创建会话失败: ${resp.status}`);
-    }
-    const data = (await resp.json()) as {
-      session_id: string;
-      user_id: number;
-    };
+    const data = await requestCreateSession(currentUserId.value ?? DEFAULT_USER_ID);
     currentSessionId.value = data.session_id;
     currentUserId.value = data.user_id;
     console.info("新建会话成功", data);
@@ -403,17 +1232,27 @@ const createSession = async (
 };
 
 onMounted(async () => {
+  window.addEventListener("click", onGlobalClickForTaskMenu);
+  window.addEventListener("keydown", onGlobalShortcutKeydown);
   currentUserId.value = DEFAULT_USER_ID;
+  await fetchBrowserHitlConfig();
   await createSession();
 });
 
 onUnmounted(() => {
+  window.removeEventListener("click", onGlobalClickForTaskMenu);
+  window.removeEventListener("keydown", onGlobalShortcutKeydown);
   clearWsRuntime();
   stopThinkingAnimation();
+  if (browserHitlAutoCloseTimer) {
+    clearTimeout(browserHitlAutoCloseTimer);
+    browserHitlAutoCloseTimer = null;
+  }
   if (taskListScrollTimer) {
     clearTimeout(taskListScrollTimer);
     taskListScrollTimer = null;
   }
+  stopFilePreviewStreaming();
 });
 
 const ensureSession = async () => {
@@ -465,8 +1304,6 @@ const upsertStep = (stepId: string): ManusPlanStep => {
       step_id: stepId,
       objective: stepId,
       completion_criteria: "",
-      tool_name: "llm",
-      tool_args: {},
       status: "pending",
       retry_count: 0,
       fallback_count: 0,
@@ -518,8 +1355,6 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
         step_id: String(row.step_id ?? `s${idx + 1}`),
         objective: String(row.objective ?? ""),
         completion_criteria: String(row.completion_criteria ?? ""),
-        tool_name: String(row.tool_name ?? "llm"),
-        tool_args: (row.tool_args ?? {}) as Record<string, unknown>,
         status: String(row.status ?? "pending"),
         retry_count: Number(row.retry_count ?? 0),
         fallback_count: Number(row.fallback_count ?? 0),
@@ -589,7 +1424,21 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       existing.tool_name = String(payload.tool_name ?? existing.tool_name ?? "");
       existing.round_index = Number(payload.round_index ?? existing.round_index ?? 0);
       existing.request = (payload.request ?? existing.request ?? {}) as Record<string, unknown>;
+      const currentToolName = String(payload.tool_name ?? existing.tool_name ?? "");
+      if (isBrowserHitlTool(currentToolName)) {
+        ensureBrowserHitlVisible();
+      }
+      if (isFilePanelTool(currentToolName)) {
+        applyFileWriteRequest((payload.request ?? existing.request ?? {}) as Record<string, unknown>);
+      }
       return;
+    }
+    const requestedToolName = String(payload.tool_name ?? "");
+    if (isBrowserHitlTool(requestedToolName)) {
+      ensureBrowserHitlVisible();
+    }
+    if (isFilePanelTool(requestedToolName)) {
+      applyFileWriteRequest((payload.request ?? {}) as Record<string, unknown>);
     }
     step.calls = [
       ...step.calls,
@@ -625,6 +1474,18 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       duration_ms: payload.duration_ms ?? 0,
       response: payload.response ?? {},
     } as Record<string, unknown>;
+    const toolName = String(payload.tool_name ?? "");
+    if (isFilePanelTool(toolName)) {
+      applyFileWriteResponse(
+        payload.success,
+        (payload.response ?? {}) as Record<string, unknown>,
+        (target?.request ?? null) as Record<string, unknown> | null,
+      );
+    }
+    applyBrowserHitlToolResponse(
+      toolName,
+      (responsePayload.response ?? {}) as Record<string, unknown>,
+    );
     if (target) {
       target.method = "tool.call";
       target.response = responsePayload;
@@ -641,6 +1502,24 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
         response: responsePayload,
       },
     ];
+    return;
+  }
+
+  if (envelope.type.startsWith("tool.stream")) {
+    const toolName = String(payload.tool_name ?? "");
+    if (!isFilePanelTool(toolName)) {
+      return;
+    }
+    const delta = String(payload.delta ?? payload.chunk ?? payload.content_chunk ?? "");
+    if (!delta) {
+      return;
+    }
+    ensureRightPanelFile();
+    filePreviewStatus.value = "running";
+    filePreviewContent.value += delta;
+    if (filePreviewTab.value !== "source" && !canPreviewAsHtml.value) {
+      filePreviewTab.value = "source";
+    }
     return;
   }
 
@@ -687,7 +1566,7 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   if (envelope.type === "assistant.final") {
     const text = String(payload.text ?? "").trim();
     if (text) {
-      messages.value = [...messages.value, { role: "assistant", content: text }];
+      appendAssistantMessage(text);
       const plan = ensureManusPlan();
       plan.final_answer = text;
     }
@@ -699,19 +1578,46 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     const plan = ensureManusPlan();
     plan.status = String(payload.status ?? "completed");
     plan.completed_steps = Number(payload.completed_steps ?? plan.completed_steps ?? 0);
+    const finalAnswer = String(payload.final_answer ?? "").trim();
+    if (finalAnswer) {
+      plan.final_answer = finalAnswer;
+    }
     if (!hasAssistantReplyAfterLastUser()) {
       const fallbackAnswer = buildPlanFinalAnswer(plan).trim();
       if (fallbackAnswer) {
-        messages.value = [...messages.value, { role: "assistant", content: fallbackAnswer }];
+        appendAssistantMessage(fallbackAnswer);
       }
     }
+    const generatedFiles = mergeGeneratedFiles(
+      normalizeGeneratedFiles(payload.generated_files),
+      runGeneratedFiles.value,
+    );
+    if (generatedFiles.length) {
+      attachGeneratedFilesToLatestAssistant(generatedFiles);
+    }
+    runGeneratedFiles.value = [];
+    maybeStopBrowserHitlOnRunEnd();
     return;
   }
 
   if (envelope.type === "run.error") {
     const plan = ensureManusPlan();
-    plan.status = String(payload.code ?? "").toUpperCase() === "CANCELLED" ? "aborted" : "failed";
-    plan.failure_reason = String(payload.message ?? "执行失败");
+    const code = String(payload.code ?? "").toUpperCase();
+    if (code === "CANCELLED") {
+      plan.status = "aborted";
+      plan.failure_reason = String(payload.message ?? "已取消");
+    } else if (code === "NEEDS_USER_INPUT") {
+      plan.status = "needs_user_input";
+      plan.failure_reason = String(payload.message ?? "需要补充信息");
+    } else {
+      plan.status = "failed";
+      plan.failure_reason = String(payload.message ?? "执行失败");
+      maybeStopBrowserHitlOnRunEnd();
+    }
+    if (code === "CANCELLED") {
+      maybeStopBrowserHitlOnRunEnd();
+    }
+    runGeneratedFiles.value = [];
     stopThinkingAnimation();
     return;
   }
@@ -770,6 +1676,7 @@ const sendChatByHttp = async (
   const data = (await resp.json()) as ChatResponse;
   const assistantReply = data.context?.assistant_reply?.trim();
   const plan = data.context?.manus_plan ?? null;
+  const generatedFiles = normalizeGeneratedFiles(data.context?.generated_files);
   manusPlan.value = plan;
   if (plan?.steps?.length) {
     const nextExpanded: Record<string, boolean> = {};
@@ -782,8 +1689,12 @@ const sendChatByHttp = async (
   }
   messages.value = optimisticMessages;
   if (assistantReply) {
-    messages.value = [...messages.value, { role: "assistant", content: assistantReply }];
+    appendAssistantMessage(assistantReply);
   }
+  if (generatedFiles.length) {
+    attachGeneratedFilesToLatestAssistant(generatedFiles);
+  }
+  runGeneratedFiles.value = [];
 };
 
 const sendChatByWs = async (
@@ -808,8 +1719,11 @@ const sendChatByWs = async (
     return `${protocol}://${window.location.host}/api/ws/manus-run`;
   })();
   const maxReconnect = 4;
+  const maxSessionBusyRetries = 6;
   const firstEventTimeoutMs = 5000;
   let reconnectTimes = 0;
+  let sessionBusyRetries = 0;
+  let pendingSessionBusyRetry = false;
   let finished = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let firstEventTimer: ReturnType<typeof setTimeout> | null = null;
@@ -901,6 +1815,23 @@ const sendChatByWs = async (
         console.error("WS 消息解析失败", err);
         return;
       }
+      if (envelope.type === "run.error") {
+        const code = String(envelope.payload?.code ?? "").toUpperCase();
+        if (code === "SESSION_BUSY") {
+          if (sessionBusyRetries >= maxSessionBusyRetries) {
+            fail("当前会话仍有任务在运行，请稍后重试或新建会话", false);
+            return;
+          }
+          sessionBusyRetries += 1;
+          pendingSessionBusyRetry = true;
+          try {
+            ws.close();
+          } catch {
+            // noop
+          }
+          return;
+        }
+      }
       reconnectTimes = 0;
       if (!receivedAnyEvent) {
         receivedAnyEvent = true;
@@ -916,7 +1847,7 @@ const sendChatByWs = async (
       }
       if (envelope.type === "run.error") {
         const code = String(envelope.payload?.code ?? "").toUpperCase();
-        if (code === "CANCELLED") {
+        if (code === "CANCELLED" || code === "NEEDS_USER_INPUT") {
           succeed();
           return;
         }
@@ -937,6 +1868,12 @@ const sendChatByWs = async (
         return;
       }
       wsConnection.value = null;
+      if (pendingSessionBusyRetry) {
+        pendingSessionBusyRetry = false;
+        const delay = Math.min(1600, 250 * sessionBusyRetries);
+        reconnectTimer = setTimeout(() => connect(false), delay);
+        return;
+      }
       if (cancelRequested.value) {
         succeed();
         return;
@@ -964,9 +1901,13 @@ const sendChat = async () => {
   if (!content || sending.value) {
     return;
   }
-  const forceNewIntent = ["failed", "aborted"].includes(String(manusPlan.value?.status ?? ""));
+
+  // 每次发送都开启新的 run/plan；“新任务 or 旧任务补充”由后端根据输入语义判断。
+  const forceNewIntent = false;
   const currentVersion = ++requestVersion.value;
   sending.value = true;
+  currentRunStartedAtMs.value = Date.now();
+  runGeneratedFiles.value = [];
   cancelRequested.value = false;
   activeRunId.value = null;
   lastReceivedSeq.value = 0;
@@ -1010,6 +1951,8 @@ const sendChat = async () => {
   } finally {
     if (currentVersion === requestVersion.value) {
       sending.value = false;
+      currentRunStartedAtMs.value = null;
+      runGeneratedFiles.value = [];
       stopThinkingAnimation();
     }
   }
@@ -1017,63 +1960,93 @@ const sendChat = async () => {
 </script>
 
 <template>
-  <div class="manus-shell">
+  <div class="manus-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-icon">✽</span>
         <span>AYA</span>
       </div>
       <div class="nav-group">
-        <button class="nav-item" @click="createSession" :disabled="creatingSession">
-          <span class="nav-dot" />
-          新建任务
-        </button>
-        <button class="nav-item">
-          <span class="nav-dot" />
-          Agents
-        </button>
-        <button class="nav-item">
-          <span class="nav-dot" />
-          搜索
-        </button>
-        <button class="nav-item">
-          <span class="nav-dot" />
-          库
+        <button class="nav-item nav-item-create" @click="createSession" :disabled="creatingSession">
+          <span class="create-left">
+            <span class="nav-plus">+</span>
+            <span>新建任务</span>
+          </span>
+          <span class="create-shortcuts" aria-hidden="true">
+            <span class="hotkey-chip">⌘</span>
+            <span class="hotkey-chip">K</span>
+          </span>
         </button>
       </div>
 
       <div class="section">
         <div class="section-header">
-          <span>所有任务 {{ taskTotal }}</span>
-          <button class="icon-btn">≡</button>
+          <span>所有任务</span>
+          <button
+            type="button"
+            class="section-chevron-btn"
+            :aria-label="taskSectionCollapsed ? '展开所有任务' : '折叠所有任务'"
+            @click="toggleTaskSection"
+          >
+            <span class="section-chevron" :class="{ collapsed: taskSectionCollapsed }">▾</span>
+          </button>
         </div>
         <div
+          v-if="!taskSectionCollapsed"
           class="task-list"
           :class="{ scrolling: taskListScrolling }"
           @scroll.passive="onTaskListScroll"
         >
           <div v-if="loadingTasks" class="task-empty">加载中...</div>
           <template v-else-if="sessionTasks.length > 0">
-            <button
+            <div
               v-for="task in sessionTasks"
               :key="task.session_id"
               class="task-item"
               :class="{ active: task.session_id === currentSessionId }"
               :title="task.title"
+              role="button"
+              tabindex="0"
               @click="openTaskSession(task.session_id)"
+              @keydown.enter.prevent="openTaskSession(task.session_id)"
+              @keydown.space.prevent="openTaskSession(task.session_id)"
             >
-              <span class="task-dot" :class="{ active: task.session_id === currentSessionId }" />
-              <span class="task-title">{{ task.title }}</span>
-              <span class="task-actions">
-                <span
-                  class="task-delete"
-                  title="删除任务"
-                  @click.stop="deleteTaskSession(task.session_id)"
-                >
-                  ×
+              <span class="task-avatar">◍</span>
+              <span class="task-main">
+                <span class="task-top">
+                  <span class="task-title">{{ task.title }}</span>
+                  <span class="task-time">{{ formatTaskClock(task.updated_at ?? task.created_at) }}</span>
                 </span>
+                <span v-if="taskPreviewText(task)" class="task-subtitle">{{ taskPreviewText(task) }}</span>
               </span>
-            </button>
+              <span class="task-actions">
+                <button
+                  class="task-delete"
+                  title="更多"
+                  type="button"
+                  @click.stop="toggleTaskMenu(task.session_id)"
+                >
+                  ⋯
+                </button>
+                <div
+                  v-if="taskMenuSessionId === task.session_id"
+                  class="task-menu"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="task-menu-item danger"
+                    @click.stop="
+                      deleteTaskSession(task.session_id);
+                      closeTaskMenu();
+                    "
+                  >
+                    <span class="task-menu-icon">🗑</span>
+                    <span>删除</span>
+                  </button>
+                </div>
+              </span>
+            </div>
           </template>
           <div v-else class="task-empty">暂无任务</div>
         </div>
@@ -1081,9 +2054,17 @@ const sendChat = async () => {
 
     </aside>
 
-    <main class="main">
+    <main class="main" :class="{ 'hitl-open': rightPanelVisible }">
       <header class="topbar">
         <div class="top-left">
+          <button
+            class="icon-btn sidebar-toggle-btn"
+            :title="sidebarCollapsed ? '展开侧边栏' : '隐藏侧边栏'"
+            :aria-label="sidebarCollapsed ? '展开侧边栏' : '隐藏侧边栏'"
+            @click="sidebarCollapsed = !sidebarCollapsed"
+          >
+            {{ sidebarCollapsed ? "▸" : "◂" }}
+          </button>
           <span class="plan-name">AYA 1.6 Lite</span>
           <span class="chev">▾</span>
         </div>
@@ -1148,86 +2129,125 @@ const sendChat = async () => {
             <button class="chip">更多</button>
           </div>
         </section>
-        <section v-else class="chat-view">
-          <div class="chat-scroll">
-            <div
-              v-for="(msg, index) in messages"
-              :key="`${msg.role}-${index}`"
-              class="chat-bubble"
-              :class="msg.role"
-            >
-              {{ msg.content }}
-            </div>
-            <div v-if="sending" class="thinking-line">{{ thinkingText }}</div>
-          </div>
-
-          <div v-if="hasPlanPanel" class="task-progress-wrap">
-            <button class="task-progress-summary" @click="planPanelExpanded = !planPanelExpanded">
-              <div class="progress-left">
-                <span class="progress-icon" :class="{ done: manusPlan?.status === 'completed' }">
-                  {{ progressIcon }}
-                </span>
-                <span class="progress-title">{{ progressHeadline }}</span>
-              </div>
-              <div class="progress-right">
-                <span>{{ progressCurrent }}/{{ progressTotal || 1 }}</span>
-                <span class="chev">{{ planPanelExpanded ? "▴" : "▾" }}</span>
-              </div>
-            </button>
-
-            <div v-if="planPanelExpanded && manusPlan?.steps?.length" class="task-progress-body">
-              <div class="plan-panel-header">
-                <div class="plan-title-wrap">
-                  <div class="plan-title">任务进度</div>
-                  <div class="plan-goal">{{ manusPlan.goal }}</div>
-                  <div v-if="latestReplanText" class="plan-replan-hint">{{ latestReplanText }}</div>
+        <section v-else class="chat-view" :class="{ 'hitl-open': rightPanelVisible }">
+          <div class="chat-layout" :class="{ 'with-hitl': rightPanelVisible }">
+            <div class="chat-primary">
+              <div class="chat-scroll">
+                <div
+                  v-for="(msg, index) in messages"
+                  :key="`${msg.role}-${index}`"
+                  class="chat-bubble"
+                  :class="msg.role"
+                >
+                  <div
+                    v-if="msg.role === 'assistant' && msg.elapsed_seconds !== undefined"
+                    class="chat-bubble-meta"
+                  >
+                    {{ msg.elapsed_seconds }} 秒
+                  </div>
+                  <div class="chat-bubble-text">{{ msg.content }}</div>
+                  <div v-if="msg.generated_files?.length" class="chat-file-list">
+                    <div class="chat-file-grid">
+                      <a
+                        v-for="(file, fileIndex) in msg.generated_files"
+                        :key="`${index}-file-${fileIndex}-${file.download_url}`"
+                        class="chat-file-card"
+                        :href="file.download_url"
+                        :download="file.name"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <span class="chat-file-icon">📄</span>
+                        <span class="chat-file-main">
+                          <span class="chat-file-name">{{ file.name }}</span>
+                          <span class="chat-file-size">
+                            {{ formatGeneratedFileMeta(file) }}
+                          </span>
+                        </span>
+                      </a>
+                      <button
+                        class="chat-file-all-card"
+                        type="button"
+                        @click="openAllSessionFiles(msg.generated_files)"
+                      >
+                        <span class="chat-file-icon">📁</span>
+                        <span class="chat-file-main">
+                          <span class="chat-file-name">查看此任务中的所有文件</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div class="plan-progress-total">{{ progressCurrent }}/{{ progressTotal }}</div>
+                <div v-if="sending" class="thinking-timer">{{ thinkingElapsedSeconds }} 秒</div>
+                <div v-if="sending" class="thinking-line">{{ thinkingText }}</div>
               </div>
 
-              <div class="plan-step-list">
-                <div v-for="(step, index) in manusPlan.steps" :key="step.step_id" class="plan-step-item">
-                  <button class="plan-step-head" @click="toggleStep(step.step_id, index)">
-                    <div class="step-head-main">
-                      <span class="step-index">{{ step.step_id }}</span>
-                      <span class="step-objective">{{ step.objective }}</span>
-                    </div>
-                    <div class="step-head-right">
-                      <span class="status-pill" :class="`status-${step.status}`">
-                        {{ statusLabel(step.status) }}
-                      </span>
-                      <span class="chev">{{ isStepExpanded(step.step_id, index) ? "▴" : "▾" }}</span>
-                    </div>
-                  </button>
+              <div v-if="hasPlanPanel" class="task-progress-wrap">
+                <button class="task-progress-summary" @click="planPanelExpanded = !planPanelExpanded">
+                  <div class="progress-left">
+                    <span class="progress-icon" :class="{ done: manusPlan?.status === 'completed' }">
+                      {{ progressIcon }}
+                    </span>
+                    <span class="progress-title">{{ progressHeadline }}</span>
+                  </div>
+                  <div class="progress-right">
+                    <span>{{ progressCurrent }}/{{ progressTotal || 1 }}</span>
+                    <span class="chev">{{ planPanelExpanded ? "▴" : "▾" }}</span>
+                  </div>
+                </button>
 
-                  <div v-if="isStepExpanded(step.step_id, index)" class="plan-step-body">
-                    <div class="plan-metadata">
-                      <div><strong>完成判据：</strong>{{ step.completion_criteria }}</div>
-                      <div><strong>建议工具：</strong>{{ step.tool_name || "llm" }}</div>
-                      <div><strong>建议入参：</strong></div>
-                      <pre class="json-block">{{ formatJson(step.tool_args) }}</pre>
-                      <div v-if="step.result_summary"><strong>结果摘要：</strong>{{ step.result_summary }}</div>
-                      <div v-if="step.last_error" class="error-text">
-                        <strong>错误信息：</strong>{{ step.last_error }}
-                      </div>
+                <div v-if="planPanelExpanded && manusPlan?.steps?.length" class="task-progress-body">
+                  <div class="plan-panel-header">
+                    <div class="plan-title-wrap">
+                      <div class="plan-title">任务进度</div>
+                      <div class="plan-goal">{{ manusPlan.goal }}</div>
+                      <div v-if="latestReplanText" class="plan-replan-hint">{{ latestReplanText }}</div>
                     </div>
+                    <div class="plan-progress-total">{{ progressCurrent }}/{{ progressTotal }}</div>
+                  </div>
 
-                    <div class="call-list">
-                      <div class="call-title">方法调用 / 工具请求响应</div>
-                      <div v-for="(call, callIndex) in step.calls" :key="`${step.step_id}-call-${callIndex}`" class="call-card">
-                        <div class="call-card-head">
-                          <span>{{ call.method }}</span>
-                          <span v-if="call.tool_name">工具: {{ call.tool_name }}</span>
-                          <span>轮次: {{ call.round_index }}</span>
+                  <div class="plan-step-list">
+                    <div v-for="(step, index) in manusPlan.steps" :key="step.step_id" class="plan-step-item">
+                      <button class="plan-step-head" @click="toggleStep(step.step_id, index)">
+                        <div class="step-head-main">
+                          <span class="step-index">{{ step.step_id }}</span>
+                          <span class="step-objective">{{ step.objective }}</span>
                         </div>
-                        <div class="call-grid">
-                          <div>
-                            <div class="call-block-title">请求</div>
-                            <pre class="json-block">{{ formatJson(call.request) }}</pre>
+                        <div class="step-head-right">
+                          <span class="status-pill" :class="`status-${step.status}`">
+                            {{ statusLabel(step.status) }}
+                          </span>
+                          <span class="chev">{{ isStepExpanded(step.step_id, index) ? "▴" : "▾" }}</span>
+                        </div>
+                      </button>
+
+                      <div v-if="isStepExpanded(step.step_id, index)" class="plan-step-body">
+                        <div class="plan-metadata">
+                          <div><strong>完成判据：</strong>{{ step.completion_criteria }}</div>
+                          <div v-if="step.result_summary"><strong>结果摘要：</strong>{{ step.result_summary }}</div>
+                          <div v-if="step.last_error" class="error-text">
+                            <strong>错误信息：</strong>{{ step.last_error }}
                           </div>
-                          <div>
-                            <div class="call-block-title">响应</div>
-                            <pre class="json-block">{{ formatJson(call.response) }}</pre>
+                        </div>
+
+                        <div class="call-list">
+                          <div class="call-title">方法调用 / 工具请求响应</div>
+                          <div v-for="(call, callIndex) in step.calls" :key="`${step.step_id}-call-${callIndex}`" class="call-card">
+                            <div class="call-card-head">
+                              <span>{{ call.method }}</span>
+                              <span v-if="call.tool_name">工具: {{ call.tool_name }}</span>
+                              <span>轮次: {{ call.round_index }}</span>
+                            </div>
+                            <div class="call-grid">
+                              <div>
+                                <div class="call-block-title">请求</div>
+                                <pre class="json-block">{{ formatJson(call.request) }}</pre>
+                              </div>
+                              <div>
+                                <div class="call-block-title">响应</div>
+                                <pre class="json-block">{{ formatJson(call.response) }}</pre>
+                              </div>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1235,38 +2255,144 @@ const sendChat = async () => {
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <div class="composer">
-            <div class="hero-input compact">
-              <textarea
-                v-model="taskInput"
-                rows="2"
-                placeholder="发送消息给 Manus"
-              />
-              <div class="input-actions">
-                <div class="input-icons">
-                  <button class="circle-btn">+</button>
-                  <button class="circle-btn">🔌</button>
-                  <button class="circle-btn">🧩</button>
+              <div class="composer">
+                <div class="hero-input compact">
+                  <textarea
+                    v-model="taskInput"
+                    rows="2"
+                    placeholder="发送消息给 Manus"
+                  />
+                  <div class="input-actions">
+                    <div class="input-icons">
+                      <button class="circle-btn">+</button>
+                      <button class="circle-btn">🔌</button>
+                      <button class="circle-btn">🧩</button>
+                    </div>
+                    <div class="input-right">
+                      <div class="input-voice">
+                        <button class="icon-btn ghost">💬</button>
+                        <button class="icon-btn ghost">🎤</button>
+                        <button
+                          class="send-btn"
+                          :class="{ muted: !sending && !taskInput.trim() }"
+                          :disabled="!sending && !taskInput.trim()"
+                          @click="onSendButtonClick"
+                        >
+                          {{ sending ? "■" : "↑" }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div class="input-right">
-                  <div class="input-voice">
-                    <button class="icon-btn ghost">💬</button>
-                    <button class="icon-btn ghost">🎤</button>
-                    <button
-                      class="send-btn"
-                      :class="{ muted: !sending && !taskInput.trim() }"
-                      :disabled="!sending && !taskInput.trim()"
-                      @click="onSendButtonClick"
-                    >
-                      {{ sending ? "■" : "↑" }}
+              </div>
+            </div>
+
+            <transition name="hitl-drawer">
+              <aside v-if="rightPanelVisible" class="browser-hitl-wrap">
+                <template v-if="rightPanelMode === 'browser'">
+                  <div class="browser-hitl-head">
+                    <div class="browser-hitl-meta">
+                      <span class="status-pill" :class="`status-${browserHitlStatus}`">
+                        {{ statusLabel(browserHitlStatus) }}
+                      </span>
+                      <a
+                        v-if="browserHitlNovncUrl"
+                        class="hitl-link"
+                        :href="browserHitlNovncUrl"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        新标签打开 noVNC
+                      </a>
+                    </div>
+                    <button class="icon-btn browser-hitl-close" @click="closeRightPanel">
+                      ×
                     </button>
                   </div>
-                </div>
-              </div>
-            </div>
+                  <div class="browser-hitl-actions">
+                    <button class="circle-btn hitl-btn" :disabled="browserHitlBusy" @click="refreshBrowserHitlStatus">
+                      刷新状态
+                    </button>
+                    <button
+                      class="circle-btn hitl-btn"
+                      :disabled="browserHitlBusy || !browserHitlSessionId || browserHitlStatus === 'waiting_human'"
+                      @click="controlBrowserHitl('pause_for_human')"
+                    >
+                      人工接管
+                    </button>
+                    <button
+                      class="circle-btn hitl-btn"
+                      :disabled="browserHitlBusy || !browserHitlSessionId || browserHitlStatus === 'running'"
+                      @click="controlBrowserHitl('resume')"
+                    >
+                      恢复自动
+                    </button>
+                    <button
+                      class="circle-btn hitl-btn danger"
+                      :disabled="browserHitlBusy || !browserHitlSessionId || ['done','failed','stopped'].includes(browserHitlStatus)"
+                      @click="controlBrowserHitl('stop')"
+                    >
+                      停止
+                    </button>
+                  </div>
+
+                  <div v-if="browserHitlError" class="browser-hitl-error">错误：{{ browserHitlError }}</div>
+                  <div class="browser-hitl-iframe-wrap">
+                    <iframe
+                      v-if="browserHitlNovncUrl"
+                      class="browser-hitl-iframe"
+                      :src="browserHitlNovncUrl"
+                      title="browser-hitl-novnc"
+                    />
+                    <div v-else class="browser-hitl-placeholder">等待工具返回 noVNC 地址...</div>
+                  </div>
+                </template>
+
+                <template v-else-if="rightPanelMode === 'file'">
+                  <div class="browser-hitl-head">
+                    <div class="file-preview-meta">
+                      <span class="file-preview-title">{{ filePreviewPath || "文件写入中" }}</span>
+                      <span class="status-pill" :class="`status-${filePreviewStatus}`">
+                        {{ statusLabel(filePreviewStatus) }}
+                      </span>
+                    </div>
+                    <button class="icon-btn browser-hitl-close" @click="closeRightPanel">×</button>
+                  </div>
+                  <div class="file-preview-actions">
+                    <button
+                      class="circle-btn hitl-btn"
+                      :class="{ active: filePreviewTab === 'preview' }"
+                      @click="filePreviewTab = 'preview'"
+                    >
+                      预览
+                    </button>
+                    <button
+                      class="circle-btn hitl-btn"
+                      :class="{ active: filePreviewTab === 'source' }"
+                      @click="filePreviewTab = 'source'"
+                    >
+                      源码
+                    </button>
+                  </div>
+                  <div v-if="filePreviewError" class="browser-hitl-error">错误：{{ filePreviewError }}</div>
+                  <div class="file-preview-content">
+                    <iframe
+                      v-if="filePreviewTab === 'preview' && canPreviewAsHtml"
+                      class="file-preview-iframe"
+                      :srcdoc="filePreviewContent"
+                      sandbox="allow-scripts allow-forms allow-modals"
+                      title="file-preview-html"
+                    />
+                    <pre
+                      v-else-if="filePreviewTab === 'preview'"
+                      class="file-preview-text"
+                    >{{ filePreviewContent }}</pre>
+                    <pre v-else class="file-preview-source">{{ filePreviewContent }}</pre>
+                  </div>
+                </template>
+              </aside>
+            </transition>
           </div>
         </section>
       </div>
@@ -1277,9 +2403,17 @@ const sendChat = async () => {
 
 <style scoped>
 .manus-shell {
+  --sidebar-width: 260px;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  transition: grid-template-columns 0.22s ease;
+}
+
+.manus-shell.sidebar-collapsed {
+  --sidebar-width: 0px;
 }
 
 .sidebar {
@@ -1289,6 +2423,16 @@ const sendChat = async () => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  overflow: hidden;
+  transition: padding 0.22s ease, opacity 0.18s ease, border-color 0.18s ease;
+}
+
+.manus-shell.sidebar-collapsed .sidebar {
+  opacity: 0;
+  pointer-events: none;
+  border-right-color: transparent;
+  padding-left: 0;
+  padding-right: 0;
 }
 
 .brand {
@@ -1315,16 +2459,18 @@ const sendChat = async () => {
   display: grid;
   gap: 6px;
   margin-top: 4px;
+  margin-bottom: 8px;
 }
 
 .nav-item {
-  background: transparent;
-  border: none;
+  background: #ffffff;
+  border: 1px solid rgba(22, 22, 22, 0.08);
   text-align: left;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
   color: #2a2a2a;
   cursor: pointer;
@@ -1332,16 +2478,65 @@ const sendChat = async () => {
 }
 
 .nav-item.active {
-  background: #ffffff;
-  box-shadow: var(--shadow-mini);
+  background: #f3f7ff;
+  border-color: rgba(45, 112, 245, 0.25);
+  box-shadow: 0 2px 10px rgba(20, 50, 120, 0.08);
   font-weight: 600;
 }
 
 .nav-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #a0a0a0;
+  background: #8f98a8;
+}
+
+.nav-item-create {
+  justify-content: space-between;
+  padding: 10px 10px 10px 12px;
+}
+
+.create-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nav-plus {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #7d879b;
+  font-size: 16px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.create-shortcuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+.hotkey-chip {
+  min-width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(108, 122, 153, 0.26);
+  background: #eef2fb;
+  color: #7c8aa7;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 -1px 0 rgba(80, 100, 140, 0.1);
 }
 
 .section {
@@ -1355,18 +2550,47 @@ const sendChat = async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #909090;
+  font-size: 14px;
+  letter-spacing: 0.01em;
+  color: #6b7a96;
+  font-weight: 700;
+  padding: 2px 4px 0;
+}
+
+.section-chevron {
+  font-size: 14px;
+  color: #7f8ca3;
+  display: inline-flex;
+  transition: transform 0.18s ease;
+}
+
+.section-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+.section-chevron-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.section-chevron-btn:hover {
+  background: rgba(31, 58, 108, 0.08);
 }
 
 .task-list {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   max-height: min(62vh, calc(100vh - 240px));
   overflow-y: auto;
-  padding: 4px 0 6px 2px;
+  padding: 4px 0 6px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
@@ -1394,71 +2618,158 @@ const sendChat = async () => {
 
 .task-item {
   width: 100%;
-  border: none;
-  padding: 14px 14px;
-  border-radius: var(--radius-md);
-  background: transparent;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  padding: 10px 12px;
+  border-radius: 18px;
+  background: #f8f9fd;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  color: #333;
-  font-size: 15px;
-  line-height: 1.3;
+  align-items: flex-start;
+  gap: 10px;
+  color: #2a3346;
+  font-size: 14px;
+  line-height: 1.25;
   cursor: pointer;
   text-align: left;
   overflow: hidden;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+  min-height: 56px;
 }
 
 .task-item.active {
-  background: #ffffff;
-  border: 1px solid rgba(22, 22, 22, 0.08);
-  box-shadow: var(--shadow-mini);
+  background: #f0f4ff;
+  border-color: rgba(63, 119, 235, 0.32);
+  box-shadow: 0 6px 18px rgba(54, 97, 170, 0.12);
 }
 
-.task-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid #c8c8c8;
+.task-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: #eceff5;
+  color: #5d6a81;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
   flex: 0 0 auto;
+  margin-top: 2px;
 }
 
-.task-dot.active {
-  border-color: var(--accent);
+.task-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+}
+
+.task-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .task-title {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 12px;
+  font-weight: 300;
+  color: #1f2a3e;
+  line-height: 1.2;
+}
+
+.task-time {
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: #8390a8;
+}
+
+.task-subtitle {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #8c95a9;
+  line-height: 1.2;
 }
 
 .task-actions {
   display: inline-flex;
   align-items: center;
-  margin-left: 6px;
+  margin-left: 4px;
   flex: 0 0 auto;
+  position: relative;
+  margin-top: 1px;
 }
 
 .task-delete {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
   border: 1px solid rgba(22, 22, 22, 0.18);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  color: #777;
+  font-size: 18px;
+  line-height: 1;
+  color: #6f7a8f;
   background: #fff;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(34, 48, 80, 0.08);
+  padding: 0;
 }
 
 .task-delete:hover {
-  color: #c62828;
-  border-color: #ef9a9a;
+  color: #354b74;
+  border-color: rgba(66, 112, 207, 0.28);
+  background: #f4f7ff;
+}
+
+.task-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  min-width: 170px;
+  background: #f8f9fd;
+  border: 1px solid rgba(72, 99, 156, 0.24);
+  border-radius: 20px;
+  padding: 8px;
+  box-shadow: 0 14px 28px rgba(24, 46, 88, 0.18);
+  z-index: 12;
+}
+
+.task-menu-item {
+  width: 100%;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.task-menu-item.danger {
+  color: #f25b5b;
+}
+
+.task-menu-item:hover {
+  background: rgba(232, 237, 249, 0.92);
+}
+
+.task-menu-icon {
+  font-size: 20px;
+  line-height: 1;
 }
 
 .task-empty {
@@ -1472,8 +2783,23 @@ const sendChat = async () => {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
   position: relative;
+  overflow: hidden;
+}
+
+.main.hitl-open {
+  padding-top: 0;
+  padding-right: 0;
+  padding-bottom: 0;
+}
+
+.main.hitl-open .topbar {
+  top: 14px;
+  left: 18px;
+  right: auto;
+  z-index: 8;
 }
 
 .topbar {
@@ -1489,9 +2815,18 @@ const sendChat = async () => {
 .top-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-weight: 600;
   font-size: 18px;
+}
+
+.sidebar-toggle-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 16px;
+  line-height: 1;
 }
 
 .chev {
@@ -1509,11 +2844,13 @@ const sendChat = async () => {
 }
 
 .main-center {
-  min-height: 100vh;
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
+  overflow: hidden;
 }
 
 .main-center.active {
@@ -1620,10 +2957,55 @@ const sendChat = async () => {
 .chat-view {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: min(900px, 92%);
+  width: 100%;
   margin: 80px auto 0;
   height: calc(100vh - 140px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-view.hitl-open {
+  margin-top: 0;
+  height: 100vh;
+}
+
+.chat-view.hitl-open .chat-primary {
+  padding-top: 72px;
+}
+
+.chat-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(980px, 100%);
+  margin: 0 auto;
+  height: 100%;
+  min-height: 0;
+  gap: 14px;
+  overflow: hidden;
+}
+
+.chat-layout.with-hitl {
+  width: 100%;
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr) clamp(500px, 46vw, 980px);
+}
+
+.chat-view.hitl-open .chat-layout.with-hitl {
+  height: 100vh;
+  gap: 0;
+}
+
+.chat-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-layout:not(.with-hitl) .chat-primary {
+  width: min(900px, 100%);
+  margin: 0 auto;
 }
 
 .task-progress-wrap {
@@ -1632,6 +3014,197 @@ const sendChat = async () => {
   border-radius: 22px;
   box-shadow: var(--shadow-mini);
   overflow: hidden;
+}
+
+.browser-hitl-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  background: #f9f9f8;
+  border-radius: 16px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.2);
+  padding: 12px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.chat-view.hitl-open .browser-hitl-wrap {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.browser-hitl-close {
+  width: 30px;
+  height: 30px;
+  font-size: 22px;
+  line-height: 1;
+  border-radius: 999px;
+  border: 1px solid rgba(22, 22, 22, 0.14);
+  background: #fff;
+  cursor: pointer;
+  color: #4f4f4f;
+}
+
+.browser-hitl-close:hover {
+  color: #111;
+  border-color: rgba(22, 22, 22, 0.28);
+}
+
+.browser-hitl-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.browser-hitl-meta {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.file-preview-meta {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+
+.file-preview-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #313131;
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hitl-link {
+  font-size: 12px;
+  color: #1269d6;
+  text-decoration: none;
+}
+
+.hitl-link:hover {
+  text-decoration: underline;
+}
+
+.browser-hitl-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hitl-btn {
+  border-radius: 10px;
+  width: auto;
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.hitl-btn.danger {
+  color: #cf1322;
+  border-color: #f5b5b1;
+}
+
+.hitl-btn.active {
+  color: #0958d9;
+  border-color: #91d5ff;
+  background: #e6f7ff;
+}
+
+.browser-hitl-error {
+  color: #cf1322;
+  font-size: 12px;
+}
+
+.browser-hitl-iframe-wrap {
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: 14px;
+  background: #101114;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+}
+
+.browser-hitl-iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: none;
+  display: block;
+}
+
+.browser-hitl-placeholder {
+  min-height: 220px;
+  color: #c9d1d9;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.file-preview-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.file-preview-content {
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: 14px;
+  background: #fff;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+}
+
+.file-preview-iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: none;
+  display: block;
+  background: #fff;
+}
+
+.file-preview-text,
+.file-preview-source {
+  margin: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-preview-source {
+  background: #fafafa;
+}
+
+.hitl-drawer-enter-active,
+.hitl-drawer-leave-active {
+  transition: transform 0.24s ease, opacity 0.24s ease;
+}
+
+.hitl-drawer-enter-from,
+.hitl-drawer-leave-to {
+  transform: translateX(24px);
+  opacity: 0;
 }
 
 .task-progress-summary {
@@ -1885,11 +3458,19 @@ const sendChat = async () => {
 
 .chat-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 4px 8px 12px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.chat-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .thinking-line {
@@ -1898,26 +3479,119 @@ const sendChat = async () => {
   padding: 4px 6px;
 }
 
+.thinking-timer {
+  color: #7f7f7f;
+  font-size: 13px;
+  padding: 4px 6px 0;
+}
+
 .chat-bubble {
-  max-width: min(72ch, 82%);
-  padding: 12px 16px;
-  border-radius: 18px;
-  background: #fff;
-  border: 1px solid rgba(22, 22, 22, 0.08);
-  box-shadow: var(--shadow-mini);
+  max-width: min(92ch, 100%);
+  padding: 6px 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   font-size: 15px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+.chat-bubble-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-bubble-meta {
+  font-size: 12px;
+  color: #8090ad;
+  margin-bottom: 6px;
+}
+
+.chat-file-list {
+  margin-top: 10px;
+}
+
+.chat-file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.chat-file-card,
+.chat-file-all-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border: 1px solid rgba(22, 22, 22, 0.12);
+  background: rgba(250, 252, 255, 0.96);
+  color: #1f2f49;
+  text-decoration: none;
+  border-radius: 18px;
+  padding: 14px 16px;
+  min-height: 92px;
+  width: 100%;
+  text-align: left;
+}
+
+.chat-file-all-card {
+  cursor: pointer;
+  font: inherit;
+}
+
+.chat-file-card:hover,
+.chat-file-all-card:hover {
+  border-color: rgba(59, 111, 246, 0.36);
+  background: rgba(236, 244, 255, 0.96);
+}
+
+.chat-file-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #78b4ff 0%, #4d89f0 100%);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  flex: 0 0 auto;
+}
+
+.chat-file-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-file-name {
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.2;
+  color: #1f2f49;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-file-size {
+  color: #6e7f9c;
+  flex: 0 0 auto;
+  font-size: 13px;
+}
+
 .chat-bubble.user {
   align-self: flex-end;
+  background: rgba(255, 255, 255, 0.95);
+  border-radius: 18px;
+  padding: 10px 14px;
 }
 
 .chat-bubble.assistant {
   align-self: flex-start;
-  background: #f7f6f4;
+  background: transparent;
 }
 
 .composer {
@@ -1926,15 +3600,19 @@ const sendChat = async () => {
   padding-bottom: 10px;
 }
 
-
 @media (max-width: 1200px) {
   .manus-shell {
-    grid-template-columns: 220px 1fr;
+    --sidebar-width: 220px;
+  }
+
+  .chat-layout.with-hitl {
+    grid-template-columns: minmax(0, 1fr) minmax(420px, 48vw);
   }
 }
 
 @media (max-width: 900px) {
   .manus-shell {
+    --sidebar-width: 0px;
     grid-template-columns: 1fr;
   }
 
@@ -1942,8 +3620,41 @@ const sendChat = async () => {
     display: none;
   }
 
+  .sidebar-toggle-btn {
+    display: none;
+  }
+
   .call-grid {
     grid-template-columns: 1fr;
+  }
+
+  .chat-view {
+    height: auto;
+    min-height: calc(100vh - 120px);
+  }
+
+  .chat-layout,
+  .chat-layout.with-hitl {
+    width: 100%;
+    grid-template-columns: 1fr;
+  }
+
+  .chat-layout:not(.with-hitl) .chat-primary {
+    width: 100%;
+  }
+
+  .browser-hitl-wrap {
+    height: min(70vh, 640px);
+    min-height: 360px;
+  }
+
+  .browser-hitl-head {
+    width: 100%;
+    align-items: flex-start;
+  }
+
+  .browser-hitl-iframe {
+    min-height: 220px;
   }
 }
 
@@ -1973,6 +3684,7 @@ const sendChat = async () => {
   font-weight: 600;
   cursor: pointer;
 }
+
 .icon-btn.circle {
   border-radius: 50%;
   width: 34px;

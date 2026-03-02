@@ -128,3 +128,40 @@ def test_publish_event_rejects_invalid_transition(monkeypatch) -> None:
     assert record.reducer_state is None
     assert record.history == []
     assert persisted == []
+
+
+def test_find_active_run_ignores_cancel_requested_record() -> None:
+    async def _case() -> str | None:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        record = manus_ws.RunRecord(
+            run_id="r-cancelled-pending",
+            session_id="s-1",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "hello"}],
+        )
+        record.cancel_event.set()
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[record.run_id] = record
+        return await manus_ws._find_active_run_by_session("s-1")
+
+    busy = asyncio.run(_case())
+    assert busy is None
+
+
+def test_find_active_run_returns_non_terminal_non_cancelled() -> None:
+    async def _case() -> str | None:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        record = manus_ws.RunRecord(
+            run_id="r-active",
+            session_id="s-2",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "hello"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[record.run_id] = record
+        return await manus_ws._find_active_run_by_session("s-2")
+
+    busy = asyncio.run(_case())
+    assert busy == "r-active"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 
 from fastapi import APIRouter, Query
@@ -67,6 +68,11 @@ def _is_lost_connection(exc: OperationalError) -> bool:
     )
 
 
+def _db_retry_sleep(attempt: int) -> None:
+    """断连重试前短暂退避，给连接恢复留出时间窗口。"""
+    time.sleep(0.2 * (attempt + 1))
+
+
 @router.get("/messages/sessions", response_model=SessionTaskListResponse)
 def get_user_sessions(
     user_id: int = Query(..., description="用户 ID（long）"),
@@ -75,7 +81,7 @@ def get_user_sessions(
     """按用户查询会话任务总数与列表。"""
     rows = []
     total = 0
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with session_scope() as session:
                 rows = ChatSessionsDAO.list_by_user(
@@ -86,15 +92,17 @@ def get_user_sessions(
                 total = ChatSessionsDAO.count_by_user(session=session, user_id=str(user_id))
             break
         except OperationalError as exc:
-            if attempt == 0 and _is_lost_connection(exc):
+            if attempt < 2 and _is_lost_connection(exc):
                 # 连接池内可能残留失效连接，先释放再重试。
                 try:
                     dispose_engine()
                 except Exception:
                     pass
+                _db_retry_sleep(attempt)
                 logger.warning(
-                    "get_user_sessions db lost connection, retry once: user_id=%s err=%s",
+                    "get_user_sessions db lost connection, retry: user_id=%s attempt=%s err=%s",
                     user_id,
+                    attempt + 1,
                     exc,
                 )
                 continue
@@ -127,7 +135,7 @@ def delete_session(
 ) -> DeleteSessionResponse:
     """删除指定会话任务。"""
     deleted = False
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with session_scope() as session:
                 deleted = ChatSessionsDAO.soft_delete_by_session_id(
@@ -137,16 +145,18 @@ def delete_session(
                 )
             break
         except OperationalError as exc:
-            if attempt == 0 and _is_lost_connection(exc):
+            if attempt < 2 and _is_lost_connection(exc):
                 # 连接池内可能残留失效连接，先释放再重试。
                 try:
                     dispose_engine()
                 except Exception:
                     pass
+                _db_retry_sleep(attempt)
                 logger.warning(
-                    "delete_session db lost connection, retry once: session_id=%s user_id=%s err=%s",
+                    "delete_session db lost connection, retry: session_id=%s user_id=%s attempt=%s err=%s",
                     session_id,
                     user_id,
+                    attempt + 1,
                     exc,
                 )
                 continue
@@ -173,7 +183,7 @@ def get_session_messages(
     """按会话读取历史消息（用于前端点击任务时回显对话）。"""
     rows = []
     authorized = False
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with session_scope() as session:
                 session_row = ChatSessionsDAO.get_by_session_id(
@@ -196,15 +206,17 @@ def get_session_messages(
                     rows = []
             break
         except OperationalError as exc:
-            if attempt == 0 and _is_lost_connection(exc):
+            if attempt < 2 and _is_lost_connection(exc):
                 try:
                     dispose_engine()
                 except Exception:
                     pass
+                _db_retry_sleep(attempt)
                 logger.warning(
-                    "get_session_messages db lost connection, retry once: session_id=%s user_id=%s err=%s",
+                    "get_session_messages db lost connection, retry: session_id=%s user_id=%s attempt=%s err=%s",
                     session_id,
                     user_id,
+                    attempt + 1,
                     exc,
                 )
                 continue

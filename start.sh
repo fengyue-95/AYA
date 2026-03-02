@@ -6,9 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Load .env if present (safely parse KEY=VALUE lines only)
 if [[ -f "$ROOT_DIR/.env" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
-    # Skip empty lines and comments
     [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
-    # Only accept KEY=VALUE lines
     if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
       key="${line%%=*}"
       val="${line#*=}"
@@ -17,10 +15,10 @@ if [[ -f "$ROOT_DIR/.env" ]]; then
   done < "$ROOT_DIR/.env"
 fi
 
-WS_HOST="${BROWSER_USE_WS_HOST:-0.0.0.0}"
-WS_PORT="${BROWSER_USE_WS_PORT:-8000}"
+APP_HOST="${AYA_APP_HOST:-0.0.0.0}"
+APP_PORT="${AYA_APP_PORT:-8000}"
 VITE_PORT="${VITE_PORT:-5173}"
-VITE_WS_URL="${VITE_BROWSER_USE_WS_URL:-ws://localhost:${WS_PORT}/ws/browser-use}"
+BACKEND_BASE_URL="${VITE_BACKEND_BASE_URL:-http://localhost:${APP_PORT}}"
 
 kill_port() {
   local port="$1"
@@ -49,29 +47,29 @@ cleanup() {
 }
 trap cleanup EXIT
 
-kill_port "$WS_PORT"
+kill_port "$APP_PORT"
 kill_port "$VITE_PORT"
 
 mkdir -p "$ROOT_DIR/output"
 
-echo "[start] Starting backend WebSocket server on ${WS_HOST}:${WS_PORT}"
+echo "[start] Starting API server on ${APP_HOST}:${APP_PORT}"
 (
   cd "$ROOT_DIR"
-  python -m uvicorn service.browser_use_ws:app --host "$WS_HOST" --port "$WS_PORT"
-) >"$ROOT_DIR/output/browser_use_ws.log" 2>&1 &
+  python -m uvicorn service.app:app --host "$APP_HOST" --port "$APP_PORT"
+) >"$ROOT_DIR/output/aya_api.log" 2>&1 &
 BACK_PID=$!
 
-echo "[start] Starting frontend on :${VITE_PORT} (WS: ${VITE_WS_URL})"
+echo "[start] Starting frontend on :${VITE_PORT} (backend: ${BACKEND_BASE_URL})"
 (
   cd "$ROOT_DIR/frontend"
-  export VITE_BROWSER_USE_WS_URL="$VITE_WS_URL"
+  export VITE_BACKEND_BASE_URL="$BACKEND_BASE_URL"
   npm run dev -- --host 0.0.0.0 --port "$VITE_PORT"
-) >"$ROOT_DIR/output/browser_use_frontend.log" 2>&1 &
+) >"$ROOT_DIR/output/aya_frontend.log" 2>&1 &
 FRONT_PID=$!
 
 echo "[start] Backend PID: $BACK_PID"
 echo "[start] Frontend PID: $FRONT_PID"
-echo "[start] Logs: output/browser_use_ws.log, output/browser_use_frontend.log"
+echo "[start] Logs: output/aya_api.log, output/aya_frontend.log"
 echo "[start] Press Ctrl+C to stop."
 
 wait

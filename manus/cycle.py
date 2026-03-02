@@ -22,7 +22,6 @@ from manus.contracts import (
     StepCallRecord,
     StepStatus,
 )
-from manus.clarifier import detect_missing_info_by_llm, format_clarification_message
 from manus.corrector import StepCorrector
 from manus.evaluator import StepEvaluator
 from manus.executor import StepExecutor, StepRunner
@@ -44,6 +43,7 @@ class ManusCycle:
         config: OrchestrationConfig | None = None,
         event_sink: CycleEventSink | None = None,
         cancel_event: Event | None = None,
+        session_id: str | None = None,
     ) -> None:
         self._planner = planner or Planner()
         self._executor = executor or StepExecutor()
@@ -52,6 +52,7 @@ class ManusCycle:
         self._config = config or OrchestrationConfig.from_env()
         self._event_sink = event_sink
         self._cancel_event = cancel_event
+        self._session_id = session_id
         # 事件入口统一化：
         # - 所有 cycle 事件通过 _emit 发出；
         # - executor 内部 tool.request/tool.response 也绑定到 _emit；
@@ -136,7 +137,11 @@ class ManusCycle:
             return False
 
         replan_goal = self._build_replan_goal(state, failed_step, reason)
-        replanned = self._planner.create_plan(replan_goal, available_tools=available_tools)
+        replanned = self._planner.create_plan(
+            replan_goal,
+            available_tools=available_tools,
+            session_id=self._session_id,
+        )
         if not replanned.steps:
             return False
 
@@ -243,8 +248,17 @@ class ManusCycle:
         - 每轮都会写 trace/call_history，方便前端展示和排障
         - 所有退出路径都归一为 CycleStatus
         """
-        plan = self._planner.create_plan(goal, available_tools=available_tools)
-        state = CycleState(goal=goal, plan=plan, cancel_event=self._cancel_event)
+        plan = self._planner.create_plan(
+            goal,
+            available_tools=available_tools,
+            session_id=self._session_id,
+        )
+        state = CycleState(
+            goal=goal,
+            plan=plan,
+            cancel_event=self._cancel_event,
+            session_id=str(self._session_id or "").strip(),
+        )
         self._emit("plan.created", build_cycle_plan_payload(state))
 
         if not state.plan.steps:
@@ -257,38 +271,7 @@ class ManusCycle:
             )
             return state
 
-        clarification = detect_missing_info_by_llm(
-            goal=goal,
-            plan_steps=state.plan.steps,
-            available_tools=available_tools,
-            confirmed_slots=confirmed_slots,
-        )
-        if clarification is not None and clarification.needs_input:
-            state.status = CycleStatus.NEEDS_USER_INPUT
-            state.failure_reason = format_clarification_message(clarification)
-            slots = [str(item).strip() for item in clarification.missing_slots if str(item).strip()]
-            if not slots:
-                slots = [
-                    str(item.slot).strip()
-                    for item in clarification.questions
-                    if str(item.slot).strip()
-                ]
-            # 去重后写入状态，供上层恢复时复用。
-            dedup_slots: list[str] = []
-            seen_slots: set[str] = set()
-            for slot in slots:
-                if slot in seen_slots:
-                    continue
-                seen_slots.add(slot)
-                dedup_slots.append(slot)
-            state.awaiting_slots = dedup_slots
-            state.clarification_questions = clarification.to_payload().get("questions", [])
-            self._emit(
-                "clarification.requested",
-                clarification.to_payload(),
-            )
-            self._emit("plan.created", build_cycle_plan_payload(state))
-            return state
+        _ = confirmed_slots
 
         while state.status == CycleStatus.RUNNING and state.round_index < self._config.max_rounds:
             if state.cancel_event is not None and state.cancel_event.is_set():
@@ -533,6 +516,7 @@ class ManusCycle:
                     "completed_steps": state.completed_steps,
                     "total_steps": len(state.plan.steps),
                     "final_answer": state.final_answer,
+                    "generated_files": list(state.generated_files),
                 },
             )
         return state
@@ -577,8 +561,6 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
                 "step_id": step.step_id,
                 "objective": step.objective,
                 "completion_criteria": step.completion_criteria,
-                "tool_name": step.tool_name,
-                "tool_args": dict(step.tool_args or {}),
                 "status": step.status.value,
                 "retry_count": step.retry_count,
                 "fallback_count": step.fallback_count,
@@ -606,6 +588,7 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
         ],
         "failure_reason": _trim_text(state.failure_reason),
         "final_answer": _trim_text(state.final_answer),
+        "generated_files": list(state.generated_files),
         "steps": steps,
     }
 
@@ -618,6 +601,7 @@ def run_cycle(
     event_sink: CycleEventSink | None = None,
     cancel_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
+    session_id: str | None = None,
 ) -> CycleState:
     """便捷调用入口。
 
@@ -630,6 +614,7 @@ def run_cycle(
         config=config,
         event_sink=event_sink,
         cancel_event=cancel_event,
+        session_id=session_id,
     )
     return cycle.run(
         goal,

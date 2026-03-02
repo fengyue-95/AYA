@@ -59,7 +59,7 @@ class PlanStep:
     - step_id：步骤唯一标识（如 s1/s2）
     - objective：步骤目标，尽量保持“单一步骤做一件事”
     - completion_criteria：判定步骤是否完成的最小标准
-    - tool_name/tool_args：Planner 给出的建议工具和入参
+    - tool_name/tool_args：执行层动作快照（planner 阶段默认 llm + {}）
     - call_history：该步骤完整调用轨迹（便于前端展示与排障）
     """
 
@@ -193,4 +193,6 @@ class CycleState:
     trace: list[CycleTrace] = field(default_factory=list)
     final_answer: str = ""
     failure_reason: str = ""
+    session_id: str = ""
+    generated_files: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: Event | None = None

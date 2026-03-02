@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from typing import Any
 
 from manus.contracts import Action, CycleState, ExecutionResult
@@ -58,6 +60,133 @@ def _serialize_tool_output_raw(value: Any) -> str:
         return str(value)
 
 
+def _coerce_mapping(value: Any) -> dict[str, Any]:
+    """尽力把工具输出归一化为 dict，便于读取关键字段。"""
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        try:
+            dumped = value.model_dump(exclude_none=True)
+            if isinstance(dumped, dict):
+                return dumped
+        except Exception:
+            pass
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _extract_browser_session_id(payload: dict[str, Any]) -> str:
+    """从 browser HITL 输出中提取 session_id。"""
+    direct = str(payload.get("session_id") or "").strip()
+    if direct:
+        return direct
+    session = payload.get("session")
+    if isinstance(session, dict):
+        nested = str(session.get("session_id") or "").strip()
+        if nested:
+            return nested
+    return ""
+
+
+def _extract_browser_status(payload: dict[str, Any]) -> str:
+    """从 browser HITL 输出中提取 status。"""
+    direct = str(payload.get("status") or "").strip().lower()
+    if direct:
+        return direct
+    session = payload.get("session")
+    if isinstance(session, dict):
+        nested = str(session.get("status") or "").strip().lower()
+        if nested:
+            return nested
+    return ""
+
+
+def _find_tool_by_normalized_name(tool_specs: list[Any], normalized_name: str) -> Any | None:
+    for tool in tool_specs or []:
+        if _normalize_tool_name(getattr(tool, "name", "")) == normalized_name:
+            return tool
+    return None
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = str(os.getenv(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _invoke_browser_result_until_terminal(
+    *,
+    start_output: Any,
+    tool_specs: list[Any],
+) -> Any:
+    """针对 browser_session_start，阻塞等待会话终态再返回。"""
+    wait_on_start = os.getenv("BROWSER_HITL_WAIT_RESULT_ON_START", "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not wait_on_start:
+        return start_output
+
+    start_payload = _coerce_mapping(start_output)
+    session_id = _extract_browser_session_id(start_payload)
+    if not session_id:
+        return start_output
+
+    terminal_statuses = {"done", "failed", "stopped"}
+    initial_status = _extract_browser_status(start_payload)
+    if initial_status in terminal_statuses:
+        return start_output
+
+    result_tool = _find_tool_by_normalized_name(tool_specs, "browser-session-result")
+    status_tool = _find_tool_by_normalized_name(tool_specs, "browser-session-status")
+    poll_tool = result_tool or status_tool
+    if poll_tool is None:
+        return start_output
+
+    # timeout<=0 表示无限等待，直到会话进入终态。
+    timeout_s = _env_float("BROWSER_HITL_RESULT_TIMEOUT_SECONDS", 60.0)
+    interval_s = max(0.2, _env_float("BROWSER_HITL_RESULT_POLL_INTERVAL_SECONDS", 0.5))
+    start_ts = time.monotonic()
+    deadline = None if timeout_s <= 0 else start_ts + max(5.0, timeout_s)
+
+    latest_output: Any = start_output
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        time.sleep(interval_s)
+        latest_output = _invoke_tool_direct(poll_tool, {"session_id": session_id})
+        latest_payload = _coerce_mapping(latest_output)
+        latest_status = _extract_browser_status(latest_payload)
+        if latest_status in terminal_statuses:
+            return latest_output
+
+    # 超时后返回最近一次快照，并附带等待信息供上层生成明确错误提示。
+    waited_s = max(0.0, time.monotonic() - start_ts)
+    latest_payload = _coerce_mapping(latest_output)
+    if latest_payload:
+        payload = dict(latest_payload)
+        payload["_browser_wait_timeout"] = True
+        payload["_browser_waited_seconds"] = round(waited_s, 2)
+        payload["_browser_timeout_seconds"] = timeout_s
+        return payload
+    return latest_output
+
+
 def _invoke_tool_direct(tool: Any, tool_args: dict[str, Any]) -> Any:
     """直接调用单个工具，返回原始结果。"""
     args = dict(tool_args or {})
@@ -90,11 +219,6 @@ def build_chat_step_runner(
         from service.chat.llm_generation import generate_answer_with_tools
 
         # 当 planner 指定了工具时，把建议工具信息显式喂给模型。
-        tool_hint = (
-            f"\n建议工具: {action.tool}\n建议入参: {action.tool_args}"
-            if action.tool != "llm"
-            else ""
-        )
         previous_results: list[str] = []
         for step in state.plan.steps:
             if step.step_id == action.step_id:
@@ -117,7 +241,6 @@ def build_chat_step_runner(
             f"{history_context}"
             "### 当前步骤\n"
             f"{action.instruction}\n"
-            f"{tool_hint}\n"
             "如当前步骤需要参数，请优先使用上面“已完成步骤结果”中的具体值，"
             "禁止继续使用占位词（例如“某字段待补充/上一步结果”）。\n"
             "请只输出当前步骤所需结果。"
@@ -131,13 +254,64 @@ def build_chat_step_runner(
                     error_message=f"tool not found for action.tool={action.tool}",
                 )
             try:
-                raw = _invoke_tool_direct(selected_tools[0], dict(action.tool_args or {}))
+                selected_tool = selected_tools[0]
+                raw = _invoke_tool_direct(selected_tool, dict(action.tool_args or {}))
+                selected_name = _normalize_tool_name(getattr(selected_tool, "name", action.tool))
+                if selected_name == "browser-session-start":
+                    raw = _invoke_browser_result_until_terminal(
+                        start_output=raw,
+                        tool_specs=tool_specs,
+                    )
             except Exception as exc:
                 return ExecutionResult(
                     success=False,
                     error_type=exc.__class__.__name__,
                     error_message=str(exc),
                 )
+            if selected_name == "browser-session-start":
+                snapshot = _coerce_mapping(raw)
+                status = _extract_browser_status(snapshot)
+                browser_session_id = _extract_browser_session_id(snapshot)
+                if status not in {"done", "failed", "stopped"}:
+                    wait_timed_out = bool(snapshot.get("_browser_wait_timeout"))
+                    waited_s = snapshot.get("_browser_waited_seconds")
+                    timeout_s = snapshot.get("_browser_timeout_seconds")
+                    timeout_hint = (
+                        f", waited={waited_s}s, timeout={timeout_s}s"
+                        if wait_timed_out
+                        else ""
+                    )
+                    return ExecutionResult(
+                        success=False,
+                        error_type="BrowserSessionTimeout" if wait_timed_out else "BrowserSessionNotCompleted",
+                        error_message=(
+                            f"browser session is not completed yet: status={status or 'unknown'}"
+                            + (f", session_id={browser_session_id}" if browser_session_id else "")
+                            + timeout_hint
+                        ),
+                        metadata={
+                            "browser_session_id": browser_session_id,
+                            "browser_session_status": status or "unknown",
+                            "browser_wait_timed_out": wait_timed_out,
+                            "browser_waited_seconds": waited_s,
+                            "browser_timeout_seconds": timeout_s,
+                        },
+                    )
+                if status in {"failed", "stopped"}:
+                    error_detail = str(snapshot.get("error") or "").strip()
+                    return ExecutionResult(
+                        success=False,
+                        error_type="BrowserSessionFailed" if status == "failed" else "BrowserSessionStopped",
+                        error_message=(
+                            error_detail
+                            or f"browser session ended with status={status}"
+                            + (f", session_id={browser_session_id}" if browser_session_id else "")
+                        ),
+                        metadata={
+                            "browser_session_id": browser_session_id,
+                            "browser_session_status": status,
+                        },
+                    )
             content = _serialize_tool_output_raw(raw).strip()
             if not content:
                 return ExecutionResult(

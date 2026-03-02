@@ -67,13 +67,16 @@ _CANONICAL_EVENT_ADAPTER = TypeAdapter(CanonicalEvent)
 # 语义说明：
 # - INIT 只能被 RUN_ACCEPTED 推进；
 # - COMPLETED/FAILED/ABORTED 视为终态，只允许回放或开启新意图；
-# - WAITING_USER 仅在用户补充后回到 RUNNING。
+# - WAITING_USER 允许接收计划/回答快照更新，但仅在用户补充后回到 RUNNING。
 RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
     RunStatus.INIT: {
         CanonicalEventType.RUN_ACCEPTED: RunStatus.ACCEPTED,
     },
     RunStatus.ACCEPTED: {
         CanonicalEventType.PLAN_CREATED: RunStatus.PLANNING,
+        # 兼容 fallback 单次链路：可能没有 plan/step 事件，直接产出最终回答并收口。
+        CanonicalEventType.ASSISTANT_FINAL: RunStatus.RUNNING,
+        CanonicalEventType.RUN_COMPLETED: RunStatus.COMPLETED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
     },
@@ -98,6 +101,9 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
     },
     RunStatus.WAITING_USER: {
+        # 澄清阶段仍可能收到计划刷新与助手追问文本，状态保持 waiting_user。
+        CanonicalEventType.PLAN_CREATED: RunStatus.WAITING_USER,
+        CanonicalEventType.ASSISTANT_FINAL: RunStatus.WAITING_USER,
         CanonicalEventType.USER_SUPPLEMENT_RECEIVED: RunStatus.RUNNING,
         CanonicalEventType.USER_NEW_INTENT_RECEIVED: RunStatus.ACCEPTED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,

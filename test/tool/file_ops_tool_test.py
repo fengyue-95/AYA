@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from service.common.tool_runtime_events import bind_tool_event_context
+from tool.local.file_ops import file_copy, file_move, file_write
+
+
+def test_file_copy_dir_to_existing_file_with_overwrite() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        src_dir = root / "src_dir"
+        src_dir.mkdir()
+        (src_dir / "a.txt").write_text("A", encoding="utf-8")
+
+        dst_file = root / "dst_target"
+        dst_file.write_text("old", encoding="utf-8")
+
+        result = file_copy(str(src_dir), str(dst_file), overwrite=True)
+        assert result.get("status") == "ok"
+        final_dst = Path(str(result["dst"]))
+        assert final_dst.is_dir()
+        assert (final_dst / "a.txt").read_text(encoding="utf-8") == "A"
+
+
+def test_file_move_file_to_existing_dir_does_not_replace_dir() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        src_file = root / "src.txt"
+        src_file.write_text("new", encoding="utf-8")
+
+        dst_dir = root / "target"
+        dst_dir.mkdir()
+        (dst_dir / "keep.txt").write_text("keep", encoding="utf-8")
+        (dst_dir / "src.txt").write_text("old", encoding="utf-8")
+
+        result = file_move(str(src_file), str(dst_dir), overwrite=True)
+        assert result.get("status") == "ok"
+        assert dst_dir.exists() and dst_dir.is_dir()
+        assert (dst_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
+        assert (dst_dir / "src.txt").read_text(encoding="utf-8") == "new"
+
+
+def test_file_write_is_scoped_by_session_context(monkeypatch) -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        monkeypatch.setenv("SESSION_FILE_ROOT", tmpdir)
+        generated_files: list[dict] = []
+
+        with bind_tool_event_context(
+            emitter=lambda _event_type, _payload: None,
+            step_id="s1",
+            round_index=1,
+            session_id="sess-abc",
+            generated_file_sink=lambda item: generated_files.append(dict(item)),
+        ):
+            result = file_write("demo/index.html", "<html>ok</html>")
+
+        assert result.get("status") == "ok"
+        assert result.get("session_scoped") is True
+        assert result.get("session_id") == "sess-abc"
+        assert result.get("relative_path") == "demo/index.html"
+        final_path = Path(str(result.get("path", "")))
+        assert final_path.exists()
+        assert str(final_path).startswith(str((Path(tmpdir) / "sess-abc").resolve()))
+        assert generated_files
+        assert generated_files[0].get("download_url", "").startswith("/api/files/download?")
