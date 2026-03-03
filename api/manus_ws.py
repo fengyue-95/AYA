@@ -22,6 +22,7 @@ from api.manus_run_store import (
 )
 from manus.state_machine import reduce_raw_event
 from service.chat.chat import SessionBusyError, handle_chat
+from service.task_steps import sync_task_steps_from_run_state
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -374,6 +375,16 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
     2) 交给 reducer 做合法性校验与状态迁移；
     3) reducer 接纳后才生成 envelope、广播、持久化。
     """
+    step_state_snapshot: dict[str, Any] | None = None
+    should_sync_task_steps = event_type in {
+        "plan.created",
+        "step.started",
+        "step.updated",
+        "replan.applied",
+        "run.completed",
+        "run.error",
+    }
+
     async with _RUNS_LOCK:
         record = _RUNS.get(run_id)
         if record is None:
@@ -400,6 +411,11 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
             record.status = status_snapshot
             record.terminal_emitted = terminal_snapshot
             ts = reduced.state.updated_at
+            if should_sync_task_steps:
+                try:
+                    step_state_snapshot = reduced.state.model_dump(mode="python")
+                except Exception:
+                    step_state_snapshot = None
         else:
             # 兼容未纳入 canonical 的历史事件，保持原先透传行为。
             record.seq = next_seq
@@ -441,6 +457,14 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
         status=status_snapshot,
         terminal_emitted=bool(terminal_snapshot),
     )
+    if should_sync_task_steps and step_state_snapshot:
+        await asyncio.to_thread(
+            sync_task_steps_from_run_state,
+            step_state_snapshot,
+            fallback_session_id=str(envelope.get("session_id") or ""),
+            fallback_task_id=str(envelope.get("run_id") or ""),
+            fallback_seq=int(envelope.get("seq") or 0),
+        )
 
 
 async def _detach_subscriber(run_id: str, queue: asyncio.Queue) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
@@ -11,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 
 from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
 from dao.db import dispose_engine, session_scope
+from service.task_steps import get_latest_task_plan_by_session
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -58,6 +60,10 @@ class SessionMessageListResponse(BaseModel):
     user_id: int = Field(description="用户 ID")
     total: int = Field(description="返回消息条数")
     messages: list[SessionMessageItem] = Field(default_factory=list, description="历史消息列表")
+    latest_plan: dict[str, Any] | None = Field(
+        default=None,
+        description="该 session 最新 run 的任务进度快照（来自 Mongo，不含工具调用明细）",
+    )
 
 
 def _is_lost_connection(exc: OperationalError) -> bool:
@@ -238,6 +244,7 @@ def get_session_messages(
             user_id=user_id,
             total=0,
             messages=[],
+            latest_plan=None,
         )
 
     messages: list[SessionMessageItem] = []
@@ -261,9 +268,11 @@ def get_session_messages(
                 created_at=getattr(row, "created_at", None),
             )
         )
+    latest_plan = get_latest_task_plan_by_session(session_id)
     return SessionMessageListResponse(
         session_id=session_id,
         user_id=user_id,
         total=len(messages),
         messages=messages,
+        latest_plan=latest_plan,
     )
