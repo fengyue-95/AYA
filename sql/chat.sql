@@ -17,6 +17,7 @@ CREATE TABLE `chat_sessions` (
 CREATE TABLE `chat_messages` (
     `message_id` BIGINT UNSIGNED NOT NULL COMMENT '消息唯一ID(雪花算法)',
     `session_id` VARCHAR(64) NOT NULL COMMENT '关联会话ID',
+    `task_id` VARCHAR(64) DEFAULT NULL COMMENT '关联运行ID(run_id)',
     `role` ENUM('user', 'assistant', 'system', 'tool') NOT NULL COMMENT '发送者角色',
     `content` TEXT NOT NULL COMMENT '原始对话内容',
     `domain_id` VARCHAR(32) DEFAULT NULL COMMENT '本次命中领域',
@@ -29,5 +30,20 @@ CREATE TABLE `chat_messages` (
     `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '消息产生时间',
     PRIMARY KEY (`message_id`),
     INDEX `idx_session_time` (`session_id`, `created_at`),
+    INDEX `idx_chat_messages_session_task` (`session_id`, `task_id`),
     INDEX `idx_parent_id` (`parent_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI对话明细表';
+
+
+CREATE TABLE `chat_run_tasks` (
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话唯一标识(由UUID或业务生成)',
+    `task_id` VARCHAR(64) NOT NULL COMMENT '运行cycle ID(run_id)',
+    `user_id` VARCHAR(64) NOT NULL COMMENT '用户ID',
+    `status` TINYINT DEFAULT '1' COMMENT '状态: 1-活跃, 2-已归档, 3-已逻辑删除',
+    `app_id` VARCHAR(32) DEFAULT 'default' COMMENT '所属应用/客户端ID',
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后更新时间',
+    PRIMARY KEY (`session_id`, `task_id`),
+    INDEX `idx_chat_run_tasks_session_updated` (`session_id`, `updated_at`),
+    INDEX `idx_chat_run_tasks_user_created` (`user_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会话与运行任务关联表';

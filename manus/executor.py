@@ -96,17 +96,22 @@ class StepExecutor:
         path = str(file_info.get("path") or "").strip()
         rel = str(file_info.get("relative_path") or "").strip()
         session_id = str(file_info.get("session_id") or state.session_id or "").strip()
+        run_id = str(file_info.get("run_id") or state.run_id or "").strip()
         if not path and not rel:
             return
-        signature = f"{session_id}|{rel}|{path}"
+        enriched = dict(file_info)
+        enriched["session_id"] = session_id
+        enriched["run_id"] = run_id
+        signature = f"{session_id}|{run_id}|{rel}|{path}"
         for index, item in enumerate(state.generated_files):
             old_session = str(item.get("session_id") or "").strip()
+            old_run = str(item.get("run_id") or "").strip()
             old_rel = str(item.get("relative_path") or "").strip()
             old_path = str(item.get("path") or "").strip()
-            if signature == f"{old_session}|{old_rel}|{old_path}":
-                state.generated_files[index] = dict(file_info)
+            if signature == f"{old_session}|{old_run}|{old_rel}|{old_path}":
+                state.generated_files[index] = enriched
                 return
-        state.generated_files.append(dict(file_info))
+        state.generated_files.append(enriched)
 
     def build_action(self, step: PlanStep, state: CycleState | None = None) -> Action:
         """从步骤构建原子 Action（执行期动态解析参数）。"""
@@ -193,6 +198,7 @@ class StepExecutor:
                 step_id=action.step_id,
                 round_index=state.round_index,
                 session_id=state.session_id,
+                run_id=state.run_id,
                 generated_file_sink=lambda row: self._append_generated_file(state, row),
             ):
                 raw = self._step_runner(action, state)

@@ -6,8 +6,11 @@ import os
 import re
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
+from service.common.session_file_store import resolve_session_scoped_path
+from service.common.tool_runtime_events import get_bound_run_id, get_bound_session_id
 from service.common.tool_loader import ToolSpec
 
 
@@ -15,9 +18,66 @@ def _base_url() -> str:
     return os.getenv("BROWSER_HITL_API_BASE", "http://127.0.0.1:8000/api/browser-hitl").rstrip("/")
 
 
-_SCHEME_PATTERN = re.compile(r"\b(?:https?|file)://", re.IGNORECASE)
 _ABS_HTML_PATH_PATTERN = re.compile(r"(/[\w./-]+\.html?)", re.IGNORECASE)
 _REL_HTML_PATH_PATTERN = re.compile(r"\b([\w./-]+\.html?)\b", re.IGNORECASE)
+_LOCAL_URL_HTML_PATTERN = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost):\d+/([\w./-]+\.html?)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_local_html_path(task: str) -> str:
+    """Resolve local html path to current run folder when possible."""
+    text = str(task or "").strip()
+    if not text:
+        return ""
+
+    candidate = ""
+    local_url = _LOCAL_URL_HTML_PATTERN.search(text)
+    if local_url:
+        candidate = local_url.group(1)
+    else:
+        abs_match = _ABS_HTML_PATH_PATTERN.search(text)
+        if abs_match:
+            candidate = abs_match.group(1)
+        else:
+            rel_match = _REL_HTML_PATH_PATTERN.search(text)
+            if rel_match:
+                candidate = rel_match.group(1)
+    if not candidate:
+        return ""
+
+    cleaned = str(candidate).replace("\\", "/").strip().lstrip("./")
+    if cleaned.startswith("/"):
+        cleaned = cleaned.lstrip("/")
+    if cleaned.startswith("app/"):
+        cleaned = cleaned[4:]
+
+    session_id = get_bound_session_id()
+    run_id = get_bound_run_id()
+    if session_id:
+        try_rel = [cleaned, Path(cleaned).name]
+        seen: set[str] = set()
+        for rel in try_rel:
+            rel_norm = str(rel or "").strip().lstrip("./")
+            if not rel_norm or rel_norm in seen:
+                continue
+            seen.add(rel_norm)
+            try:
+                target, _, _ = resolve_session_scoped_path(
+                    session_id=session_id,
+                    run_id=run_id or None,
+                    raw_path=rel_norm,
+                )
+            except Exception:
+                continue
+            if target.exists() and target.is_file():
+                return str(target)
+
+    absolute = Path("/" + cleaned).resolve()
+    if absolute.exists() and absolute.is_file():
+        return str(absolute)
+    return ""
 
 
 def _normalize_browser_task(task: str) -> str:
@@ -25,28 +85,13 @@ def _normalize_browser_task(task: str) -> str:
     text = str(task or "").strip()
     if not text:
         return text
-    if _SCHEME_PATTERN.search(text):
+    resolved_path = _resolve_local_html_path(text)
+    if not resolved_path:
+        # No local file candidate found: keep original task.
         return text
-
-    match = _ABS_HTML_PATH_PATTERN.search(text)
-    file_name = ""
-    file_path = ""
-    if match:
-        file_path = match.group(1)
-        file_name = file_path.rsplit("/", 1)[-1]
-    else:
-        rel = _REL_HTML_PATH_PATTERN.search(text)
-        if rel:
-            rel_path = rel.group(1).lstrip("./")
-            file_name = rel_path.rsplit("/", 1)[-1]
-            file_path = f"/app/{rel_path}"
-    if not file_path or not file_name:
-        return text
-
     return (
-        f"Open file://{file_path} in browser. "
-        f"If direct file open fails, run `python3 -m http.server 5500` in /app, "
-        f"then open http://127.0.0.1:5500/{file_name} and verify page content."
+        f"Open file://{resolved_path} in browser and verify page content. "
+        "Do not execute shell commands in browser context."
     )
 
 

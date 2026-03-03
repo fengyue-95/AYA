@@ -33,8 +33,21 @@ def _langfuse_host() -> str:
     return _clean_env(os.getenv("LANGFUSE_BASE_URL")) or _clean_env(os.getenv("LANGFUSE_HOST"))
 
 
+def _is_truthy(raw: str | None, default: bool = True) -> bool:
+    text = _clean_env(raw).lower()
+    if not text:
+        return default
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def _langfuse_enabled() -> bool:
-    """判断 Langfuse 是否启用（以密钥是否存在为准）。"""
+    """判断 Langfuse 是否启用（开关 + 密钥）。"""
+    if not _is_truthy(os.getenv("LANGFUSE_ENABLED"), default=True):
+        return False
     return bool(_langfuse_public_key() and _langfuse_secret_key())
 
 

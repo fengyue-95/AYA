@@ -52,6 +52,7 @@ def test_file_write_is_scoped_by_session_context(monkeypatch) -> None:
             step_id="s1",
             round_index=1,
             session_id="sess-abc",
+            run_id="run-xyz",
             generated_file_sink=lambda item: generated_files.append(dict(item)),
         ):
             result = file_write("demo/index.html", "<html>ok</html>")
@@ -59,9 +60,11 @@ def test_file_write_is_scoped_by_session_context(monkeypatch) -> None:
         assert result.get("status") == "ok"
         assert result.get("session_scoped") is True
         assert result.get("session_id") == "sess-abc"
+        assert result.get("run_id") == "run-xyz"
         assert result.get("relative_path") == "demo/index.html"
         final_path = Path(str(result.get("path", "")))
         assert final_path.exists()
-        assert str(final_path).startswith(str((Path(tmpdir) / "sess-abc").resolve()))
+        assert str(final_path).startswith(str((Path(tmpdir) / "sess-abc" / "run-xyz").resolve()))
         assert generated_files
+        assert generated_files[0].get("run_id") == "run-xyz"
         assert generated_files[0].get("download_url", "").startswith("/api/files/download?")

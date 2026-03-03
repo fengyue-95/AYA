@@ -10,20 +10,26 @@ from service.common.session_file_store import (
     resolve_session_scoped_path,
 )
 from service.common.tool_loader import ToolSpec
-from service.common.tool_runtime_events import emit_generated_file, get_bound_session_id
+from service.common.tool_runtime_events import (
+    emit_generated_file,
+    get_bound_run_id,
+    get_bound_session_id,
+)
 
 
 def _resolve_path_with_meta(raw_path: str) -> tuple[Path, dict]:
     text = str(raw_path or "").strip()
     session_id = get_bound_session_id()
+    run_id = get_bound_run_id()
     if session_id:
-        target, session_dir, relative_path = resolve_session_scoped_path(session_id, text)
+        target, session_dir, relative_path = resolve_session_scoped_path(session_id, text, run_id=run_id or None)
         meta = {
             "session_scoped": True,
             "session_id": session_id,
+            "run_id": run_id,
             "session_dir": str(session_dir),
             "relative_path": relative_path,
-            "download_url": build_session_file_download_url(session_id, relative_path),
+            "download_url": build_session_file_download_url(session_id, relative_path, run_id=run_id or None),
         }
         return target, meta
     return Path(text).expanduser().resolve(), {}
@@ -48,19 +54,22 @@ def file_read(path: str, encoding: str = "utf-8") -> dict:
         return {"error": "path 不能为空"}
 
     try:
-        file_path = _resolve_path(path)
+        file_path, path_meta = _resolve_path_with_meta(path)
         if not file_path.exists():
             return {"error": f"文件不存在: {path}"}
         if not file_path.is_file():
             return {"error": f"不是文件: {path}"}
 
         content = file_path.read_text(encoding=encoding)
-        return {
+        result = {
             "status": "ok",
             "path": str(file_path),
             "size": file_path.stat().st_size,
             "content": content,
         }
+        if path_meta:
+            result.update(path_meta)
+        return result
     except UnicodeDecodeError as exc:
         return {"error": f"文件编码错误: {exc}"}
     except Exception as exc:
@@ -92,6 +101,7 @@ def file_write(path: str, content: str, encoding: str = "utf-8", append: bool = 
             emit_generated_file(
                 {
                     "session_id": str(path_meta.get("session_id") or ""),
+                    "run_id": str(path_meta.get("run_id") or ""),
                     "path": str(file_path),
                     "relative_path": str(path_meta.get("relative_path") or ""),
                     "name": file_path.name,

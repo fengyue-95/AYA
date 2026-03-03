@@ -23,6 +23,7 @@ class _ToolEventContext:
     step_id: str
     round_index: int
     session_id: str
+    run_id: str
     generated_file_sink: GeneratedFileSink | None = None
 
 
@@ -36,6 +37,7 @@ def bind_tool_event_context(
     step_id: str,
     round_index: int,
     session_id: str | None = None,
+    run_id: str | None = None,
     generated_file_sink: GeneratedFileSink | None = None,
 ) -> Iterator[None]:
     """Bind runtime tool event context in current execution scope."""
@@ -48,6 +50,7 @@ def bind_tool_event_context(
             step_id=str(step_id or ""),
             round_index=int(round_index or 0),
             session_id=str(session_id or "").strip(),
+            run_id=str(run_id or "").strip(),
             generated_file_sink=generated_file_sink,
         )
     )
@@ -114,6 +117,14 @@ def get_bound_session_id() -> str:
     if ctx is None:
         return ""
     return str(ctx.session_id or "").strip()
+
+
+def get_bound_run_id() -> str:
+    """Get current bound run_id for local tool handlers."""
+    ctx = _CTX.get()
+    if ctx is None:
+        return ""
+    return str(ctx.run_id or "").strip()
 
 
 def emit_generated_file(file_info: dict[str, Any]) -> None:

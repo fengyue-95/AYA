@@ -46,6 +46,8 @@ class SessionMessageItem(BaseModel):
 
     role: str = Field(description="消息角色")
     content: str = Field(description="消息内容")
+    run_id: str | None = Field(default=None, description="任务运行 ID")
+    generated_files: list[dict] = Field(default_factory=list, description="该条消息关联文件")
     created_at: datetime | None = Field(default=None, description="创建时间")
 
 
@@ -238,15 +240,27 @@ def get_session_messages(
             messages=[],
         )
 
-    messages = [
-        SessionMessageItem(
-            role=str(getattr(row, "role", "") or ""),
-            content=str(getattr(row, "content", "") or ""),
-            created_at=getattr(row, "created_at", None),
+    messages: list[SessionMessageItem] = []
+    for row in rows:
+        content = str(getattr(row, "content", "") or "").strip()
+        if not content:
+            continue
+        raw_extra = getattr(row, "extra_info", None)
+        extra = raw_extra if isinstance(raw_extra, dict) else {}
+        generated_files = extra.get("generated_files")
+        messages.append(
+            SessionMessageItem(
+                role=str(getattr(row, "role", "") or ""),
+                content=content,
+                run_id=(
+                    str(getattr(row, "task_id", "") or "").strip()
+                    or str(extra.get("run_id") or "").strip()
+                    or None
+                ),
+                generated_files=generated_files if isinstance(generated_files, list) else [],
+                created_at=getattr(row, "created_at", None),
+            )
         )
-        for row in rows
-        if str(getattr(row, "content", "") or "").strip()
-    ]
     return SessionMessageListResponse(
         session_id=session_id,
         user_id=user_id,

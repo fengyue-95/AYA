@@ -18,6 +18,7 @@ def run_manus_cycle(
     cancel_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
     session_id: str | None = None,
+    run_id: str | None = None,
 ) -> CycleState:
     """运行 manus 最小编排循环。
 
@@ -34,4 +35,5 @@ def run_manus_cycle(
         cancel_event=cancel_event,
         confirmed_slots=confirmed_slots,
         session_id=session_id,
+        run_id=run_id,
     )

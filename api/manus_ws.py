@@ -546,6 +546,7 @@ async def _build_run(
                 True,
                 record.cancel_event,
                 req.force_new_intent,
+                run_id,
             )
         except SessionBusyError as exc:
             await _publish_event(
@@ -606,6 +607,14 @@ async def _build_run(
                             "completed_steps": completed_steps,
                             "total_steps": total_steps,
                             "final_answer": plan_final or final_text,
+                            "generated_files": [
+                                (
+                                    item.model_dump()
+                                    if hasattr(item, "model_dump")
+                                    else dict(item) if isinstance(item, dict) else {}
+                                )
+                                for item in list(getattr(result.context, "generated_files", []) or [])
+                            ],
                         },
                     )
             return

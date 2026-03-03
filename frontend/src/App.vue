@@ -20,11 +20,13 @@ type ChatMessage = {
 
 type GeneratedFileItem = {
   session_id: string;
+  run_id: string;
   path: string;
   relative_path: string;
   name: string;
   size: number;
   download_url: string;
+  updated_at?: string;
 };
 
 type ManusCall = {
@@ -100,6 +102,8 @@ type SessionCreateResponse = {
 type SessionMessageItem = {
   role: string;
   content: string;
+  run_id?: string | null;
+  generated_files?: GeneratedFileItem[];
   created_at?: string | null;
 };
 
@@ -154,9 +158,9 @@ const planPanelExpanded = ref(true);
 const thinkingTick = ref(0);
 const requestVersion = ref(0);
 const sessionTasks = ref<SessionTaskItem[]>([]);
+const taskTotal = ref(0);
 const taskListScrolling = ref(false);
 const taskSectionCollapsed = ref(false);
-const taskMenuSessionId = ref<string | null>(null);
 let taskListScrollTimer: ReturnType<typeof setTimeout> | null = null;
 const wsConnection = ref<WebSocket | null>(null);
 const activeRunId = ref<string | null>(null);
@@ -181,6 +185,11 @@ const filePreviewRawRequest = ref<Record<string, unknown> | null>(null);
 const filePreviewRawResponse = ref<Record<string, unknown> | null>(null);
 let filePreviewStreamTimer: ReturnType<typeof setInterval> | null = null;
 const runGeneratedFiles = ref<GeneratedFileItem[]>([]);
+const taskFilesModalVisible = ref(false);
+const taskFilesModalLoading = ref(false);
+const taskFilesModalError = ref("");
+const taskFilesModalSessionId = ref("");
+const taskFilesModalFiles = ref<GeneratedFileItem[]>([]);
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
 const currentRunStartedAtMs = ref<number | null>(null);
@@ -302,7 +311,14 @@ const taskPreviewText = (task: SessionTaskItem): string => {
   ) {
     return domain;
   }
-  return "";
+  const rawTitle = String(task.title ?? "").trim();
+  if (!rawTitle) {
+    return "";
+  }
+  if (rawTitle.length <= 28) {
+    return rawTitle;
+  }
+  return `${rawTitle.slice(0, 28)}...`;
 };
 
 const formatJson = (value: unknown) => {
@@ -333,39 +349,62 @@ const formatFileSize = (size: number) => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
-const buildDownloadUrlBySessionFile = (sessionId: string, relativePath: string) => {
+const buildDownloadUrlBySessionFile = (sessionId: string, runId: string, relativePath: string) => {
   const sid = String(sessionId ?? "").trim();
+  const rid = String(runId ?? "").trim();
   const rel = String(relativePath ?? "").trim();
   if (!sid || !rel) {
     return "";
   }
-  return `/api/files/download?session_id=${encodeURIComponent(sid)}&path=${encodeURIComponent(rel)}`;
+  const query = new URLSearchParams({
+    session_id: sid,
+    path: rel,
+  });
+  if (rid) {
+    query.set("run_id", rid);
+  }
+  return `/api/files/download?${query.toString()}`;
 };
 
-const parseSessionFilePath = (path: string): { session_id: string; relative_path: string } => {
+const parseSessionFilePath = (path: string): { session_id: string; run_id: string; relative_path: string } => {
   const text = String(path ?? "").trim();
   if (!text) {
-    return { session_id: "", relative_path: "" };
+    return { session_id: "", run_id: "", relative_path: "" };
   }
   const normalized = text.replace(/\\/g, "/");
   const marker = "/session_files/";
   const idx = normalized.indexOf(marker);
   if (idx < 0) {
-    return { session_id: "", relative_path: "" };
+    return { session_id: "", run_id: "", relative_path: "" };
   }
   const tail = normalized.slice(idx + marker.length);
-  const firstSlash = tail.indexOf("/");
-  if (firstSlash < 0) {
-    return { session_id: "", relative_path: "" };
+  const parts = tail.split("/").filter(Boolean);
+  if (!parts.length) {
+    return { session_id: "", run_id: "", relative_path: "" };
+  }
+  const session_id = String(parts[0] ?? "").trim();
+  const run_id = String(parts[1] ?? "").trim();
+  const relative_path = parts.length > 2 ? parts.slice(2).join("/").trim() : "";
+  if (!session_id) {
+    return { session_id: "", run_id: "", relative_path: "" };
+  }
+  // backward compatibility: old format /session_files/{session}/{relative_path}
+  if (!run_id && parts.length >= 2) {
+    return {
+      session_id,
+      run_id: "",
+      relative_path: parts.slice(1).join("/").trim(),
+    };
   }
   return {
-    session_id: tail.slice(0, firstSlash).trim(),
-    relative_path: tail.slice(firstSlash + 1).trim(),
+    session_id,
+    run_id,
+    relative_path,
   };
 };
 
 const generatedFileKey = (item: GeneratedFileItem): string =>
-  `${item.session_id}|${item.relative_path}|${item.path}|${item.download_url}`;
+  `${item.session_id}|${item.run_id}|${item.relative_path}|${item.path}|${item.download_url}`;
 
 const mergeGeneratedFiles = (
   base: GeneratedFileItem[],
@@ -387,37 +426,202 @@ const mergeGeneratedFiles = (
   return merged;
 };
 
-const inferFileTypeLabel = (name: string): string => {
+const inferFileKind = (name: string): string => {
   const lower = String(name ?? "").toLowerCase();
-  if (/\.(html?|css|js|jsx|ts|tsx|vue|py|java|go|rs|cpp|c|h|json|yaml|yml|xml|md)$/.test(lower)) {
+  if (lower.endsWith(".md")) return "markdown";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
+  if (lower.endsWith(".css")) return "css";
+  if (lower.endsWith(".js") || lower.endsWith(".jsx")) return "javascript";
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript";
+  if (lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".vue")) return "vue";
+  if (/\.(py|java|go|rs|cpp|c|h)$/.test(lower)) return "code";
+  if (/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(lower)) return "image";
+  if (/\.(zip|tar|gz|rar|7z)$/.test(lower)) return "archive";
+  return "file";
+};
+
+const inferFileIconText = (name: string): string => {
+  const kind = inferFileKind(name);
+  if (kind === "markdown") return "M";
+  if (kind === "html") return "</>";
+  if (kind === "css") return "CSS";
+  if (kind === "javascript") return "JS";
+  if (kind === "typescript") return "TS";
+  if (kind === "json") return "JSON";
+  if (kind === "vue") return "V";
+  if (kind === "image") return "IMG";
+  if (kind === "archive") return "ZIP";
+  return "FILE";
+};
+
+const isTextLikeFile = (name: string): boolean => {
+  const kind = inferFileKind(name);
+  return [
+    "markdown",
+    "html",
+    "css",
+    "javascript",
+    "typescript",
+    "json",
+    "vue",
+    "code",
+    "file",
+  ].includes(kind);
+};
+
+const fileTypeDisplayLabel = (name: string): string => {
+  const kind = inferFileKind(name);
+  if (kind === "markdown") return "Markdown";
+  if (kind === "html" || kind === "css" || kind === "javascript" || kind === "typescript" || kind === "json") {
     return "代码";
   }
-  if (/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(lower)) {
-    return "图片";
-  }
-  if (/\.(txt|log|csv)$/.test(lower)) {
-    return "文本";
-  }
-  if (/\.(zip|tar|gz|rar|7z)$/.test(lower)) {
-    return "压缩包";
-  }
+  if (kind === "vue") return "Vue";
+  if (kind === "image") return "图片";
+  if (kind === "archive") return "压缩包";
+  if (kind === "code") return "代码";
   return "文件";
 };
 
-const formatGeneratedFileMeta = (file: GeneratedFileItem): string => {
-  const type = inferFileTypeLabel(file.name);
-  const size = formatFileSize(file.size);
-  return size ? `${type} · ${size}` : type;
+const formatRelativeTime = (raw: string | undefined): string => {
+  const text = String(raw ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  const ts = Date.parse(text);
+  if (!Number.isFinite(ts)) {
+    return "";
+  }
+  const seconds = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (seconds < 60) return "刚刚";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天前`;
 };
 
-const openAllSessionFiles = (files: GeneratedFileItem[]) => {
-  const firstWithSession = files.find((item) => String(item.session_id ?? "").trim());
-  const sessionId = String(firstWithSession?.session_id ?? currentSessionId.value ?? "").trim();
+const fileTypeMetaText = (file: GeneratedFileItem): string => {
+  const typeLabel = fileTypeDisplayLabel(file.name);
+  const size = formatFileSize(file.size);
+  return size ? `${typeLabel} · ${size}` : typeLabel;
+};
+
+const formatGeneratedFileMeta = (file: GeneratedFileItem): string => fileTypeMetaText(file);
+
+const pickSessionIdFromFiles = (files: GeneratedFileItem[]): string =>
+  String(files.find((item) => String(item.session_id ?? "").trim())?.session_id ?? currentSessionId.value ?? "").trim();
+
+const pickRunIdFromFiles = (files: GeneratedFileItem[]): string =>
+  String(files.find((item) => String(item.run_id ?? "").trim())?.run_id ?? "").trim();
+
+const triggerDownloadByUrl = (url: string, filename?: string) => {
+  const link = document.createElement("a");
+  link.href = url;
+  if (filename) {
+    link.download = filename;
+  }
+  link.rel = "noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+const downloadGeneratedFile = (file: GeneratedFileItem) => {
+  if (!file.download_url) {
+    return;
+  }
+  triggerDownloadByUrl(file.download_url, file.name);
+};
+
+const buildArchiveDownloadUrl = (sessionId: string, runId: string): string => {
+  const query = new URLSearchParams({ session_id: sessionId });
+  if (runId) {
+    query.set("run_id", runId);
+  }
+  return `/api/files/download-archive?${query.toString()}`;
+};
+
+const downloadSessionArchiveByFiles = (files: GeneratedFileItem[]) => {
+  const sessionId = pickSessionIdFromFiles(files);
+  const runId = pickRunIdFromFiles(files);
   if (!sessionId) {
     return;
   }
-  const url = `/api/files/list?session_id=${encodeURIComponent(sessionId)}`;
-  window.open(url, "_blank", "noopener,noreferrer");
+  const downloadName = runId ? `${sessionId}-${runId}.zip` : `${sessionId}.zip`;
+  triggerDownloadByUrl(buildArchiveDownloadUrl(sessionId, runId), downloadName);
+};
+
+const closeTaskFilesModal = () => {
+  taskFilesModalVisible.value = false;
+  taskFilesModalLoading.value = false;
+  taskFilesModalError.value = "";
+  taskFilesModalFiles.value = [];
+  taskFilesModalSessionId.value = "";
+};
+
+const openGeneratedFile = async (file: GeneratedFileItem) => {
+  ensureRightPanelFile();
+  filePreviewRawRequest.value = null;
+  filePreviewRawResponse.value = null;
+  filePreviewPath.value = file.relative_path || file.name || file.path || "";
+  filePreviewError.value = "";
+  filePreviewStatus.value = "running";
+  filePreviewContent.value = "";
+  filePreviewTab.value = (file.name || "").toLowerCase().endsWith(".html") ? "preview" : "source";
+  try {
+    const resp = await fetch(file.download_url);
+    if (!resp.ok) {
+      throw new Error(`读取文件失败: ${resp.status}`);
+    }
+    if (!isTextLikeFile(file.name)) {
+      filePreviewContent.value = "当前文件类型不支持文本预览，请直接下载查看。";
+      filePreviewTab.value = "source";
+      filePreviewStatus.value = "done";
+      return;
+    }
+    const text = await resp.text();
+    filePreviewContent.value = text;
+    filePreviewStatus.value = "done";
+  } catch (err) {
+    filePreviewStatus.value = "failed";
+    filePreviewError.value = String((err as Error)?.message || err || "读取文件失败");
+  }
+};
+
+const previewFileFromModal = (file: GeneratedFileItem) => {
+  closeTaskFilesModal();
+  void openGeneratedFile(file);
+};
+
+const openAllSessionFiles = async (files: GeneratedFileItem[]) => {
+  const sessionId = pickSessionIdFromFiles(files);
+  const runId = pickRunIdFromFiles(files);
+  if (!sessionId) {
+    return;
+  }
+  taskFilesModalVisible.value = true;
+  taskFilesModalLoading.value = true;
+  taskFilesModalError.value = "";
+  taskFilesModalSessionId.value = sessionId;
+  taskFilesModalFiles.value = [];
+  try {
+    const query = new URLSearchParams({ session_id: sessionId });
+    if (runId) {
+      query.set("run_id", runId);
+    }
+    const resp = await fetch(`/api/files/list?${query.toString()}`);
+    if (!resp.ok) {
+      throw new Error(`加载失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    taskFilesModalFiles.value = normalizeGeneratedFiles(data.files);
+  } catch (err) {
+    taskFilesModalError.value = String((err as Error)?.message || err || "加载文件列表失败");
+  } finally {
+    taskFilesModalLoading.value = false;
+  }
 };
 
 const normalizeGeneratedFiles = (raw: unknown): GeneratedFileItem[] => {
@@ -434,9 +638,10 @@ const normalizeGeneratedFiles = (raw: unknown): GeneratedFileItem[] => {
     const parsed = parseSessionFilePath(path);
     const session_id =
       String(row.session_id ?? "").trim() || parsed.session_id || String(currentSessionId.value ?? "").trim();
+    const run_id = String(row.run_id ?? "").trim() || parsed.run_id;
     const relative_path = String(row.relative_path ?? "").trim() || parsed.relative_path;
     const downloadUrl =
-      String(row.download_url ?? "").trim() || buildDownloadUrlBySessionFile(session_id, relative_path);
+      String(row.download_url ?? "").trim() || buildDownloadUrlBySessionFile(session_id, run_id, relative_path);
     const name =
       String(row.name ?? "").trim() ||
       (relative_path ? relative_path.split("/").pop() ?? "" : path ? path.split("/").pop() ?? "" : "");
@@ -445,11 +650,13 @@ const normalizeGeneratedFiles = (raw: unknown): GeneratedFileItem[] => {
     }
     rows.push({
       session_id,
+      run_id,
       path,
       relative_path,
       name,
       size: Number(row.size ?? 0),
       download_url: downloadUrl,
+      updated_at: String(row.updated_at ?? "").trim() || undefined,
     });
   }
   return rows;
@@ -948,21 +1155,6 @@ const onTaskListScroll = () => {
 
 const toggleTaskSection = () => {
   taskSectionCollapsed.value = !taskSectionCollapsed.value;
-  if (taskSectionCollapsed.value) {
-    closeTaskMenu();
-  }
-};
-
-const closeTaskMenu = () => {
-  taskMenuSessionId.value = null;
-};
-
-const toggleTaskMenu = (sessionId: string) => {
-  taskMenuSessionId.value = taskMenuSessionId.value === sessionId ? null : sessionId;
-};
-
-const onGlobalClickForTaskMenu = () => {
-  closeTaskMenu();
 };
 
 const isEditableTarget = (target: EventTarget | null): boolean => {
@@ -1027,6 +1219,7 @@ const resetChatView = () => {
   resetBrowserHitlPanel();
   resetFilePreviewPanel();
   runGeneratedFiles.value = [];
+  closeTaskFilesModal();
   rightPanelMode.value = "none";
 };
 
@@ -1040,9 +1233,11 @@ const loadSessionTasks = async () => {
     }
     const data = (await resp.json()) as SessionTaskListResponse;
     sessionTasks.value = data.sessions ?? [];
+    taskTotal.value = Number(data.total ?? sessionTasks.value.length ?? 0);
   } catch (err) {
     console.error("加载任务失败", err);
     sessionTasks.value = [];
+    taskTotal.value = 0;
   } finally {
     loadingTasks.value = false;
   }
@@ -1072,9 +1267,11 @@ const loadSessionMessages = async (sessionId: string) => {
         const role = String(item.role ?? "").toLowerCase();
         const normalizedRole: ChatMessage["role"] =
           role === "user" || role === "assistant" || role === "system" ? role : "assistant";
+        const generatedFiles = normalizeGeneratedFiles(item.generated_files);
         return {
           role: normalizedRole,
           content: String(item.content ?? ""),
+          generated_files: generatedFiles.length ? generatedFiles : undefined,
         };
       });
   } catch (err) {
@@ -1232,7 +1429,6 @@ const createSession = async (
 };
 
 onMounted(async () => {
-  window.addEventListener("click", onGlobalClickForTaskMenu);
   window.addEventListener("keydown", onGlobalShortcutKeydown);
   currentUserId.value = DEFAULT_USER_ID;
   await fetchBrowserHitlConfig();
@@ -1240,7 +1436,6 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener("click", onGlobalClickForTaskMenu);
   window.removeEventListener("keydown", onGlobalShortcutKeydown);
   clearWsRuntime();
   stopThinkingAnimation();
@@ -1253,6 +1448,7 @@ onUnmounted(() => {
     taskListScrollTimer = null;
   }
   stopFilePreviewStreaming();
+  closeTaskFilesModal();
 });
 
 const ensureSession = async () => {
@@ -1962,10 +2158,9 @@ const sendChat = async () => {
 <template>
   <div class="manus-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-icon">✽</span>
-        <span>AYA</span>
-      </div>
+<!--      <button type="button" class="sidebar-panel-btn" aria-label="侧边栏">-->
+<!--        <span class="sidebar-panel-icon">◫</span>-->
+<!--      </button>-->
       <div class="nav-group">
         <button class="nav-item nav-item-create" @click="createSession" :disabled="creatingSession">
           <span class="create-left">
@@ -1981,7 +2176,10 @@ const sendChat = async () => {
 
       <div class="section">
         <div class="section-header">
-          <span>所有任务</span>
+          <span class="section-title-wrap">
+            <span>所有任务</span>
+            <span class="section-count">{{ taskTotal }}</span>
+          </span>
           <button
             type="button"
             class="section-chevron-btn"
@@ -2011,7 +2209,7 @@ const sendChat = async () => {
               @keydown.enter.prevent="openTaskSession(task.session_id)"
               @keydown.space.prevent="openTaskSession(task.session_id)"
             >
-              <span class="task-avatar">◍</span>
+<!--              <span class="task-avatar"></span>-->
               <span class="task-main">
                 <span class="task-top">
                   <span class="task-title">{{ task.title }}</span>
@@ -2019,33 +2217,19 @@ const sendChat = async () => {
                 </span>
                 <span v-if="taskPreviewText(task)" class="task-subtitle">{{ taskPreviewText(task) }}</span>
               </span>
-              <span class="task-actions">
-                <button
-                  class="task-delete"
-                  title="更多"
-                  type="button"
-                  @click.stop="toggleTaskMenu(task.session_id)"
-                >
-                  ⋯
-                </button>
-                <div
-                  v-if="taskMenuSessionId === task.session_id"
-                  class="task-menu"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    class="task-menu-item danger"
-                    @click.stop="
-                      deleteTaskSession(task.session_id);
-                      closeTaskMenu();
-                    "
-                  >
-                    <span class="task-menu-icon">🗑</span>
-                    <span>删除</span>
-                  </button>
-                </div>
-              </span>
+              <button
+                type="button"
+                class="task-hover-delete"
+                title="删除会话"
+                aria-label="删除会话"
+                @click.stop="deleteTaskSession(task.session_id)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path
+                    d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-2 6h2v9H7V9Zm4 0h2v9h-2V9Zm4 0h2v9h-2V9ZM6 21h12a1 1 0 0 0 1-1V7H5v13a1 1 0 0 0 1 1Z"
+                  />
+                </svg>
+              </button>
             </div>
           </template>
           <div v-else class="task-empty">暂无任务</div>
@@ -2065,8 +2249,7 @@ const sendChat = async () => {
           >
             {{ sidebarCollapsed ? "▸" : "◂" }}
           </button>
-          <span class="plan-name">AYA 1.6 Lite</span>
-          <span class="chev">▾</span>
+          <span class="plan-name">AYA</span>
         </div>
       </header>
 
@@ -2148,31 +2331,64 @@ const sendChat = async () => {
                   <div class="chat-bubble-text">{{ msg.content }}</div>
                   <div v-if="msg.generated_files?.length" class="chat-file-list">
                     <div class="chat-file-grid">
-                      <a
+                      <div
                         v-for="(file, fileIndex) in msg.generated_files"
                         :key="`${index}-file-${fileIndex}-${file.download_url}`"
                         class="chat-file-card"
-                        :href="file.download_url"
-                        :download="file.name"
-                        target="_blank"
-                        rel="noreferrer"
+                        role="button"
+                        tabindex="0"
+                        @click="openGeneratedFile(file)"
+                        @keydown.enter.prevent="openGeneratedFile(file)"
+                        @keydown.space.prevent="openGeneratedFile(file)"
                       >
-                        <span class="chat-file-icon">📄</span>
+                        <span class="chat-file-icon" :class="`is-${inferFileKind(file.name)}`">{{ inferFileIconText(file.name) }}</span>
                         <span class="chat-file-main">
                           <span class="chat-file-name">{{ file.name }}</span>
                           <span class="chat-file-size">
                             {{ formatGeneratedFileMeta(file) }}
                           </span>
                         </span>
-                      </a>
+                        <span class="chat-file-actions">
+                          <button class="chat-file-action-btn" type="button" @click.stop="openGeneratedFile(file)">
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="chat-file-action-icon"
+                              aria-hidden="true"
+                            >
+                              <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+                              <circle cx="12" cy="12" r="3" />
+                            </svg>
+                          </button>
+                          <button class="chat-file-action-btn" type="button" @click.stop="downloadGeneratedFile(file)">
+                            ⤓
+                          </button>
+                        </span>
+                      </div>
                       <button
                         class="chat-file-all-card"
                         type="button"
                         @click="openAllSessionFiles(msg.generated_files)"
                       >
-                        <span class="chat-file-icon">📁</span>
+                        <span class="chat-file-icon is-folder">📁</span>
                         <span class="chat-file-main">
                           <span class="chat-file-name">查看此任务中的所有文件</span>
+                        </span>
+                      </button>
+                      <button
+                        v-if="msg.generated_files.length > 1"
+                        class="chat-file-zip-card"
+                        type="button"
+                        @click="downloadSessionArchiveByFiles(msg.generated_files)"
+                      >
+                        <span class="chat-file-icon is-archive">ZIP</span>
+                        <span class="chat-file-main">
+                          <span class="chat-file-name">下载本任务全部文件（ZIP）</span>
                         </span>
                       </button>
                     </div>
@@ -2397,13 +2613,69 @@ const sendChat = async () => {
         </section>
       </div>
 
+      <div
+        v-if="taskFilesModalVisible"
+        class="task-files-modal-overlay"
+        @click.self="closeTaskFilesModal"
+      >
+        <div class="task-files-modal">
+          <div class="task-files-modal-head">
+            <h3>此任务中的所有文件</h3>
+            <button type="button" class="task-files-modal-close" @click="closeTaskFilesModal">×</button>
+          </div>
+          <div class="task-files-modal-body">
+            <div v-if="taskFilesModalLoading" class="task-files-modal-empty">加载中...</div>
+            <div v-else-if="taskFilesModalError" class="task-files-modal-empty error">{{ taskFilesModalError }}</div>
+            <div v-else-if="!taskFilesModalFiles.length" class="task-files-modal-empty">暂无文件</div>
+            <div v-else class="task-files-modal-list">
+              <div
+                v-for="(file, idx) in taskFilesModalFiles"
+                :key="`${taskFilesModalSessionId}-${idx}-${file.relative_path}-${file.name}`"
+                class="task-files-modal-item"
+                @click="previewFileFromModal(file)"
+                @keydown.enter.prevent="previewFileFromModal(file)"
+                @keydown.space.prevent="previewFileFromModal(file)"
+                role="button"
+                tabindex="0"
+              >
+                <span class="task-files-item-left">
+                  <span class="chat-file-icon" :class="`is-${inferFileKind(file.name)}`">{{ inferFileIconText(file.name) }}</span>
+                  <span class="task-files-item-meta">
+                    <span class="task-files-item-name">{{ file.name }}</span>
+                    <span class="task-files-item-sub">{{ formatRelativeTime(file.updated_at) || formatGeneratedFileMeta(file) }}</span>
+                  </span>
+                </span>
+                <span class="task-files-item-actions">
+                  <button
+                    type="button"
+                    class="chat-file-action-btn"
+                    @click.stop="downloadGeneratedFile(file)"
+                  >
+                    ⤓
+                  </button>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div v-if="taskFilesModalFiles.length > 1" class="task-files-modal-foot">
+            <button
+              type="button"
+              class="task-files-download-zip"
+              @click="downloadSessionArchiveByFiles(taskFilesModalFiles)"
+            >
+              下载全部文件（ZIP）
+            </button>
+          </div>
+        </div>
+      </div>
+
     </main>
   </div>
 </template>
 
 <style scoped>
 .manus-shell {
-  --sidebar-width: 260px;
+  --sidebar-width: 360px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
@@ -2417,12 +2689,11 @@ const sendChat = async () => {
 }
 
 .sidebar {
-  background: #f3f2ef;
-  border-right: 1px solid rgba(22, 22, 22, 0.08);
-  padding: 24px 18px;
+  border-right: 1px solid #cad7ef;
+  padding: 18px 22px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   overflow: hidden;
   transition: padding 0.22s ease, opacity 0.18s ease, border-color 0.18s ease;
 }
@@ -2435,85 +2706,72 @@ const sendChat = async () => {
   padding-right: 0;
 }
 
-.brand {
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 18px;
-}
-
-.brand-icon {
+.sidebar-panel-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid #c8d5ee;
   display: inline-flex;
-  width: 24px;
-  height: 24px;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
-  background: #fff;
-  border: 1px solid rgba(22, 22, 22, 0.12);
-  box-shadow: var(--shadow-mini);
+  color: #5f6f90;
+  font-size: 21px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.sidebar-panel-icon {
+  transform: translateY(-1px);
 }
 
 .nav-group {
   display: grid;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 8px;
+  margin-top: 2px;
   margin-bottom: 8px;
 }
 
 .nav-item {
-  background: #ffffff;
-  border: 1px solid rgba(22, 22, 22, 0.08);
+  background: #f7f9ff;
+  border: 1px solid #d1dcf1;
   text-align: left;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  border-radius: 16px;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 10px;
-  color: #2a2a2a;
+  color: #1f2b42;
   cursor: pointer;
   font-size: 14px;
-}
-
-.nav-item.active {
-  background: #f3f7ff;
-  border-color: rgba(45, 112, 245, 0.25);
-  box-shadow: 0 2px 10px rgba(20, 50, 120, 0.08);
-  font-weight: 600;
-}
-
-.nav-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #8f98a8;
+  font-weight: 500;
 }
 
 .nav-item-create {
   justify-content: space-between;
-  padding: 10px 10px 10px 12px;
+  min-height: 64px;
+  padding: 12px 14px;
 }
 
 .create-left {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
 }
 
 .nav-plus {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #7d879b;
-  font-size: 16px;
+  color: #1f2b42;
+  font-size: 24px;
   line-height: 1;
-  font-weight: 700;
+  font-weight: 500;
+  transform: translateY(-1px);
 }
 
 .create-shortcuts {
@@ -2524,42 +2782,65 @@ const sendChat = async () => {
 }
 
 .hotkey-chip {
-  min-width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid rgba(108, 122, 153, 0.26);
-  background: #eef2fb;
-  color: #7c8aa7;
-  font-size: 16px;
+  min-width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid #ccd6eb;
+  color: #8191af;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: inset 0 -1px 0 rgba(80, 100, 140, 0.1);
+  box-shadow: inset 0 -1px 0 rgba(80, 100, 140, 0.08);
 }
 
 .section {
   display: grid;
-  gap: 8px;
+  gap: 2px;
   color: #6a6a6a;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 
 .section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 14px;
+  font-size: 18px;
   letter-spacing: 0.01em;
-  color: #6b7a96;
+  color: #5e6f92;
   font-weight: 700;
-  padding: 2px 4px 0;
+  padding: 12px 0;
+  border-top: 1px solid #cfdbf0;
+  border-bottom: 1px solid #cfdbf0;
+}
+
+.section-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section-count {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #eef3ff;
+  border: 1px solid #cad6ef;
+  color: #6d7ea0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .section-chevron {
-  font-size: 14px;
-  color: #7f8ca3;
+  font-size: 20px;
+  color: #7585a5;
   display: inline-flex;
   transition: transform 0.18s ease;
 }
@@ -2569,8 +2850,8 @@ const sendChat = async () => {
 }
 
 .section-chevron-btn {
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -2582,15 +2863,15 @@ const sendChat = async () => {
 }
 
 .section-chevron-btn:hover {
-  background: rgba(31, 58, 108, 0.08);
+  background: rgba(31, 58, 108, 0.06);
 }
 
 .task-list {
   display: grid;
-  gap: 10px;
-  max-height: min(62vh, calc(100vh - 240px));
+  gap: 2px;
+  max-height: min(80vh, calc(100vh - 240px));
   overflow-y: auto;
-  padding: 4px 0 6px;
+  padding: 8px 0 6px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
@@ -2618,41 +2899,38 @@ const sendChat = async () => {
 
 .task-item {
   width: 100%;
-  border: 1px solid rgba(22, 22, 22, 0.08);
-  padding: 10px 12px;
-  border-radius: 18px;
-  background: #f8f9fd;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 14px;
   color: #2a3346;
   font-size: 14px;
   line-height: 1.25;
   cursor: pointer;
   text-align: left;
   overflow: hidden;
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
-  min-height: 56px;
+  transition: background-color 0.2s ease;
+  min-height: 68px;
+  position: relative;
 }
 
 .task-item.active {
-  background: #f0f4ff;
-  border-color: rgba(63, 119, 235, 0.32);
-  box-shadow: 0 6px 18px rgba(54, 97, 170, 0.12);
+  background: rgba(236, 243, 255, 0.92);
 }
 
 .task-avatar {
-  width: 34px;
-  height: 34px;
+  width: 64px;
+  height: 64px;
   border-radius: 999px;
-  background: #eceff5;
-  color: #5d6a81;
+  background: #d5e0f5;
+  color: #515f79;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
+  font-size: 28px;
   flex: 0 0 auto;
-  margin-top: 2px;
 }
 
 .task-main {
@@ -2660,14 +2938,14 @@ const sendChat = async () => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
   overflow: hidden;
 }
 
 .task-top {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -2678,16 +2956,17 @@ const sendChat = async () => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 300;
+  font-size: 15px;
+  font-weight: 500;
   color: #1f2a3e;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .task-time {
   flex: 0 0 auto;
-  font-size: 13px;
-  color: #8390a8;
+  font-size: 15px;
+  color: #7686a5;
+  font-weight: 600;
 }
 
 .task-subtitle {
@@ -2695,87 +2974,51 @@ const sendChat = async () => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  color: #8c95a9;
+  font-size: 13px;
+  color: #7485a5;
   line-height: 1.2;
 }
 
-.task-actions {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 4px;
-  flex: 0 0 auto;
-  position: relative;
-  margin-top: 1px;
-}
-
-.task-delete {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
-  border: 1px solid rgba(22, 22, 22, 0.18);
+.task-hover-delete {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid #c8d5ee;
+  background: #f7f9ff;
+  color: #7b88a3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  line-height: 1;
-  color: #6f7a8f;
-  background: #fff;
-  cursor: pointer;
-  box-shadow: 0 2px 10px rgba(34, 48, 80, 0.08);
   padding: 0;
-}
-
-.task-delete:hover {
-  color: #354b74;
-  border-color: rgba(66, 112, 207, 0.28);
-  background: #f4f7ff;
-}
-
-.task-menu {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
-  min-width: 170px;
-  background: #f8f9fd;
-  border: 1px solid rgba(72, 99, 156, 0.24);
-  border-radius: 20px;
-  padding: 8px;
-  box-shadow: 0 14px 28px rgba(24, 46, 88, 0.18);
-  z-index: 12;
-}
-
-.task-menu-item {
-  width: 100%;
-  border: none;
-  border-radius: 14px;
-  background: transparent;
-  padding: 10px 12px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 18px;
   cursor: pointer;
-  text-align: left;
+  flex: 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, background-color 0.18s ease, color 0.18s ease;
 }
 
-.task-menu-item.danger {
-  color: #f25b5b;
+.task-hover-delete svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
 }
 
-.task-menu-item:hover {
-  background: rgba(232, 237, 249, 0.92);
+.task-item:hover .task-hover-delete,
+.task-item:focus-within .task-hover-delete {
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.task-menu-icon {
-  font-size: 20px;
-  line-height: 1;
+.task-hover-delete:hover {
+  color: #d94b4b;
+  background: #fff1f1;
+  border-color: #f0bbbb;
 }
 
 .task-empty {
-  font-size: 12px;
-  color: #8b8b8b;
-  padding: 6px 2px;
+  font-size: 14px;
+  color: #8392ad;
+  padding: 8px 2px;
 }
 
 .main {
@@ -3510,76 +3753,299 @@ const sendChat = async () => {
 }
 
 .chat-file-list {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .chat-file-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
 }
 
 .chat-file-card,
-.chat-file-all-card {
+.chat-file-all-card,
+.chat-file-zip-card {
   display: flex;
   align-items: center;
-  gap: 14px;
-  border: 1px solid rgba(22, 22, 22, 0.12);
-  background: rgba(250, 252, 255, 0.96);
-  color: #1f2f49;
+  gap: 12px;
+  border: 1px solid #ced8eb;
+  background: #f7f9ff;
+  color: #243550;
   text-decoration: none;
-  border-radius: 18px;
-  padding: 14px 16px;
-  min-height: 92px;
+  border-radius: 16px;
+  padding: 6px 8px;
+  min-height: 66px;
   width: 100%;
   text-align: left;
+  transition: all 0.18s ease;
 }
 
-.chat-file-all-card {
+.chat-file-card,
+.chat-file-all-card,
+.chat-file-zip-card {
   cursor: pointer;
   font: inherit;
 }
 
 .chat-file-card:hover,
-.chat-file-all-card:hover {
-  border-color: rgba(59, 111, 246, 0.36);
-  background: rgba(236, 244, 255, 0.96);
+.chat-file-all-card:hover,
+.chat-file-zip-card:hover {
+  border-color: #7ca2ee;
+  background: #edf3ff;
 }
 
 .chat-file-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #78b4ff 0%, #4d89f0 100%);
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #53a4ff 0%, #2d7ce4 100%);
   color: #fff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: 17px;
+  font-weight: 700;
   flex: 0 0 auto;
+  letter-spacing: 0.2px;
+  line-height: 1;
+}
+
+.chat-file-icon.is-markdown {
+  background: linear-gradient(180deg, #2aa8ef 0%, #147fd0 100%);
+}
+
+.chat-file-icon.is-css {
+  background: linear-gradient(180deg, #4784ff 0%, #2b61d3 100%);
+}
+
+.chat-file-icon.is-javascript,
+.chat-file-icon.is-typescript {
+  background: linear-gradient(180deg, #f1c64f 0%, #d49e22 100%);
+}
+
+.chat-file-icon.is-html {
+  background: linear-gradient(180deg, #f38b69 0%, #d16342 100%);
+}
+
+.chat-file-icon.is-json,
+.chat-file-icon.is-vue {
+  background: linear-gradient(180deg, #4fc99f 0%, #2d9b77 100%);
+}
+
+.chat-file-icon.is-image {
+  background: linear-gradient(180deg, #bf73ff 0%, #8d44cd 100%);
+}
+
+.chat-file-icon.is-folder {
+  background: linear-gradient(180deg, #6aa3ff 0%, #dce1eb 100%);
+}
+
+.chat-file-icon.is-archive {
+  background: linear-gradient(180deg, #6f9aff 0%, #dce1eb 100%);
 }
 
 .chat-file-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  flex: 1;
 }
 
 .chat-file-name {
-  font-weight: 700;
-  font-size: 16px;
+  font-weight: 500;
+  font-size: 13px;
   line-height: 1.2;
-  color: #1f2f49;
+  color: #213049;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .chat-file-size {
-  color: #6e7f9c;
+  color: #6d7f9f;
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: 14px;
+}
+
+.chat-file-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.chat-file-action-btn {
+  width: 38px;
+  height: 38px;
+  border: 1px solid #cad6ec;
+  background: #f5f8ff;
+  color: #61749a;
+  border-radius: 12px;
+  font-size: 17px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s ease;
+}
+
+.chat-file-action-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.chat-file-action-btn:hover {
+  border-color: #94afe3;
+  color: #3b5a96;
+  background: #eef4ff;
+}
+
+.task-files-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(23, 31, 47, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 36;
+  backdrop-filter: blur(1px);
+}
+
+.task-files-modal {
+  width: min(600px, calc(100vw - 96px));
+  height: min(760px, calc(100vh - 64px));
+  background: rgba(244, 247, 255, 0.92);
+  border-radius: 28px;
+  border: 1px solid #d2dcef;
+  box-shadow: 0 24px 56px rgba(18, 40, 78, 0.2);
+  padding: 28px 30px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.task-files-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.task-files-modal-head h3 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.15;
+  color: #142033;
+  letter-spacing: -0.01em;
+}
+
+.task-files-modal-close {
+  width: 42px;
+  height: 42px;
+  border: none;
+  background: transparent;
+  color: #7e90b2;
+  font-size: 34px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.task-files-modal-close:hover {
+  color: #5f739d;
+}
+
+.task-files-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.task-files-modal-empty {
+  font-size: 16px;
+  color: #5f6f8c;
+  padding-top: 12px;
+}
+
+.task-files-modal-empty.error {
+  color: #d13f3f;
+}
+
+.task-files-modal-list {
+  display: grid;
+  gap: 10px;
+}
+
+.task-files-modal-item {
+  border: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 14px;
+  padding: 6px 4px;
+  cursor: pointer;
+}
+
+.task-files-modal-item:hover {
+  background: rgba(112, 140, 198, 0.12);
+}
+
+.task-files-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.task-files-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-files-item-name {
+  font-size: 18px;
+  line-height: 1.2;
+  font-weight: 460;
+  color: #1d2c46;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-files-item-sub {
+  font-size: 14px;
+  line-height: 1.2;
+  color: #7a8bad;
+}
+
+.task-files-item-actions {
+  display: inline-flex;
+  align-items: center;
+}
+
+.task-files-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+
+.task-files-download-zip {
+  border: 1px solid #96afe0;
+  background: #eaf1ff;
+  color: #274374;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.task-files-download-zip:hover {
+  border-color: #5f83cf;
+  background: #dce8ff;
 }
 
 .chat-bubble.user {
@@ -3655,6 +4121,25 @@ const sendChat = async () => {
 
   .browser-hitl-iframe {
     min-height: 220px;
+  }
+
+  .task-files-modal {
+    width: calc(50vw - 20px);
+    height: calc(50vh - 24px);
+    border-radius: 18px;
+    padding: 18px 16px 14px;
+  }
+
+  .task-files-modal-item {
+    padding-right: 0;
+  }
+
+  .task-files-item-name {
+    font-size: 16px;
+  }
+
+  .task-files-item-sub {
+    font-size: 13px;
   }
 }
 

@@ -81,6 +81,7 @@ class GeneratedFileContext(BaseModel):
     """任务执行中生成的文件。"""
 
     session_id: str = Field(default="", description="会话 ID")
+    run_id: str = Field(default="", description="运行 ID")
     path: str = Field(default="", description="文件绝对路径")
     relative_path: str = Field(default="", description="会话目录下相对路径")
     name: str = Field(default="", description="文件名")

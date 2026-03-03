@@ -194,5 +194,6 @@ class CycleState:
     final_answer: str = ""
     failure_reason: str = ""
     session_id: str = ""
+    run_id: str = ""
     generated_files: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: Event | None = None

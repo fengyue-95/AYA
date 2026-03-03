@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from threading import Event, Lock
 from typing import Any, Callable, Sequence
+from uuid import uuid4
 
 from manus.contracts import CycleStatus
 from manus.cycle import build_cycle_plan_payload
@@ -16,7 +17,7 @@ from manus.llm_client import build_chat_step_runner
 from manus.plan_act_flow import run_manus_cycle
 from manus.runtime import OrchestrationConfig
 from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
-from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
+from dao.chat_dao import ChatMessagesDAO, ChatRunTasksDAO, ChatSessionsDAO
 from dao.agent_domains_dao import AgentDomainsDAO
 from dao.db import session_scope
 from dao.prompt_templates_dao import PromptTemplatesDAO
@@ -85,12 +86,14 @@ def _release_session_run(session_id: str) -> None:
 
 def _persist_assistant_reply(
     session_id: str,
+    run_id: str,
     user_id: int,
     domain_id: str,
     user_content: str,
     assistant_reply: str,
     decision_meta: DecisionMeta,
     assistant_thinking: str = "",
+    generated_files: list[dict[str, Any]] | None = None,
 ) -> None:
     """将 assistant 回复异步写入 Redis List 与长期记忆库。
 
@@ -148,25 +151,48 @@ def _persist_assistant_reply(
 
     # 3) 写入数据库消息表（chat_messages）
     try:
+        user_extra_payload = {
+            "decision_meta": decision_meta.model_dump(),
+            "run_id": str(run_id or "").strip(),
+        }
+        assistant_extra_payload = {
+            "decision_meta": decision_meta.model_dump(),
+            "run_id": str(run_id or "").strip(),
+            "generated_files": [
+                {
+                    "session_id": str(item.get("session_id") or ""),
+                    "run_id": str(item.get("run_id") or ""),
+                    "path": str(item.get("path") or ""),
+                    "relative_path": str(item.get("relative_path") or ""),
+                    "name": str(item.get("name") or ""),
+                    "size": int(item.get("size") or 0),
+                    "download_url": str(item.get("download_url") or ""),
+                }
+                for item in (generated_files or [])
+                if isinstance(item, dict)
+            ],
+        }
         with session_scope() as session:
             # 用户提问
             if user_content:
                 ChatMessagesDAO.create(
                     session=session,
                     session_id=session_id,
+                    task_id=str(run_id or "").strip() or None,
                     role="user",
                     content=user_content,
                     domain_id=domain_id,
-                    extra_info=decision_meta.model_dump(),
+                    extra_info=user_extra_payload,
                 )
             # 助手回答
             ChatMessagesDAO.create(
                 session=session,
                 session_id=session_id,
+                task_id=str(run_id or "").strip() or None,
                 role="assistant",
                 content=assistant_reply,
                 domain_id=domain_id,
-                extra_info=decision_meta.model_dump(),
+                extra_info=assistant_extra_payload,
             )
     except Exception as exc:
         logger.warning("异步写入 chat_messages 失败: %s", exc)
@@ -313,6 +339,37 @@ def _ensure_chat_session(
             )
     except Exception as exc:
         logger.warning("创建/更新 chat_sessions 失败: %s", exc)
+
+
+def _append_chat_run_task(
+    *,
+    session_id: str,
+    run_id: str,
+    user_id: int,
+) -> None:
+    """记录 session_id 与 run_id 的关联关系到 chat_run_tasks。"""
+    sid = str(session_id or "").strip()
+    rid = str(run_id or "").strip()
+    if not sid or not rid:
+        return
+    try:
+        app_id = os.getenv("CHAT_APP_ID", "default")
+        with session_scope() as session:
+            ChatRunTasksDAO.insert_run(
+                session=session,
+                session_id=sid,
+                task_id=rid,
+                user_id=str(user_id),
+                status=1,
+                app_id=app_id,
+            )
+    except Exception as exc:
+        logger.warning(
+            "写入 chat_run_tasks 失败: session_id=%s run_id=%s err=%s",
+            sid,
+            rid,
+            exc,
+        )
 
 
 def _resolve_prompt_template(domain_id: str):
@@ -625,6 +682,7 @@ def _extract_generated_files(manus_plan_payload: dict | None) -> list[dict[str, 
         normalized.append(
             {
                 "session_id": str(item.get("session_id") or ""),
+                "run_id": str(item.get("run_id") or ""),
                 "path": str(item.get("path") or ""),
                 "relative_path": str(item.get("relative_path") or ""),
                 "name": str(item.get("name") or ""),
@@ -673,6 +731,7 @@ def _generate_with_manus_orchestration(
     user_prompt: str,
     runtime_tools: list,
     session_id: str,
+    run_id: str = "",
     event_sink: ManusEventSink | None = None,
     force_enable: bool = False,
     cancel_event: Event | None = None,
@@ -701,6 +760,7 @@ def _generate_with_manus_orchestration(
             cancel_event=cancel_event,
             confirmed_slots=confirmed_slots,
             session_id=session_id,
+            run_id=run_id,
         )
         plan_payload = build_cycle_plan_payload(state)
         if state.status == CycleStatus.COMPLETED and state.final_answer.strip():
@@ -740,13 +800,21 @@ def _handle_chat_impl(
     force_manus: bool = False,
     manus_cancel_event: Event | None = None,
     force_new_intent: bool = False,
+    run_id: str = "",
 ) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
+    effective_run_id = str(run_id or "").strip() or f"http-{uuid4()}"
     logger.info(
-        "handle_chat start: session_id=%s user_id=%s messages=%d",
+        "handle_chat start: session_id=%s run_id=%s user_id=%s messages=%d",
         session_id,
+        effective_run_id,
         user_id,
         len(messages),
+    )
+    _append_chat_run_task(
+        session_id=session_id,
+        run_id=effective_run_id,
+        user_id=user_id,
     )
     # 提取最新用户消息（用于会话标题与消息落库）
     latest_user_content = _get_latest_user_content(messages)
@@ -859,6 +927,7 @@ def _handle_chat_impl(
         user_prompt=user_prompt,
         runtime_tools=runtime_tools,
         session_id=session_id,
+        run_id=effective_run_id,
         event_sink=manus_event_sink,
         force_enable=force_manus,
         cancel_event=manus_cancel_event,
@@ -918,6 +987,9 @@ def _handle_chat_impl(
 
     if assistant_reply:
         try:
+            generated_files = _extract_generated_files(
+                manus_plan_payload if isinstance(manus_plan_payload, dict) else None
+            )
             assistant_thinking = _build_assistant_thinking_payload(
                 manus_plan_payload if isinstance(manus_plan_payload, dict) else None
             )
@@ -925,12 +997,14 @@ def _handle_chat_impl(
             _MEMORY_EXECUTOR.submit(
                 _persist_assistant_reply,
                 session_id,
+                effective_run_id,
                 user_id,
                 domain_id,
                 latest_user_content,
                 assistant_reply,
                 decision_meta,
                 assistant_thinking,
+                generated_files,
             )
         except Exception as exc:
             logger.warning("提交异步记忆写入任务失败: %s", exc)
@@ -979,6 +1053,7 @@ def handle_chat(
     force_manus: bool = False,
     manus_cancel_event: Event | None = None,
     force_new_intent: bool = False,
+    run_id: str = "",
 ) -> ChatHandleResult:
     """处理聊天请求（含会话并发闸门）。"""
     _acquire_session_run(session_id)
@@ -992,6 +1067,7 @@ def handle_chat(
             force_manus=force_manus,
             manus_cancel_event=manus_cancel_event,
             force_new_intent=force_new_intent,
+            run_id=run_id,
         )
     finally:
         _release_session_run(session_id)

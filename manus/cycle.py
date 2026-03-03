@@ -44,6 +44,7 @@ class ManusCycle:
         event_sink: CycleEventSink | None = None,
         cancel_event: Event | None = None,
         session_id: str | None = None,
+        run_id: str | None = None,
     ) -> None:
         self._planner = planner or Planner()
         self._executor = executor or StepExecutor()
@@ -53,6 +54,7 @@ class ManusCycle:
         self._event_sink = event_sink
         self._cancel_event = cancel_event
         self._session_id = session_id
+        self._run_id = run_id
         # 事件入口统一化：
         # - 所有 cycle 事件通过 _emit 发出；
         # - executor 内部 tool.request/tool.response 也绑定到 _emit；
@@ -258,6 +260,7 @@ class ManusCycle:
             plan=plan,
             cancel_event=self._cancel_event,
             session_id=str(self._session_id or "").strip(),
+            run_id=str(self._run_id or "").strip(),
         )
         self._emit("plan.created", build_cycle_plan_payload(state))
 
@@ -570,6 +573,7 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
             }
         )
     return {
+        "run_id": state.run_id,
         "goal": state.goal,
         "status": state.status.value,
         "round_index": state.round_index,
@@ -602,6 +606,7 @@ def run_cycle(
     cancel_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
     session_id: str | None = None,
+    run_id: str | None = None,
 ) -> CycleState:
     """便捷调用入口。
 
@@ -615,6 +620,7 @@ def run_cycle(
         event_sink=event_sink,
         cancel_event=cancel_event,
         session_id=session_id,
+        run_id=run_id,
     )
     return cycle.run(
         goal,

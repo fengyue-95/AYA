@@ -243,6 +243,8 @@ def build_chat_step_runner(
             f"{action.instruction}\n"
             "如当前步骤需要参数，请优先使用上面“已完成步骤结果”中的具体值，"
             "禁止继续使用占位词（例如“某字段待补充/上一步结果”）。\n"
+            "若需要启动常驻服务（例如 python -m http.server / npm run dev），"
+            "请使用 bash_background；bash_exec 仅用于短命令。\n"
             "请只输出当前步骤所需结果。"
         )
         selected_tools = _select_tools_for_action(action, tool_specs)
