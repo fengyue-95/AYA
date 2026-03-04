@@ -62,7 +62,7 @@ def test_browser_session_not_completed_retries_first() -> None:
     assert "waiting browser terminal state" in decision.reason
 
 
-def test_browser_session_timeout_asks_user_after_retry_exhausted() -> None:
+def test_browser_session_timeout_aborts_after_retry_exhausted() -> None:
     state, step = _build_state_and_step()
     step.retry_count = 1
     action = Action(
@@ -83,6 +83,5 @@ def test_browser_session_timeout_asks_user_after_retry_exhausted() -> None:
     )
 
     decision = StepCorrector().decide(state, step, action, result, outcome, _build_config())
-    assert decision.strategy == CorrectionStrategy.ASK_USER
+    assert decision.strategy == CorrectionStrategy.ABORT
     assert "browser session still running" in decision.reason
-

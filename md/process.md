@@ -282,7 +282,7 @@ flowchart TD
    - 收敛为 `assistant.final + run.completed` 或 `run.error`
 3. 步骤失败策略：
    - 显性失败：`retry -> fallback -> replan -> abort`
-   - 隐性失败：`fallback -> retry -> replan -> ask-user`
+   - 隐性失败：`fallback -> retry -> replan -> abort`
 4. 执行追踪：
    - 每轮包含工具请求、工具响应、评估结果、纠错决策
    - 所有步骤态与调用明细可透传到前端展示层

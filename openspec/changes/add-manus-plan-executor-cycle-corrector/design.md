@@ -18,8 +18,8 @@
 - Decision: 使用统一契约对象贯穿全链路（Plan、Step、Action、ExecutionResult、CycleState）。
 - Rationale: 避免模块间隐式耦合，便于断点恢复与测试。
 
-- Decision: 错误处理采用分层升级：`retry -> fallback -> replan -> ask-user -> abort`。
-- Rationale: 先局部修复，再策略切换，最后升级到用户确认，兼顾自动化与可控性。
+- Decision: 错误处理采用分层升级：`retry -> fallback -> replan -> abort`。
+- Rationale: 先局部修复，再策略切换，超出自动修复预算后直接终止，避免无限消耗。
 
 - Decision: 在 evaluator 里显式定义隐性错误检测（loop/empty success/drift）。
 - Rationale: 程序无异常并不等于任务成功，需增加“行为正确性”关卡。

@@ -39,7 +39,7 @@ The system SHALL classify failures into explicit and implicit categories and app
 
 #### Scenario: Recover from explicit error with escalation
 - **WHEN** the executor returns an explicit failure
-- **THEN** the system applies correction in escalation order (`retry`, `fallback`, `replan`, `ask-user`, `abort`)
+- **THEN** the system applies correction in escalation order (`retry`, `fallback`, `replan`, `abort`)
 - **AND** stops escalation once a strategy succeeds or terminal policy is reached
 
 #### Scenario: Detect and handle implicit failure

@@ -104,8 +104,21 @@ class Planner:
         """通过 Agent 生成结构化计划（严格 JSON，不走 llm.invoke 兜底）。"""
         _ = available_tools
         prompt = (
-            "你是任务拆分器。请把用户目标拆分为可执行步骤。只输出步骤目标和完成判据\n"
+            """You are now creating a plan based on the user's message:"""
+            f"{goal}\n"
+            f"步骤数量不要超过 {self._max_steps} 步。"
+            """
+            Note:
+            - **You must use the language provided by user's message to execute the task**
+            - Your plan must be simple and concise, don't add any unnecessary details.
+            - Your steps must be atomic and independent, and the next executor can execute them one by one use the tools.
+            - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
+            """
             "返回严格 JSON，不要包含 markdown，不要包含解释。\n"
+            "规则：\n"
+            "1) 禁止把“询问用户/等待用户确认/让用户补充信息”作为步骤目标。\n"
+            "2) 若输入参数缺失，步骤必须基于上下文做最小保守假设并继续执行。\n"
+            "3) 完成判据应要求输出可验证结果，并明确列出假设条件。\n"
             "JSON 格式:\n"
             "{\n"
             '  "steps": [\n'
@@ -115,8 +128,10 @@ class Planner:
             "    }\n"
             "  ]\n"
             "}\n"
-            f"用户目标: {goal}\n"
-            f"步骤数量不要超过 {self._max_steps} 步。"
+
+            
+
+
         )
         try:
             from service.chat.llm_generation import generate_answer_with_tools

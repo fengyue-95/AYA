@@ -47,7 +47,6 @@ class CorrectionStrategy(str, Enum):
     RETRY = "retry"
     FALLBACK = "fallback"
     REPLAN = "replan"
-    ASK_USER = "ask-user"
     ABORT = "abort"
 
 

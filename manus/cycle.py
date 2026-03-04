@@ -466,19 +466,6 @@ class ManusCycle:
                 self._emit("plan.created", build_cycle_plan_payload(state))
                 continue
 
-            if decision.strategy == CorrectionStrategy.ASK_USER:
-                # 自动化流程到此为止，等待用户提供额外信息。
-                state.status = CycleStatus.NEEDS_USER_INPUT
-                state.failure_reason = decision.reason
-                self._emit(
-                    "run.error",
-                    {
-                        "code": "NEEDS_USER_INPUT",
-                        "message": state.failure_reason,
-                    },
-                )
-                break
-
             # ABORT 或其他兜底场景。
             state.status = CycleStatus.ABORTED
             state.failure_reason = decision.reason

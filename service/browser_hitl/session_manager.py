@@ -257,7 +257,7 @@ class SessionManager:
 
         api_key = os.getenv("BROWSER_HITL_API_KEY")
         if not api_key:
-            raise RuntimeError("BROWSER_HITL_API_KEYis not set")
+            raise RuntimeError("BROWSER_HITL_API_KEY is not set")
 
         return BrowserChatOpenAI(
             base_url=os.getenv("BROWSER_HITL_BASE_URL"),

@@ -16,7 +16,7 @@
 ## 4. Evaluator & Corrector
 - [ ] 4.1 Implement success criteria checks (step completion + output validity)
 - [ ] 4.2 Implement implicit error detection (loop, empty success, task drift)
-- [ ] 4.3 Implement correction escalation policy (`retry -> fallback -> replan -> ask-user -> abort`)
+- [ ] 4.3 Implement correction escalation policy (`retry -> fallback -> replan -> abort`)
 
 ## 5. Cycle Orchestrator
 - [ ] 5.1 Implement orchestration loop (`plan -> execute -> evaluate -> correct`)

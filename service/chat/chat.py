@@ -934,15 +934,27 @@ def _handle_chat_impl(
         confirmed_slots=list(runtime_state.resolved_slots.keys()),
     )
     if not assistant_reply:
-        if runtime_tools:
-            assistant_reply = generate_answer_with_tools(
-                system_prompt,
-                user_prompt,
-                runtime_tools,
-                session_id=session_id,
-            )
+        manus_status = ""
+        if isinstance(manus_plan_payload, dict):
+            manus_status = str(manus_plan_payload.get("status") or "").strip().lower()
+
+        # 只在 manus 未产出有效 payload 时才回退单轮生成；
+        # 避免 "编排失败/中止 -> 单轮模型再次反问" 的绕回行为。
+        if not manus_status:
+            if runtime_tools:
+                assistant_reply = generate_answer_with_tools(
+                    system_prompt,
+                    user_prompt,
+                    runtime_tools,
+                    session_id=session_id,
+                )
+            else:
+                assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
         else:
-            assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
+            failure_reason = ""
+            if isinstance(manus_plan_payload, dict):
+                failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
+            assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
     assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
     next_turn_goal_base = _compute_next_turn_goal_base(
         turn_goal=turn_goal,

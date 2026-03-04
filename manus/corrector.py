@@ -34,7 +34,7 @@ class StepCorrector:
 
         升级顺序（MVP）：
         - 显性失败：retry -> fallback -> replan -> abort
-        - 隐性失败：fallback -> retry -> replan -> ask-user
+        - 隐性失败：fallback -> retry -> replan -> abort
         """
         kind = outcome.failure_kind or "unknown"
         reason = outcome.reason or result.error_message or "step failed"
@@ -53,8 +53,8 @@ class StepCorrector:
                     reason=f"retry waiting browser terminal state: {reason}",
                 )
             return CorrectionDecision(
-                strategy=CorrectionStrategy.ASK_USER,
-                reason=f"browser session still running, need user decision: {reason}",
+                strategy=CorrectionStrategy.ABORT,
+                reason=f"browser session still running after retries exhausted: {reason}",
             )
 
         if kind == "explicit":
@@ -110,8 +110,8 @@ class StepCorrector:
                     updated_action=fallback_action,
                 )
             return CorrectionDecision(
-                strategy=CorrectionStrategy.ASK_USER,
-                reason=f"need user decision on {kind}: {reason}",
+                strategy=CorrectionStrategy.ABORT,
+                reason=f"abort on {kind} after auto-recovery exhausted: {reason}",
             )
 
         if kind in {"implicit_empty", "implicit_loop", "implicit_drift"}:
@@ -138,10 +138,10 @@ class StepCorrector:
                     strategy=CorrectionStrategy.REPLAN,
                     reason=f"replan on {kind}: {reason}",
                 )
-            # 走到这里说明自动修复已接近上限，升级为用户确认。
+            # 走到这里说明自动修复已接近上限，直接终止，避免继续消耗。
             return CorrectionDecision(
-                strategy=CorrectionStrategy.ASK_USER,
-                reason=f"need user input on {kind}: {reason}",
+                strategy=CorrectionStrategy.ABORT,
+                reason=f"abort on {kind} after auto-recovery exhausted: {reason}",
             )
 
         # 未知失败类型保守处理：直接中止，避免不可控行为扩散。
