@@ -6,6 +6,9 @@ services:
     ports:
       - "${AYA_API_HOST_PORT:-18000}:8000"
       - "${AYA_NOVNC_HOST_PORT:-16080}:6080"
+    volumes:
+      # 会话文件持久化目录：不落在项目代码目录，避免重建镜像后丢失
+      - aya_session_files:/var/lib/aya/session_files
     environment:
       AYA_APP_HOST: ${AYA_APP_HOST:-0.0.0.0}
       AYA_APP_PORT: ${AYA_APP_PORT:-8000}
@@ -40,6 +43,7 @@ services:
       BROWSER_HITL_RESULT_POLL_INTERVAL_SECONDS: ${BROWSER_HITL_RESULT_POLL_INTERVAL_SECONDS:-0.5}
       BROWSER_HITL_API_BASE: ${BROWSER_HITL_API_BASE:-http://127.0.0.1:8000/api/browser-hitl}
       BROWSER_HITL_TOOLS_ENABLED: ${BROWSER_HITL_TOOLS_ENABLED:-1}
+      SESSION_FILE_ROOT: ${SESSION_FILE_ROOT:-/var/lib/aya/session_files}
       REDIS_HOST: ${REDIS_HOST:-}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
@@ -102,3 +106,6 @@ services:
       LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-}
     restart: unless-stopped
+
+volumes:
+  aya_session_files:

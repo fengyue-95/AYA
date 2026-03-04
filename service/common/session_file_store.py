@@ -26,8 +26,8 @@ def sanitize_run_id(raw_run_id: str | None) -> str:
 
 def get_session_file_base_dir() -> Path:
     """Return base directory that stores all session artifacts."""
-    raw = str(os.getenv("SESSION_FILE_ROOT", "output/session_files") or "").strip()
-    base = Path(raw or "output/session_files").expanduser()
+    raw = str(os.getenv("SESSION_FILE_ROOT", "/var/lib/aya/session_files") or "").strip()
+    base = Path(raw or "/var/lib/aya/session_files").expanduser()
     if not base.is_absolute():
         base = (Path.cwd() / base).resolve()
     return base
