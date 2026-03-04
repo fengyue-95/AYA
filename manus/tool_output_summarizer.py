@@ -221,7 +221,7 @@ class ToolOutputSummarizer:
             metadata["tool_output_summary_reason"] = "llm_unavailable"
             return text, metadata
 
-        max_input_chars = _env_int("MANUS_TOOL_SUMMARY_MAX_INPUT_CHARS", 12000, 500)
+        max_input_chars = _env_int("MANUS_TOOL_SUMMARY_MAX_INPUT_CHARS", 12000, 80)
         source_text = text[:max_input_chars]
         prompt = prompt_template.format_map(
             _SafeFormatDict(

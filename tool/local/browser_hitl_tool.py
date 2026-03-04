@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -137,13 +138,88 @@ def _inject_novnc_url(payload: dict[str, Any]) -> dict[str, Any]:
     return enriched
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = str(os.getenv(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _extract_browser_session_id(payload: dict[str, Any]) -> str:
+    direct = str(payload.get("session_id") or "").strip()
+    if direct:
+        return direct
+    session = payload.get("session")
+    if isinstance(session, dict):
+        nested = str(session.get("session_id") or "").strip()
+        if nested:
+            return nested
+    return ""
+
+
+def _extract_browser_status(payload: dict[str, Any]) -> str:
+    direct = str(payload.get("status") or "").strip().lower()
+    if direct:
+        return direct
+    session = payload.get("session")
+    if isinstance(session, dict):
+        nested = str(session.get("status") or "").strip().lower()
+        if nested:
+            return nested
+    return ""
+
+
+def _wait_browser_session_result(start_payload: dict[str, Any]) -> dict[str, Any]:
+    wait_on_start = os.getenv("BROWSER_HITL_WAIT_RESULT_ON_START", "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not wait_on_start:
+        return start_payload
+
+    session_id = _extract_browser_session_id(start_payload)
+    if not session_id:
+        return start_payload
+
+    terminal_statuses = {"done", "failed", "stopped"}
+    initial_status = _extract_browser_status(start_payload)
+    if initial_status in terminal_statuses:
+        return start_payload
+
+    timeout_s = _env_float("BROWSER_HITL_RESULT_TIMEOUT_SECONDS", 60.0)
+    interval_s = max(0.2, _env_float("BROWSER_HITL_RESULT_POLL_INTERVAL_SECONDS", 0.5))
+    started = time.monotonic()
+    deadline = None if timeout_s <= 0 else started + max(5.0, timeout_s)
+    latest = dict(start_payload)
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            latest["_browser_wait_timeout"] = True
+            latest["_browser_waited_seconds"] = round(max(0.0, time.monotonic() - started), 2)
+            latest["_browser_timeout_seconds"] = timeout_s
+            return latest
+        time.sleep(interval_s)
+        latest_snapshot = browser_session_result(session_id)
+        if isinstance(latest_snapshot, dict):
+            latest = dict(latest_snapshot)
+            latest["session_id"] = latest.get("session_id") or session_id
+        status = _extract_browser_status(latest)
+        if status in terminal_statuses:
+            return latest
+
+
 def browser_session_start(task: str) -> dict[str, Any]:
     """Start a browser HITL session."""
     normalized_task = _normalize_browser_task(task)
     if not str(normalized_task or "").strip():
         return {"error": "task is required"}
     data = _http_json("POST", "/sessions", {"task": normalized_task})
-    return _inject_novnc_url(data)
+    started = _inject_novnc_url(data)
+    return _inject_novnc_url(_wait_browser_session_result(started))
 
 
 def browser_session_status(session_id: str) -> dict[str, Any]:

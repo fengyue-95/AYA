@@ -1092,6 +1092,9 @@ const controlBrowserHitl = async (action: BrowserHitlAction) => {
 };
 
 const maybeStopBrowserHitlOnRunEnd = () => {
+  if (!cancelRequested.value) {
+    return;
+  }
   const sessionId = browserHitlSessionId.value.trim();
   if (!sessionId) {
     return;

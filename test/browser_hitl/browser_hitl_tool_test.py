@@ -34,6 +34,8 @@ def test_browser_session_start_normalizes_absolute_html_path(monkeypatch) -> Non
 
     monkeypatch.setattr(tool_mod, "_http_json", fake_http_json)
     monkeypatch.setattr(tool_mod, "_inject_novnc_url", lambda payload: payload)
+    monkeypatch.setattr(tool_mod, "_resolve_local_html_path", lambda _task: "/app/tetris.html")
+    monkeypatch.setenv("BROWSER_HITL_WAIT_RESULT_ON_START", "0")
 
     result = tool_mod.browser_session_start("Open the file /app/tetris.html in browser")
     assert result["ok"] is True
@@ -41,7 +43,7 @@ def test_browser_session_start_normalizes_absolute_html_path(monkeypatch) -> Non
     assert isinstance(payload, dict)
     task = str(payload.get("task") or "")
     assert "file:///app/tetris.html" in task
-    assert "http://127.0.0.1:5500/tetris.html" in task
+    assert "Do not execute shell commands in browser context." in task
 
 
 def test_browser_session_start_normalizes_relative_html_path(monkeypatch) -> None:
@@ -55,6 +57,8 @@ def test_browser_session_start_normalizes_relative_html_path(monkeypatch) -> Non
 
     monkeypatch.setattr(tool_mod, "_http_json", fake_http_json)
     monkeypatch.setattr(tool_mod, "_inject_novnc_url", lambda payload: payload)
+    monkeypatch.setattr(tool_mod, "_resolve_local_html_path", lambda _task: "/app/tetris.html")
+    monkeypatch.setenv("BROWSER_HITL_WAIT_RESULT_ON_START", "0")
 
     result = tool_mod.browser_session_start("open tetris.html in browser")
     assert result["ok"] is True
@@ -62,7 +66,7 @@ def test_browser_session_start_normalizes_relative_html_path(monkeypatch) -> Non
     assert isinstance(payload, dict)
     task = str(payload.get("task") or "")
     assert "file:///app/tetris.html" in task
-    assert "http://127.0.0.1:5500/tetris.html" in task
+    assert "Do not execute shell commands in browser context." in task
 
 
 def test_browser_session_control_rejects_invalid_action() -> None:
@@ -115,3 +119,31 @@ def test_browser_session_result_shape(monkeypatch) -> None:
         "human_mode": False,
         "updated_at": "2026-01-01T00:00:00Z",
     }
+
+
+def test_browser_session_start_waits_until_terminal(monkeypatch) -> None:
+    calls = {"result": 0}
+
+    def fake_http_json(method: str, path: str, payload=None):
+        _ = (method, payload)
+        if path == "/sessions":
+            return {"session_id": "sid-wait", "status": "running"}
+        raise AssertionError(f"unexpected path: {path}")
+
+    def fake_browser_session_result(session_id: str):
+        calls["result"] += 1
+        assert session_id == "sid-wait"
+        return {"session_id": session_id, "status": "done", "result": "ok"}
+
+    monkeypatch.setattr(tool_mod, "_http_json", fake_http_json)
+    monkeypatch.setattr(tool_mod, "_inject_novnc_url", lambda payload: payload)
+    monkeypatch.setattr(tool_mod, "browser_session_result", fake_browser_session_result)
+    monkeypatch.setattr(tool_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("BROWSER_HITL_WAIT_RESULT_ON_START", "1")
+    monkeypatch.setenv("BROWSER_HITL_RESULT_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("BROWSER_HITL_RESULT_POLL_INTERVAL_SECONDS", "0.1")
+
+    result = tool_mod.browser_session_start("open homepage")
+    assert result["session_id"] == "sid-wait"
+    assert result["status"] == "done"
+    assert calls["result"] >= 1

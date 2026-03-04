@@ -253,6 +253,7 @@ class SessionManager:
                 "BROWSER_HITL_MAX_ACTIONS_PER_STEP",
                 8 if fast_mode else 5,
             )
+            max_steps = env_int("BROWSER_HITL_MAX_STEPS", 80)
             use_thinking = env_bool(
                 "BROWSER_HITL_USE_THINKING",
                 False if fast_mode else True,
@@ -289,7 +290,7 @@ class SessionManager:
                 },
             )
 
-            history = await agent.run()
+            history = await agent.run(max_steps=max_steps)
             final_result = history.final_result()
             session.result = final_result if final_result else str(history)
             session.updated_at = utc_now_iso()

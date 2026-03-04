@@ -42,6 +42,7 @@ class ToolLoaderTest(unittest.TestCase):
         registry = load_local_tool_registry()
         self.assertIn("send_email", registry)
         self.assertEqual(registry["send_email"].name, "send_email")
+        self.assertIn("get_today_date", registry)
         self.assertIn("browser_session_start", registry)
         self.assertIn("browser_session_status", registry)
         self.assertIn("browser_session_control", registry)
