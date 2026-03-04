@@ -116,7 +116,7 @@ class Planner:
             "  ]\n"
             "}\n"
             f"用户目标: {goal}\n"
-            f"步骤数量控制在 1 到 {self._max_steps} 之间。"
+            f"步骤数量不要超过 {self._max_steps} 步。"
         )
         try:
             from service.chat.llm_generation import generate_answer_with_tools

@@ -456,7 +456,7 @@ def merge_orchestration_goal(
         "你是多轮对话任务编排器。请判断最新一轮用户输入是【新意图】还是【补充信息】。\n"
         "输出严格 JSON，不要 markdown，不要解释。\n"
         "规则：\n"
-        "1) supplement: 最新用户输入是对既有任务的参数补充（如日期、城市、预算、人数等）。\n"
+        "1) supplement: 最新用户输入是对既有任务的参数补充。\n"
         "2) new_intent: 用户开启了新的任务目标。\n"
         "3) orchestration_goal 必须是可直接执行的完整任务描述。\n"
         "JSON格式：\n"
