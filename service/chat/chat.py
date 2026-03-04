@@ -955,7 +955,9 @@ def _handle_chat_impl(
             if isinstance(manus_plan_payload, dict):
                 failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
             assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
+
     assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
+
     next_turn_goal_base = _compute_next_turn_goal_base(
         turn_goal=turn_goal,
         manus_plan_payload=manus_plan_payload if isinstance(manus_plan_payload, dict) else None,

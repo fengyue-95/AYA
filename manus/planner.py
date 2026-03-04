@@ -114,6 +114,7 @@ class Planner:
             - Your steps must be atomic and independent, and the next executor can execute them one by one use the tools.
             - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
             """
+            "问候语简单回复问候语就可以"
             "返回严格 JSON，不要包含 markdown，不要包含解释。\n"
             "规则：\n"
             "1) 禁止把“询问用户/等待用户确认/让用户补充信息”作为步骤目标。\n"
