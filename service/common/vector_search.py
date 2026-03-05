@@ -14,9 +14,25 @@ import os
 import urllib.error
 import urllib.request
 import uuid
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from algorithm.semantic_pull_router import VectorMatch
+
+
+@dataclass(frozen=True)
+class VectorSearchConfig:
+    """向量检索配置快照（统一环境变量读取出口）。"""
+
+    vector_dim: int
+    qdrant_url: str
+    api_key: str
+    vector_name: str | None
+    global_collection: str
+    domain_collection: str
+    memory_collection: str
+    domain_field: str
+    user_field: str
 
 
 def _get_vector_search_dim() -> int:
@@ -29,14 +45,35 @@ def _get_vector_search_dim() -> int:
     return value if value > 0 else 768
 
 
-def _normalize_vector_dim(vector: Sequence[float]) -> list[float]:
+def _load_vector_search_config(global_collection_default: str = "domain") -> VectorSearchConfig:
+    """统一读取向量检索相关配置。"""
+    return VectorSearchConfig(
+        vector_dim=_get_vector_search_dim(),
+        qdrant_url=str(os.getenv("QDRANT_URL", "") or "").strip(),
+        api_key=str(os.getenv("QDRANT_API_KEY", "") or "").strip(),
+        vector_name=str(os.getenv("QDRANT_VECTOR_NAME", "") or "").strip() or None,
+        global_collection=str(
+            os.getenv("QDRANT_COLLECTION", global_collection_default) or global_collection_default
+        ).strip(),
+        domain_collection=str(
+            os.getenv("QDRANT_DOMAIN_COLLECTION", "domain_knowledge") or "domain_knowledge"
+        ).strip(),
+        memory_collection=str(
+            os.getenv("QDRANT_MEMORY_COLLECTION", "memory") or "memory"
+        ).strip(),
+        domain_field=str(os.getenv("QDRANT_DOMAIN_FIELD", "domain_id") or "domain_id").strip() or "domain_id",
+        user_field=str(os.getenv("QDRANT_USER_FIELD", "user_id") or "user_id").strip() or "user_id",
+    )
+
+
+def _normalize_vector_dim(vector: Sequence[float], target_dim: int | None = None) -> list[float]:
     """将检索向量归一化到配置维度。
 
     策略：
     - 长度不足：右侧补 0
     - 长度超出：截断到目标长度
     """
-    target_dim = _get_vector_search_dim()
+    target_dim = target_dim or _get_vector_search_dim()
     values = list(vector or [])
     if not values:
         return values
@@ -45,6 +82,27 @@ def _normalize_vector_dim(vector: Sequence[float]) -> list[float]:
     if len(values) > target_dim:
         return values[:target_dim]
     return values + [0.0] * (target_dim - len(values))
+
+
+def _build_qdrant_headers(api_key: str) -> dict[str, str]:
+    """根据 API Key 构建请求头。"""
+    return {"api-key": api_key} if api_key else {}
+
+
+def _resolve_vector_name(
+    *,
+    qdrant_url: str,
+    collection: str,
+    headers: dict[str, str],
+    configured_vector_name: str | None,
+) -> str | None:
+    """解析向量字段名（优先显式配置，缺失时自动探测）。"""
+    if configured_vector_name is not None:
+        return configured_vector_name
+    try:
+        return _detect_vector_name(qdrant_url, collection, headers)
+    except Exception:
+        return None
 
 
 def _http_json(
@@ -100,35 +158,35 @@ def _detect_vector_name(qdrant_url: str, collection: str, headers: Dict[str, str
     return None
 
 
-def search_global_match(vector: Sequence[float],collection: str) -> Optional[VectorMatch]:
+def search_global_match(vector: Sequence[float], collection: str) -> Optional[VectorMatch]:
     """使用 Qdrant 搜索全局最相似向量（Top1）。"""
-    vector = _normalize_vector_dim(vector)
+    config = _load_vector_search_config(global_collection_default=collection)
+    vector = _normalize_vector_dim(vector, config.vector_dim)
     # 向量为空时直接返回
     if not vector:
         return None
 
     # 读取 Qdrant 基本配置（无配置直接降级）
-    qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    collection = os.getenv("QDRANT_COLLECTION", collection).strip()
-    if not qdrant_url or not collection:
+    qdrant_url = config.qdrant_url
+    collection_name = config.global_collection
+    if not qdrant_url or not collection_name:
         return None
 
     # 可选 API Key（私有部署或云端会用到）
-    api_key = os.getenv("QDRANT_API_KEY", "").strip()
-    headers = {"api-key": api_key} if api_key else {}
+    headers = _build_qdrant_headers(config.api_key)
 
     # 获取向量字段名称（如果 Qdrant 使用命名向量）
-    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
-    if vector_name is None:
-        try:
-            vector_name = _detect_vector_name(qdrant_url, collection, headers)
-        except Exception:
-            vector_name = None
+    vector_name = _resolve_vector_name(
+        qdrant_url=qdrant_url,
+        collection=collection_name,
+        headers=headers,
+        configured_vector_name=config.vector_name,
+    )
 
     # 构造搜索用的 vector 字段（命名/非命名两种格式）
     vector_field: Any = vector if not vector_name else {vector_name: vector}
     # Qdrant 搜索接口 URL
-    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection_name}/points/search"
     # 搜索 payload：仅取 top1，并携带 payload 便于解析 domain_id
     payload = {
         "vector": vector_field,
@@ -150,7 +208,7 @@ def search_global_match(vector: Sequence[float],collection: str) -> Optional[Vec
     # 结果 payload（包含业务字段）
     payload_data = top.get("payload") or {}
     # domain_id 字段名可配置，默认 domain_id
-    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
+    domain_field = config.domain_field
     # 从 payload 里取 domain_id
     domain_id = payload_data.get(domain_field)
     if score is None or domain_id is None:
@@ -170,33 +228,33 @@ def search_domain_knowledge(
     - 强制带 domain_id 过滤，避免跨域污染
     - 返回包含 score/payload 的列表
     """
-    vector = _normalize_vector_dim(vector)
+    config = _load_vector_search_config()
+    vector = _normalize_vector_dim(vector, config.vector_dim)
     # 向量为空直接返回，避免无意义请求
     if not vector:
         return []
 
     # 读取 Qdrant 配置（未配置则直接降级）
-    qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    collection = os.getenv("QDRANT_DOMAIN_COLLECTION", "domain_knowledge").strip()
-    if not qdrant_url or not collection:
+    qdrant_url = config.qdrant_url
+    collection_name = config.domain_collection
+    if not qdrant_url or not collection_name:
         return []
 
     # 可选 API Key
-    api_key = os.getenv("QDRANT_API_KEY", "").strip()
-    headers = {"api-key": api_key} if api_key else {}
+    headers = _build_qdrant_headers(config.api_key)
 
     # 处理命名向量（没有显式配置则探测）
-    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
-    if vector_name is None:
-        try:
-            vector_name = _detect_vector_name(qdrant_url, collection, headers)
-        except Exception:
-            vector_name = None
+    vector_name = _resolve_vector_name(
+        qdrant_url=qdrant_url,
+        collection=collection_name,
+        headers=headers,
+        configured_vector_name=config.vector_name,
+    )
 
     # 组装向量字段（命名向量 / 单向量两种格式）
     vector_field: Any = vector if not vector_name else {vector_name: vector}
-    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
-    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    domain_field = config.domain_field
+    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection_name}/points/search"
     payload = {
         "vector": vector_field,
         "limit": limit,
@@ -238,34 +296,34 @@ def search_user_memory(
     - 强制带 domain_id + user_id 过滤
     - 返回包含 score/payload 的列表
     """
-    vector = _normalize_vector_dim(vector)
+    config = _load_vector_search_config()
+    vector = _normalize_vector_dim(vector, config.vector_dim)
     # 向量为空直接返回
     if not vector:
         return []
 
     # 读取 Qdrant 配置
-    qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    collection = os.getenv("QDRANT_MEMORY_COLLECTION", "memory").strip()
-    if not qdrant_url or not collection:
+    qdrant_url = config.qdrant_url
+    collection_name = config.memory_collection
+    if not qdrant_url or not collection_name:
         return []
 
     # 可选 API Key
-    api_key = os.getenv("QDRANT_API_KEY", "").strip()
-    headers = {"api-key": api_key} if api_key else {}
+    headers = _build_qdrant_headers(config.api_key)
 
     # 处理命名向量
-    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
-    if vector_name is None:
-        try:
-            vector_name = _detect_vector_name(qdrant_url, collection, headers)
-        except Exception:
-            vector_name = None
+    vector_name = _resolve_vector_name(
+        qdrant_url=qdrant_url,
+        collection=collection_name,
+        headers=headers,
+        configured_vector_name=config.vector_name,
+    )
 
     # 组装向量字段
     vector_field: Any = vector if not vector_name else {vector_name: vector}
-    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
-    user_field = os.getenv("QDRANT_USER_FIELD", "user_id").strip() or "user_id"
-    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points/search"
+    domain_field = config.domain_field
+    user_field = config.user_field
+    search_url = f"{qdrant_url.rstrip('/')}/collections/{collection_name}/points/search"
     payload = {
         "vector": vector_field,
         "limit": limit,
@@ -307,26 +365,27 @@ def upsert_user_memory(
     - 支持命名向量与单向量两种格式
     - 兼容 PointsList/PointsBatch 写入格式
     """
+    config = _load_vector_search_config()
+    vector = _normalize_vector_dim(vector, config.vector_dim)
     if not vector:
         return
 
-    qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    collection = os.getenv("QDRANT_MEMORY_COLLECTION", "memory").strip()
-    if not qdrant_url or not collection:
+    qdrant_url = config.qdrant_url
+    collection_name = config.memory_collection
+    if not qdrant_url or not collection_name:
         return
 
-    api_key = os.getenv("QDRANT_API_KEY", "").strip()
-    headers = {"api-key": api_key} if api_key else {}
+    headers = _build_qdrant_headers(config.api_key)
 
-    vector_name = os.getenv("QDRANT_VECTOR_NAME", "").strip() or None
-    if vector_name is None:
-        try:
-            vector_name = _detect_vector_name(qdrant_url, collection, headers)
-        except Exception:
-            vector_name = None
+    vector_name = _resolve_vector_name(
+        qdrant_url=qdrant_url,
+        collection=collection_name,
+        headers=headers,
+        configured_vector_name=config.vector_name,
+    )
 
-    domain_field = os.getenv("QDRANT_DOMAIN_FIELD", "domain_id").strip() or "domain_id"
-    user_field = os.getenv("QDRANT_USER_FIELD", "user_id").strip() or "user_id"
+    domain_field = config.domain_field
+    user_field = config.user_field
 
     merged_payload = dict(payload or {})
     merged_payload[domain_field] = domain_id
@@ -334,7 +393,7 @@ def upsert_user_memory(
 
     point_id = point_id or uuid.uuid4().hex
     vector_field: Any = vector if not vector_name else {vector_name: vector}
-    url = f"{qdrant_url.rstrip('/')}/collections/{collection}/points?wait=true"
+    url = f"{qdrant_url.rstrip('/')}/collections/{collection_name}/points?wait=true"
 
     body_list = {
         "points": [
