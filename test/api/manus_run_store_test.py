@@ -8,6 +8,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api import manus_run_store as run_store
+from service.storage import redis_run_event_service as run_store_impl
 
 
 class _FakeRedis:
@@ -96,9 +97,9 @@ class _FakeRedis:
 
 def test_persist_and_load_events_after_seq(monkeypatch) -> None:
     fake = _FakeRedis()
-    monkeypatch.setattr(run_store, "_get_redis_text_client", lambda: fake)
-    monkeypatch.setattr(run_store, "_EVENT_HISTORY_LIMIT", 100)
-    monkeypatch.setattr(run_store, "_EVENT_REPLAY_LIMIT", 100)
+    monkeypatch.setattr(run_store_impl, "_get_redis_text_client", lambda: fake)
+    monkeypatch.setattr(run_store_impl, "_EVENT_HISTORY_LIMIT", 100)
+    monkeypatch.setattr(run_store_impl, "_EVENT_REPLAY_LIMIT", 100)
 
     run_store.persist_run_init("r-1", "s-1", 19950617)
     run_store.persist_run_event(
@@ -140,9 +141,9 @@ def test_persist_and_load_events_after_seq(monkeypatch) -> None:
 
 def test_persist_history_trim_keeps_latest(monkeypatch) -> None:
     fake = _FakeRedis()
-    monkeypatch.setattr(run_store, "_get_redis_text_client", lambda: fake)
-    monkeypatch.setattr(run_store, "_EVENT_HISTORY_LIMIT", 2)
-    monkeypatch.setattr(run_store, "_EVENT_REPLAY_LIMIT", 10)
+    monkeypatch.setattr(run_store_impl, "_get_redis_text_client", lambda: fake)
+    monkeypatch.setattr(run_store_impl, "_EVENT_HISTORY_LIMIT", 2)
+    monkeypatch.setattr(run_store_impl, "_EVENT_REPLAY_LIMIT", 10)
 
     run_store.persist_run_init("r-2", "s-2", 1)
     for seq in (1, 2, 3):

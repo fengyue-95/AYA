@@ -17,10 +17,6 @@ from manus.llm_client import build_chat_step_runner
 from manus.plan_act_flow import run_manus_cycle
 from manus.runtime import OrchestrationConfig
 from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
-from dao.chat_dao import ChatMessagesDAO, ChatRunTasksDAO, ChatSessionsDAO
-from dao.agent_domains_dao import AgentDomainsDAO
-from dao.db import session_scope
-from dao.prompt_templates_dao import PromptTemplatesDAO
 from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
 from service.chat.llm_generation import (
     generate_answer,
@@ -34,12 +30,9 @@ from service.chat.rag_pipeline import (
 from service.chat.turn_goal import merge_orchestration_goal
 from service.chat.turn_goal import TurnGoalResult
 from service.chat.turn_goal import TurnRuntimeContext
-from service.chat.store import memory_store
 from service.chat.store.runtime_state import (
     SessionRuntimeState,
     apply_user_supplement_to_awaiting_slots,
-    load_runtime_state,
-    save_runtime_state,
 )
 from service.chat.store.ttl_config import (
     get_history_ttl_seconds,
@@ -47,9 +40,21 @@ from service.chat.store.ttl_config import (
 )
 from service.chat.store.slot_normalizer import dedupe_slot_names
 from service.common.embedding_provider import get_embedding
-from service.common.redis_pool import get_redis_clients, reset_redis_clients
 from service.common.langchain_tool_loader import build_langchain_toolset
-from service.common.vector_search import upsert_user_memory
+from service.storage.mysql_chat_service import (
+    create_chat_message,
+    ensure_chat_session as ensure_chat_session_row,
+    get_domain_by_id,
+    get_prompt_default_by_domain,
+    get_prompt_template_by_domain_version,
+    insert_chat_run_task,
+)
+from service.storage.redis_session_service import (
+    append_history_message,
+    load_runtime_state_with_retry,
+    save_runtime_state_with_retry,
+)
+from service.storage.vector_service import upsert_user_memory_doc
 
 logger = logging.getLogger(__name__)
 ManusEventSink = Callable[[str, dict], None]
@@ -106,20 +111,17 @@ def _persist_assistant_reply(
     # 1) 写入 Redis List（记忆轨道）：用于会话短期历史展示与 Prompt 拼接。
     #    顺序要求：先写 assistant_thinking，再写 assistant。
     try:
-        _, redis_memory = get_redis_clients()
         history_max = int(os.getenv("CHAT_HISTORY_MAX", "10"))
         history_ttl = get_history_ttl_seconds()
         if assistant_thinking.strip():
-            memory_store.append_message(
-                redis_memory,
+            append_history_message(
                 session_id=session_id,
                 role="assistant_thinking",
                 content=assistant_thinking,
                 max_len=history_max,
                 ttl_seconds=history_ttl,
             )
-        memory_store.append_message(
-            redis_memory,
+        append_history_message(
             session_id=session_id,
             role="assistant",
             content=assistant_reply,
@@ -139,7 +141,7 @@ def _persist_assistant_reply(
             "source": "assistant_reply",
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
-        upsert_user_memory(
+        upsert_user_memory_doc(
             vector=reply_vector,
             domain_id=domain_id,
             user_id=user_id,
@@ -168,16 +170,14 @@ def _persist_assistant_reply(
                 if isinstance(item, dict)
             ],
         }
-        with session_scope() as session:
-            ChatMessagesDAO.create(
-                session=session,
-                session_id=session_id,
-                task_id=str(run_id or "").strip() or None,
-                role="assistant",
-                content=assistant_reply,
-                domain_id=domain_id,
-                extra_info=assistant_extra_payload,
-            )
+        create_chat_message(
+            session_id=session_id,
+            task_id=str(run_id or "").strip() or None,
+            role="assistant",
+            content=assistant_reply,
+            domain_id=domain_id,
+            extra_info=assistant_extra_payload,
+        )
     except Exception as exc:
         logger.warning("异步写入 chat_messages 失败: %s", exc)
 
@@ -194,16 +194,14 @@ def _persist_user_message_on_start(
     if not content.strip():
         return
     try:
-        with session_scope() as session:
-            ChatMessagesDAO.create(
-                session=session,
-                session_id=session_id,
-                task_id=str(run_id or "").strip() or None,
-                role="user",
-                content=content,
-                domain_id=domain_id,
-                extra_info={"run_id": str(run_id or "").strip()},
-            )
+        create_chat_message(
+            session_id=session_id,
+            task_id=str(run_id or "").strip() or None,
+            role="user",
+            content=content,
+            domain_id=domain_id,
+            extra_info={"run_id": str(run_id or "").strip()},
+        )
     except Exception as exc:
         logger.warning(
             "写入 user chat_message 失败: session_id=%s run_id=%s err=%s",
@@ -343,15 +341,13 @@ def _ensure_chat_session(
     """在首轮对话时创建会话记录（若已存在则仅更新必要字段）。"""
     try:
         app_id = os.getenv("CHAT_APP_ID", "default")
-        with session_scope() as session:
-            ChatSessionsDAO.ensure_session(
-                session=session,
-                session_id=session_id,
-                user_id=str(user_id),
-                title=title,
-                last_domain=last_domain,
-                app_id=app_id,
-            )
+        ensure_chat_session_row(
+            session_id=session_id,
+            user_id=user_id,
+            title=title,
+            last_domain=last_domain,
+            app_id=app_id,
+        )
     except Exception as exc:
         logger.warning("创建/更新 chat_sessions 失败: %s", exc)
 
@@ -369,15 +365,13 @@ def _append_chat_run_task(
         return
     try:
         app_id = os.getenv("CHAT_APP_ID", "default")
-        with session_scope() as session:
-            ChatRunTasksDAO.insert_run(
-                session=session,
-                session_id=sid,
-                task_id=rid,
-                user_id=str(user_id),
-                status=1,
-                app_id=app_id,
-            )
+        insert_chat_run_task(
+            session_id=sid,
+            task_id=rid,
+            user_id=user_id,
+            status=1,
+            app_id=app_id,
+        )
     except Exception as exc:
         logger.warning(
             "写入 chat_run_tasks 失败: session_id=%s run_id=%s err=%s",
@@ -389,44 +383,40 @@ def _append_chat_run_task(
 
 def _resolve_prompt_template(domain_id: str):
     """根据 domain_id 获取可用的 Prompt 模板（含兜底）。"""
-    with session_scope() as session:
-        domain_meta = AgentDomainsDAO.get_by_domain_id(session, domain_id)
+    domain_meta = get_domain_by_id(domain_id)
+    version = domain_meta.default_prompt_version if domain_meta else None
+
+    template = None
+    if version:
+        template = get_prompt_template_by_domain_version(domain_id, version)
+    if template is None:
+        template = get_prompt_default_by_domain(domain_id)
+
+    if template is None and domain_id != "general":
+        domain_meta = get_domain_by_id("general")
         version = domain_meta.default_prompt_version if domain_meta else None
-
-        template = None
         if version:
-            template = PromptTemplatesDAO.get_by_domain_version(session, domain_id, version)
+            template = get_prompt_template_by_domain_version("general", version)
         if template is None:
-            template = PromptTemplatesDAO.get_default_by_domain(session, domain_id)
+            template = get_prompt_default_by_domain("general")
 
-        if template is None and domain_id != "general":
-            domain_meta = AgentDomainsDAO.get_by_domain_id(session, "general")
-            version = domain_meta.default_prompt_version if domain_meta else None
-            if version:
-                template = PromptTemplatesDAO.get_by_domain_version(
-                    session, "general", version
-                )
-            if template is None:
-                template = PromptTemplatesDAO.get_default_by_domain(session, "general")
-
-        return template
+    return template
 
 
 def _build_domain_hint(domain_id: str) -> str:
     """构建领域关键词，用于关键词拼接重写。"""
-    with session_scope() as session:
-        domain_meta = AgentDomainsDAO.get_by_domain_id(session, domain_id)
-        if domain_meta is None:
-            return domain_id
-        routing = domain_meta.routing_config or {}
-        seed_queries = routing.get("seed_queries")
-        if isinstance(seed_queries, list):
-            for item in seed_queries:
-                if isinstance(item, str) and item.strip():
-                    return item.strip()
-        if domain_meta.domain_name:
-            return domain_meta.domain_name
-        return domain_meta.domain_id or domain_id
+    domain_meta = get_domain_by_id(domain_id)
+    if domain_meta is None:
+        return domain_id
+    routing = domain_meta.routing_config or {}
+    seed_queries = routing.get("seed_queries")
+    if isinstance(seed_queries, list):
+        for item in seed_queries:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    if domain_meta.domain_name:
+        return domain_meta.domain_name
+    return domain_meta.domain_id or domain_id
 
 
 def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]]:
@@ -577,43 +567,20 @@ def _is_manus_enabled(force_enable: bool = False) -> bool:
 
 def _load_session_runtime_state(session_id: str) -> SessionRuntimeState:
     """读取会话运行态（失败时返回空态，不阻断主流程）。"""
-    for attempt in range(2):
-        try:
-            _, redis_text = get_redis_clients()
-            return load_runtime_state(redis_text, session_id)
-        except Exception as exc:
-            if attempt == 0:
-                logger.warning(
-                    "load runtime state failed, reconnect and retry once: session_id=%s err=%s",
-                    session_id,
-                    exc,
-                )
-                reset_redis_clients()
-                continue
-            logger.warning("load runtime state failed: session_id=%s err=%s", session_id, exc)
-            return SessionRuntimeState()
-    return SessionRuntimeState()
+    try:
+        return load_runtime_state_with_retry(session_id)
+    except Exception as exc:
+        logger.warning("load runtime state failed: session_id=%s err=%s", session_id, exc)
+        return SessionRuntimeState()
 
 
 def _persist_session_runtime_state(session_id: str, state: SessionRuntimeState) -> None:
     """写入会话运行态（失败仅告警）。"""
-    for attempt in range(2):
-        try:
-            _, redis_text = get_redis_clients()
-            ttl = get_runtime_ttl_seconds()
-            save_runtime_state(redis_text, session_id, state, ttl_seconds=ttl)
-            return
-        except Exception as exc:
-            if attempt == 0:
-                logger.warning(
-                    "save runtime state failed, reconnect and retry once: session_id=%s err=%s",
-                    session_id,
-                    exc,
-                )
-                reset_redis_clients()
-                continue
-            logger.warning("save runtime state failed: session_id=%s err=%s", session_id, exc)
-            return
+    try:
+        ttl = get_runtime_ttl_seconds()
+        save_runtime_state_with_retry(session_id, state, ttl_seconds=ttl)
+    except Exception as exc:
+        logger.warning("save runtime state failed: session_id=%s err=%s", session_id, exc)
 
 
 def _dedupe_slots(slots: list[str]) -> list[str]:

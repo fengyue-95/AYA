@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import pathlib
 import sys
 
@@ -10,11 +9,6 @@ if str(ROOT) not in sys.path:
 
 from api.entity.chat_context import DecisionMeta
 from service.chat import chat as chat_service
-
-
-@contextmanager
-def _fake_session_scope():
-    yield object()
 
 
 def _decision_meta() -> DecisionMeta:
@@ -40,12 +34,7 @@ def _decision_meta() -> DecisionMeta:
 def test_persist_user_message_on_start_writes_once(monkeypatch) -> None:
     created: list[dict] = []
 
-    monkeypatch.setattr(chat_service, "session_scope", _fake_session_scope)
-    monkeypatch.setattr(
-        chat_service.ChatMessagesDAO,
-        "create",
-        lambda **kwargs: created.append(kwargs),
-    )
+    monkeypatch.setattr(chat_service, "create_chat_message", lambda **kwargs: created.append(kwargs))
 
     chat_service._persist_user_message_on_start(
         session_id="s-1",
@@ -63,16 +52,10 @@ def test_persist_user_message_on_start_writes_once(monkeypatch) -> None:
 def test_persist_assistant_reply_only_writes_assistant(monkeypatch) -> None:
     created: list[dict] = []
 
-    monkeypatch.setattr(chat_service, "session_scope", _fake_session_scope)
-    monkeypatch.setattr(
-        chat_service.ChatMessagesDAO,
-        "create",
-        lambda **kwargs: created.append(kwargs),
-    )
-    monkeypatch.setattr(chat_service.memory_store, "append_message", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(chat_service, "get_redis_clients", lambda: (None, object()))
+    monkeypatch.setattr(chat_service, "create_chat_message", lambda **kwargs: created.append(kwargs))
+    monkeypatch.setattr(chat_service, "append_history_message", lambda **_kwargs: None)
     monkeypatch.setattr(chat_service, "get_embedding", lambda _text, session_id=None: [0.1])
-    monkeypatch.setattr(chat_service, "upsert_user_memory", lambda **_kwargs: None)
+    monkeypatch.setattr(chat_service, "upsert_user_memory_doc", lambda **_kwargs: None)
 
     chat_service._persist_assistant_reply(
         session_id="s-1",

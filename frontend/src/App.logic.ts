@@ -177,6 +177,7 @@ const activeRunId = ref<string | null>(null);
 const lastReceivedSeq = ref(0);
 const cancelRequested = ref(false);
 const pauseRequested = ref(false);
+const continueRequested = ref(false);
 const browserHitlVisible = ref(false);
 const browserHitlSessionId = ref("");
 const browserHitlStatus = ref("idle");
@@ -245,7 +246,7 @@ const planHasUnfinishedSteps = computed(() =>
   }),
 );
 const canContinueTask = computed(() => {
-  if (sending.value) {
+  if (sending.value || continueRequested.value) {
     return false;
   }
   const plan = manusPlan.value;
@@ -263,8 +264,7 @@ const canContinueTask = computed(() => {
   if (status === "paused") {
     return true;
   }
-  // 兜底：若前端状态停留在 running 且存在未完成步骤，允许用户触发“继续”，
-  // continue handler 内会先向后端刷新最新快照再决定是否真正续跑。
+  // 刷新后可能短暂停留在 running（暂停尚未落库），允许点击“继续”触发自动轮询。
   return status === "running" && planHasUnfinishedSteps.value;
 });
 const progressHeadline = computed(() => {
@@ -1624,6 +1624,46 @@ const loadSessionMessages = async (sessionId: string) => {
   }
 };
 
+const waitUntilTaskCanContinue = async (
+  sessionId: string,
+  options: { timeoutMs?: number; intervalMs?: number } = {},
+) => {
+  const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? 12000));
+  const intervalMs = Math.max(200, Number(options.intervalMs ?? 700));
+  const startedAt = Date.now();
+
+  while (Date.now() - startedAt <= timeoutMs) {
+    if (currentSessionId.value !== sessionId) {
+      return {
+        ready: false,
+        taskId: "",
+        status: "unknown",
+      };
+    }
+    await loadSessionMessages(sessionId);
+    const plan = manusPlan.value;
+    const taskId = String(plan?.task_id ?? "").trim();
+    const status = String(plan?.status ?? "").trim().toLowerCase();
+    if (taskId && (Boolean(plan?.can_continue) || status === "paused")) {
+      return {
+        ready: true,
+        taskId,
+        status,
+      };
+    }
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, intervalMs);
+    });
+  }
+
+  const plan = manusPlan.value;
+  return {
+    ready: false,
+    taskId: String(plan?.task_id ?? "").trim(),
+    status: String(plan?.status ?? "").trim().toLowerCase() || "unknown",
+  };
+};
+
 const openTaskSession = async (sessionId: string) => {
   if (!sessionId) {
     return;
@@ -2297,13 +2337,11 @@ const sendChatByWs = async (
   })();
   const maxReconnect = 4;
   const maxSessionBusyRetries = 6;
-  const firstEventTimeoutMs = 5000;
   let reconnectTimes = 0;
   let sessionBusyRetries = 0;
   let pendingSessionBusyRetry = false;
   let finished = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let firstEventTimer: ReturnType<typeof setTimeout> | null = null;
   let receivedAnyEvent = false;
 
   const fail = (message: string, fallbackSafe = false) => {
@@ -2314,10 +2352,6 @@ const sendChatByWs = async (
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
-    }
-    if (firstEventTimer) {
-      clearTimeout(firstEventTimer);
-      firstEventTimer = null;
     }
     const err = new Error(message) as WsRunError;
     err.fallbackSafe = fallbackSafe;
@@ -2334,10 +2368,6 @@ const sendChatByWs = async (
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    if (firstEventTimer) {
-      clearTimeout(firstEventTimer);
-      firstEventTimer = null;
-    }
     clearWsRuntime();
     resolve();
   };
@@ -2352,12 +2382,6 @@ const sendChatByWs = async (
     ws.onopen = () => {
       if (finished) {
         return;
-      }
-      if (!receivedAnyEvent) {
-        firstEventTimer = setTimeout(() => {
-          // 首包迟迟不到时回退 HTTP，避免界面一直无反应
-          fail("WebSocket 首包超时", true);
-        }, firstEventTimeoutMs);
       }
       if (resume && activeRunId.value) {
         ws.send(
@@ -2413,10 +2437,6 @@ const sendChatByWs = async (
       reconnectTimes = 0;
       if (!receivedAnyEvent) {
         receivedAnyEvent = true;
-        if (firstEventTimer) {
-          clearTimeout(firstEventTimer);
-          firstEventTimer = null;
-        }
       }
       handleWsEnvelope(envelope);
       if (envelope.type === "run.completed") {
@@ -2543,78 +2563,94 @@ const sendChat = async () => {
 };
 
 const continuePausedTask = async () => {
-  if (sending.value) {
+  if (sending.value || continueRequested.value) {
     return;
   }
-  if (!canContinueTask.value) {
-    return;
-  }
-  let resumeFromTaskId = String(manusPlan.value?.task_id ?? "").trim();
-  if (!resumeFromTaskId) {
-    return;
-  }
-  if (!manusPlan.value?.can_continue) {
-    const sessionId = String(currentSessionId.value ?? "").trim();
-    if (sessionId) {
-      await loadSessionMessages(sessionId);
-      resumeFromTaskId = String(manusPlan.value?.task_id ?? "").trim();
-    }
-    const statusAfterRefresh = String(manusPlan.value?.status ?? "").trim().toLowerCase();
-    if (!resumeFromTaskId || (!manusPlan.value?.can_continue && statusAfterRefresh !== "paused")) {
-      if (manusPlan.value) {
-        manusPlan.value.failure_reason = "任务尚未进入可继续状态，请稍后重试。";
-      }
-      return;
-    }
-  }
-
-  const currentVersion = ++requestVersion.value;
-  sending.value = true;
-  currentRunStartedAtMs.value = Date.now();
-  runGeneratedFiles.value = [];
-  cancelRequested.value = false;
-  pauseRequested.value = false;
-  activeRunId.value = null;
-  lastReceivedSeq.value = 0;
-  if (manusPlan.value) {
-    manusPlan.value.status = "running";
-    manusPlan.value.can_continue = false;
-    manusPlan.value.failure_reason = "";
-  }
-  startThinkingAnimation();
+  continueRequested.value = true;
 
   try {
-    await ensureSession();
-    if (!currentSessionId.value) {
-      throw new Error("会话未初始化");
-    }
-    const requestSessionId = currentSessionId.value;
-    await sendChatByWs(
-      [...messages.value],
-      currentVersion,
-      requestSessionId,
-      false,
-      { resumeFromTaskId },
-    );
-    await loadSessionTasks();
-  } catch (err) {
-    if (currentVersion !== requestVersion.value) {
+    if (!manusPlan.value) {
       return;
     }
+    const sessionId = String(currentSessionId.value ?? "").trim();
+    if (!sessionId) {
+      return;
+    }
+
+    let resumeFromTaskId = String(manusPlan.value.task_id ?? "").trim();
+    if (!resumeFromTaskId) {
+      return;
+    }
+
+    const initialStatus = String(manusPlan.value.status ?? "").trim().toLowerCase();
+    const readyNow = Boolean(manusPlan.value.can_continue) || initialStatus === "paused";
+    if (!readyNow) {
+      if (manusPlan.value) {
+        manusPlan.value.failure_reason = "正在等待暂停状态同步，稍后自动继续...";
+      }
+      const waited = await waitUntilTaskCanContinue(sessionId);
+      if (!waited.ready || !waited.taskId) {
+        if (manusPlan.value) {
+          const status = String(manusPlan.value.status ?? "").trim().toLowerCase();
+          manusPlan.value.failure_reason = status === "running"
+            ? "暂停仍在处理中，请稍后再试继续。"
+            : "任务尚未进入可继续状态，请稍后重试。";
+        }
+        return;
+      }
+      resumeFromTaskId = waited.taskId;
+    }
+
+    const currentVersion = ++requestVersion.value;
+    sending.value = true;
+    currentRunStartedAtMs.value = Date.now();
+    runGeneratedFiles.value = [];
+    cancelRequested.value = false;
+    pauseRequested.value = false;
+    activeRunId.value = null;
+    lastReceivedSeq.value = 0;
     if (manusPlan.value) {
-      manusPlan.value.status = "paused";
-      manusPlan.value.can_continue = true;
-      manusPlan.value.failure_reason = "继续任务失败，请稍后重试。";
+      manusPlan.value.status = "running";
+      manusPlan.value.can_continue = false;
+      manusPlan.value.failure_reason = "";
     }
-    console.error("继续任务失败", err);
+    startThinkingAnimation();
+
+    try {
+      await ensureSession();
+      if (!currentSessionId.value) {
+        throw new Error("会话未初始化");
+      }
+      const requestSessionId = currentSessionId.value;
+      await sendChatByWs(
+        [...messages.value],
+        currentVersion,
+        requestSessionId,
+        false,
+        { resumeFromTaskId },
+      );
+      await loadSessionTasks();
+    } catch (err) {
+      if (currentVersion !== requestVersion.value) {
+        return;
+      }
+      if (manusPlan.value) {
+        manusPlan.value.status = "paused";
+        manusPlan.value.can_continue = true;
+        manusPlan.value.failure_reason = "继续任务失败，请稍后重试。";
+      }
+      console.error("继续任务失败", err);
+    } finally {
+      if (currentVersion === requestVersion.value) {
+        sending.value = false;
+        currentRunStartedAtMs.value = null;
+        runGeneratedFiles.value = [];
+        stopThinkingAnimation();
+        pauseRequested.value = false;
+      }
+    }
   } finally {
-    if (currentVersion === requestVersion.value) {
-      sending.value = false;
-      currentRunStartedAtMs.value = null;
-      runGeneratedFiles.value = [];
-      stopThinkingAnimation();
-      pauseRequested.value = false;
-    }
+    continueRequested.value = false;
   }
 };
     return {

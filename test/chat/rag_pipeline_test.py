@@ -48,8 +48,8 @@ class RagPipelineTest(unittest.TestCase):
         ]
 
         with patch.object(rag_pipeline, "get_embedding", return_value=[0.1, 0.2]), \
-            patch.object(rag_pipeline, "search_domain_knowledge", return_value=domain_docs), \
-            patch.object(rag_pipeline, "search_user_memory", return_value=memory_docs):
+            patch.object(rag_pipeline, "search_domain_knowledge_docs", return_value=domain_docs), \
+            patch.object(rag_pipeline, "search_user_memory_docs", return_value=memory_docs):
             rewrite_result, domain_refs, memory_refs = rag_pipeline.retrieve_rag_context(
                 domain_id="finance",
                 user_id=42,

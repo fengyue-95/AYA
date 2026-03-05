@@ -10,8 +10,14 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
-from dao.chat_dao import ChatMessagesDAO, ChatSessionsDAO
-from dao.db import dispose_engine, session_scope
+from dao.db import dispose_engine
+from service.storage.mysql_chat_service import (
+    count_user_sessions,
+    get_session_by_id,
+    list_chat_messages_by_session,
+    list_user_sessions,
+    soft_delete_session,
+)
 from service.task_steps import get_latest_task_plan_by_session
 
 router = APIRouter()
@@ -91,13 +97,8 @@ def get_user_sessions(
     total = 0
     for attempt in range(3):
         try:
-            with session_scope() as session:
-                rows = ChatSessionsDAO.list_by_user(
-                    session=session,
-                    user_id=str(user_id),
-                    limit=limit,
-                )
-                total = ChatSessionsDAO.count_by_user(session=session, user_id=str(user_id))
+            rows = list_user_sessions(user_id=user_id, limit=limit)
+            total = count_user_sessions(user_id=user_id)
             break
         except OperationalError as exc:
             if attempt < 2 and _is_lost_connection(exc):
@@ -145,12 +146,7 @@ def delete_session(
     deleted = False
     for attempt in range(3):
         try:
-            with session_scope() as session:
-                deleted = ChatSessionsDAO.soft_delete_by_session_id(
-                    session=session,
-                    session_id=session_id,
-                    user_id=str(user_id),
-                )
+            deleted = soft_delete_session(session_id=session_id, user_id=user_id)
             break
         except OperationalError as exc:
             if attempt < 2 and _is_lost_connection(exc):
@@ -193,25 +189,20 @@ def get_session_messages(
     authorized = False
     for attempt in range(3):
         try:
-            with session_scope() as session:
-                session_row = ChatSessionsDAO.get_by_session_id(
-                    session=session,
+            session_row = get_session_by_id(session_id=session_id)
+            if (
+                session_row is not None
+                and str(session_row.user_id) == str(user_id)
+                and int(session_row.status) == 1
+            ):
+                authorized = True
+                rows = list_chat_messages_by_session(
                     session_id=session_id,
+                    limit=limit,
                 )
-                if (
-                    session_row is not None
-                    and str(session_row.user_id) == str(user_id)
-                    and int(session_row.status) == 1
-                ):
-                    authorized = True
-                    rows = ChatMessagesDAO.list_by_session_id(
-                        session=session,
-                        session_id=session_id,
-                        limit=limit,
-                    )
-                else:
-                    authorized = False
-                    rows = []
+            else:
+                authorized = False
+                rows = []
             break
         except OperationalError as exc:
             if attempt < 2 and _is_lost_connection(exc):

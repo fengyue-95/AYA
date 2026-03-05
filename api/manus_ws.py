@@ -898,7 +898,11 @@ async def ws_manus_run(ws: WebSocket) -> None:
                 return
             while True:
                 event = await queue.get()
-                await ws.send_json(event)
+                try:
+                    await ws.send_json(event)
+                except Exception:
+                    # 客户端已断开或连接已关闭：停止发送循环，避免抛出 RuntimeError 污染日志。
+                    return
                 if str(event.get("type")) in _TERMINAL_EVENTS:
                     return
 

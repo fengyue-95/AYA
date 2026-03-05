@@ -4,8 +4,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from service.task_steps.mongo_client import get_task_step_mongo_client
-from service.task_steps.settings import load_task_step_mongo_settings
+from service.storage.mongo_task_step_service import (
+    get_latest_task_step_run_doc,
+    get_task_step_rows,
+    get_task_step_run_doc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,28 +112,8 @@ def get_latest_task_plan_by_session(session_id: str) -> dict[str, Any] | None:
     if not sid:
         return None
 
-    client = get_task_step_mongo_client()
-    if client is None:
-        return None
-
-    settings = load_task_step_mongo_settings()
-    collection = client[settings.database][settings.collection]
     try:
-        latest_doc = collection.find_one(
-            {"session_id": sid},
-            projection={
-                "_id": 0,
-                "task_id": 1,
-                "run_status": 1,
-                "base_goal": 1,
-                "root_task_id": 1,
-                "parent_task_id": 1,
-                "attempt_no": 1,
-                "is_resumable": 1,
-                "updated_at": 1,
-            },
-            sort=[("updated_at", -1)],
-        )
+        latest_doc = get_latest_task_step_run_doc(sid)
         if not latest_doc:
             return None
 
@@ -138,28 +121,7 @@ def get_latest_task_plan_by_session(session_id: str) -> dict[str, Any] | None:
         if not task_id:
             return None
 
-        rows = list(
-            collection.find(
-                {"session_id": sid, "task_id": task_id},
-                projection={
-                    "_id": 0,
-                    "step_id": 1,
-                    "step_order": 1,
-                    "step_name": 1,
-                    "objective": 1,
-                    "completion_criteria": 1,
-                    "task_status": 1,
-                    "result_summary": 1,
-                    "retry_count": 1,
-                    "fallback_count": 1,
-                    "last_error": 1,
-                    "calls": 1,
-                    "updated_at": 1,
-                    "run_status": 1,
-                },
-                sort=[("step_order", 1), ("step_id", 1)],
-            )
-        )
+        rows = get_task_step_rows(sid, task_id)
         return _build_plan_payload(
             task_id=task_id,
             run_status=str((latest_doc or {}).get("run_status") or ""),
@@ -182,50 +144,11 @@ def get_task_plan_by_session_task(session_id: str, task_id: str) -> dict[str, An
     if not sid or not tid:
         return None
 
-    client = get_task_step_mongo_client()
-    if client is None:
-        return None
-
-    settings = load_task_step_mongo_settings()
-    collection = client[settings.database][settings.collection]
     try:
-        first_doc = collection.find_one(
-            {"session_id": sid, "task_id": tid},
-            projection={
-                "_id": 0,
-                "task_id": 1,
-                "run_status": 1,
-                "base_goal": 1,
-                "root_task_id": 1,
-                "parent_task_id": 1,
-                "attempt_no": 1,
-                "is_resumable": 1,
-            },
-            sort=[("updated_at", -1)],
-        )
+        first_doc = get_task_step_run_doc(sid, tid)
         if not first_doc:
             return None
-        rows = list(
-            collection.find(
-                {"session_id": sid, "task_id": tid},
-                projection={
-                    "_id": 0,
-                    "step_id": 1,
-                    "step_order": 1,
-                    "step_name": 1,
-                    "objective": 1,
-                    "completion_criteria": 1,
-                    "task_status": 1,
-                    "result_summary": 1,
-                    "retry_count": 1,
-                    "fallback_count": 1,
-                    "last_error": 1,
-                    "calls": 1,
-                    "run_status": 1,
-                },
-                sort=[("step_order", 1), ("step_id", 1)],
-            )
-        )
+        rows = get_task_step_rows(sid, tid)
         return _build_plan_payload(
             task_id=tid,
             run_status=str((first_doc or {}).get("run_status") or ""),

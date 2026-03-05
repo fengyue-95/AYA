@@ -21,7 +21,7 @@ from algorithm.query_rewrite_llm import rewrite_with_llm
 from service.common.embedding_provider import get_embedding
 from service.common.langchain_factory import build_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
-from service.common.vector_search import search_domain_knowledge, search_user_memory
+from service.storage.vector_service import search_domain_knowledge_docs, search_user_memory_docs
 from tool.InputNormalizer import SmartInputNormalizer
 
 logger = logging.getLogger(__name__)
@@ -306,9 +306,9 @@ def retrieve_rag_context(
         return rewrite_result, [], []
 
     # 领域知识检索（权威知识库）
-    domain_docs = search_domain_knowledge(query_vector, domain_id, limit=top_k)
+    domain_docs = search_domain_knowledge_docs(query_vector, domain_id, limit=top_k)
     # 长期记忆检索（强制 domain_id + user_id 过滤）
-    memory_docs = search_user_memory(query_vector, domain_id, user_id, limit=2)
+    memory_docs = search_user_memory_docs(query_vector, domain_id, user_id, limit=2)
     logger.info(
         "rag_pipeline: retrieved domain_docs=%d memory_docs=%d",
         len(domain_docs),

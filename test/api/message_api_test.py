@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime
 import pathlib
 import sys
@@ -13,11 +12,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api import message as message_api
-
-
-@contextmanager
-def _fake_session_scope():
-    yield object()
 
 
 def test_get_user_sessions_returns_count_and_items(monkeypatch) -> None:
@@ -37,17 +31,8 @@ def test_get_user_sessions_returns_count_and_items(monkeypatch) -> None:
             updated_at=datetime(2026, 2, 2, 11, 0, 0),
         ),
     ]
-    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
-    monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "list_by_user",
-        lambda **_kwargs: rows,
-    )
-    monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "count_by_user",
-        lambda **_kwargs: 2,
-    )
+    monkeypatch.setattr(message_api, "list_user_sessions", lambda **_kwargs: rows)
+    monkeypatch.setattr(message_api, "count_user_sessions", lambda **_kwargs: 2)
 
     result = message_api.get_user_sessions(user_id=19950617, limit=50)
     assert result.user_id == 19950617
@@ -58,12 +43,7 @@ def test_get_user_sessions_returns_count_and_items(monkeypatch) -> None:
 
 
 def test_delete_session_returns_deleted_flag(monkeypatch) -> None:
-    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
-    monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "soft_delete_by_session_id",
-        lambda **_kwargs: True,
-    )
+    monkeypatch.setattr(message_api, "soft_delete_session", lambda **_kwargs: True)
 
     result = message_api.delete_session(session_id="s-1", user_id=19950617)
     assert result.session_id == "s-1"
@@ -73,12 +53,11 @@ def test_delete_session_returns_deleted_flag(monkeypatch) -> None:
 def test_get_user_sessions_retries_after_lost_connection(monkeypatch) -> None:
     calls = {"count": 0}
 
-    @contextmanager
-    def flaky_scope():
+    def flaky_list(**_kwargs):
         calls["count"] += 1
         if calls["count"] == 1:
             raise OperationalError("select 1", {}, Exception("(2013, 'Lost connection')"))
-        yield object()
+        return rows
 
     rows = [
         SimpleNamespace(
@@ -89,17 +68,8 @@ def test_get_user_sessions_retries_after_lost_connection(monkeypatch) -> None:
             updated_at=datetime(2026, 2, 1, 11, 0, 0),
         )
     ]
-    monkeypatch.setattr(message_api, "session_scope", flaky_scope)
-    monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "list_by_user",
-        lambda **_kwargs: rows,
-    )
-    monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "count_by_user",
-        lambda **_kwargs: 1,
-    )
+    monkeypatch.setattr(message_api, "list_user_sessions", flaky_list)
+    monkeypatch.setattr(message_api, "count_user_sessions", lambda **_kwargs: 1)
 
     result = message_api.get_user_sessions(user_id=19950617, limit=20)
     assert result.total == 1
@@ -119,17 +89,12 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
             created_at=datetime(2026, 2, 26, 10, 0, 1),
         ),
     ]
-    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
     monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "get_by_session_id",
+        message_api,
+        "get_session_by_id",
         lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="19950617", status=1),
     )
-    monkeypatch.setattr(
-        message_api.ChatMessagesDAO,
-        "list_by_session_id",
-        lambda **_kwargs: rows,
-    )
+    monkeypatch.setattr(message_api, "list_chat_messages_by_session", lambda **_kwargs: rows)
 
     result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
     assert result.session_id == "s-1"
@@ -139,15 +104,14 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
 
 
 def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:
-    monkeypatch.setattr(message_api, "session_scope", _fake_session_scope)
     monkeypatch.setattr(
-        message_api.ChatSessionsDAO,
-        "get_by_session_id",
+        message_api,
+        "get_session_by_id",
         lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="other", status=1),
     )
     monkeypatch.setattr(
-        message_api.ChatMessagesDAO,
-        "list_by_session_id",
+        message_api,
+        "list_chat_messages_by_session",
         lambda **_kwargs: [SimpleNamespace(role="user", content="should not return", created_at=None)],
     )
 
