@@ -17,7 +17,13 @@ docker compose up --build
 
 **前端启动**
 cd /Users/fengyue/PycharmProjects/AYA/frontend
-VITE_BACKEND_BASE_URL=http://127.0.0.1:18000 npm run dev -- --host 0.0.0.0 --port 5173
+
+[//]: # (VITE_BACKEND_BASE_URL=http://127.0.0.1:18000 npm run dev -- --host 0.0.0.0 --port 5173)
+VITE_BACKEND_BASE_URL=http://127.0.0.1:18000 npm run dev -- --host 0.0.0.0 --port 5174
+
 
 **后端 debug**
 python -m uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload --log-level debug
+
+docker compose build app
+docker compose up -d --force-recreate app
