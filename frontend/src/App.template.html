@@ -332,6 +332,13 @@
                         <button class="icon-btn ghost">💬</button>
                         <button class="icon-btn ghost">🎤</button>
                         <button
+                          v-if="canContinueTask"
+                          class="icon-btn ghost"
+                          @click="continuePausedTask"
+                        >
+                          继续
+                        </button>
+                        <button
                           class="send-btn"
                           :class="{ muted: !sending && !taskInput.trim() }"
                           :disabled="!sending && !taskInput.trim()"
@@ -436,12 +443,17 @@
                   <div v-if="filePreviewError" class="browser-hitl-error">错误：{{ filePreviewError }}</div>
                   <div class="file-preview-content">
                     <iframe
-                      v-if="filePreviewTab === 'preview' && canPreviewAsHtml"
+                      v-if="filePreviewTab === 'preview' && richPreviewReady"
+                      :key="richPreviewFrameKey"
                       class="file-preview-iframe"
-                      :srcdoc="filePreviewContent"
+                      :srcdoc="richPreviewSrcdoc"
                       sandbox="allow-scripts allow-forms allow-modals"
                       title="file-preview-html"
                     />
+                    <pre
+                      v-else-if="filePreviewTab === 'preview' && (canPreviewAsHtml || canPreviewAsMarkdown)"
+                      class="file-preview-text"
+                    >{{ filePreviewStatus === "running" ? "预览加载中..." : "文件内容为空，暂无可预览内容。" }}</pre>
                     <pre
                       v-else-if="filePreviewTab === 'preview'"
                       class="file-preview-text"

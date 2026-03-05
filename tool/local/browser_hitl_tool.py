@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from service.common.session_file_store import resolve_session_scoped_path
-from service.common.tool_runtime_events import get_bound_run_id, get_bound_session_id
+from service.common.tool_runtime_events import (
+    get_bound_run_id,
+    get_bound_scope_run_id,
+    get_bound_session_id,
+)
 from service.common.tool_loader import ToolSpec
 
 
@@ -55,7 +59,7 @@ def _resolve_local_html_path(task: str) -> str:
         cleaned = cleaned[4:]
 
     session_id = get_bound_session_id()
-    run_id = get_bound_run_id()
+    run_id = get_bound_scope_run_id() or get_bound_run_id()
     if session_id:
         try_rel = [cleaned, Path(cleaned).name]
         seen: set[str] = set()

@@ -106,7 +106,7 @@ class Planner:
         prompt = (
             """You are now creating a plan based on the user's message:"""
             f"{goal}\n"
-            f"步骤数量不要超过 {self._max_steps} 步。"
+            f"步骤数量尽量少一点，不要超过 {self._max_steps} 步。"
             """
             Note:
             - **You must use the language provided by user's message to execute the task**
@@ -202,47 +202,47 @@ class Planner:
         has_build = any(token in lower for token in ("写", "实现", "开发", "制作", "build", "create", "code", "游戏", "game"))
         return has_web and has_run and has_build
 
-    def _enforce_web_build_run_multistep(
-        self,
-        goal: str,
-        steps: list[PlanStep],
-    ) -> list[PlanStep]:
-        """强制“网页开发并本地运行”任务至少拆为多步，避免一步写文件即结束。"""
-        if not _bool_env("MANUS_ENFORCE_WEB_BUILD_RUN_MULTISTEP", True):
-            return steps
-        if not self._is_web_build_and_run_goal(goal):
-            return steps
-        if len(steps) >= 3:
-            return steps
-
-        template: list[PlanStep] = [
-            PlanStep(
-                step_id="s1",
-                objective="生成可直接运行的单文件 HTML 游戏代码（含 CSS/JS）",
-                completion_criteria="输出完整 HTML 源码，包含核心交互逻辑",
-                status=StepStatus.PENDING,
-            ),
-            PlanStep(
-                step_id="s2",
-                objective="将生成的 HTML 代码写入 index.html",
-                completion_criteria="index.html 文件创建成功且内容非空",
-                status=StepStatus.PENDING,
-            ),
-            PlanStep(
-                step_id="s3",
-                objective="启动本地静态服务以提供 index.html",
-                completion_criteria="本地服务启动成功并可访问",
-                status=StepStatus.PENDING,
-            ),
-            PlanStep(
-                step_id="s4",
-                objective="在本地浏览器打开并验证游戏可运行",
-                completion_criteria="页面可打开且至少完成一次关键交互验证",
-                status=StepStatus.PENDING,
-            ),
-        ]
-        # 尊重 max_steps 上限。
-        return template[: self._max_steps]
+    # def _enforce_web_build_run_multistep(
+    #     self,
+    #     goal: str,
+    #     steps: list[PlanStep],
+    # ) -> list[PlanStep]:
+    #     """强制“网页开发并本地运行”任务至少拆为多步，避免一步写文件即结束。"""
+    #     if not _bool_env("MANUS_ENFORCE_WEB_BUILD_RUN_MULTISTEP", True):
+    #         return steps
+    #     if not self._is_web_build_and_run_goal(goal):
+    #         return steps
+    #     if len(steps) >= 3:
+    #         return steps
+    #
+    #     template: list[PlanStep] = [
+    #         PlanStep(
+    #             step_id="s1",
+    #             objective="生成可直接运行的单文件 HTML 游戏代码（含 CSS/JS）",
+    #             completion_criteria="输出完整 HTML 源码，包含核心交互逻辑",
+    #             status=StepStatus.PENDING,
+    #         ),
+    #         PlanStep(
+    #             step_id="s2",
+    #             objective="将生成的 HTML 代码写入 index.html",
+    #             completion_criteria="index.html 文件创建成功且内容非空",
+    #             status=StepStatus.PENDING,
+    #         ),
+    #         PlanStep(
+    #             step_id="s3",
+    #             objective="启动本地静态服务以提供 index.html",
+    #             completion_criteria="本地服务启动成功并可访问",
+    #             status=StepStatus.PENDING,
+    #         ),
+    #         PlanStep(
+    #             step_id="s4",
+    #             objective="在本地浏览器打开并验证游戏可运行",
+    #             completion_criteria="页面可打开且至少完成一次关键交互验证",
+    #             status=StepStatus.PENDING,
+    #         ),
+    #     ]
+    #     # 尊重 max_steps 上限。
+    #     return template[: self._max_steps]
 
     def create_plan(
         self,
@@ -277,10 +277,10 @@ class Planner:
             steps = self._steps_from_payload(normalized, payload)
         else:
             steps = self._fallback_steps(normalized)
-        steps = self._enforce_web_build_run_multistep(
-            goal=normalized,
-            steps=steps,
-        )
+        # steps = self._enforce_web_build_run_multistep(
+        #     goal=normalized,
+        #     steps=steps,
+        # )
         return Plan(goal=normalized, steps=steps)
 
     def replan(self, plan: Plan, failed_step_id: str, reason: str) -> Plan:

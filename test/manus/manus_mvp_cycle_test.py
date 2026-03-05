@@ -397,3 +397,52 @@ def test_replan_injects_substeps_from_create_plan() -> None:
     assert latest_mapping["new_step_ids"][-1] == "s1"
     replan_events = [item for item in emitted_events if item[0] == "replan.applied"]
     assert replan_events
+
+
+def test_resume_snapshot_rehydrates_done_step_output_from_calls() -> None:
+    captured: dict[str, str] = {"s1_output_seen_by_s2": ""}
+
+    def runner(action, state):
+        if action.step_id == "s2":
+            captured["s1_output_seen_by_s2"] = str(state.outputs.get("s1") or "")
+            return ExecutionResult(success=True, output="s2 完成")
+        return ExecutionResult(success=True, output="unexpected")
+
+    snapshot = {
+        "steps": [
+            {
+                "step_id": "s1",
+                "objective": "生成计算器文件",
+                "completion_criteria": "写入 calculator.html",
+                "status": "done",
+                "result_summary": "",
+                "calls": [
+                    {
+                        "round_index": 1,
+                        "method": "tool.call",
+                        "tool_name": "file_write",
+                        "request": {"path": "calculator.html"},
+                        "response": {"output": "已写入文件 calculator.html"},
+                    }
+                ],
+            },
+            {
+                "step_id": "s2",
+                "objective": "测试计算器功能",
+                "completion_criteria": "返回测试结果",
+                "status": "pending",
+                "result_summary": "",
+                "calls": [],
+            },
+        ]
+    }
+
+    state = run_manus_cycle(
+        goal="继续测试计算器",
+        step_runner=runner,
+        config=OrchestrationConfig(max_rounds=3, drift_review_interval=0),
+        resume_plan_snapshot=snapshot,
+    )
+
+    assert state.status == CycleStatus.COMPLETED
+    assert captured["s1_output_seen_by_s2"] == "已写入文件 calculator.html"

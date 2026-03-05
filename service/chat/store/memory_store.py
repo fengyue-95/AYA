@@ -27,6 +27,7 @@ def append_message(
     content: str,
     max_len: int = 10,
     ttl_seconds: Optional[int] = None,
+    dedupe_consecutive: bool = False,
 ) -> None:
     """追加消息到历史列表，并裁剪窗口。
 
@@ -36,6 +37,18 @@ def append_message(
     """
     key = history_key(session_id)
     payload = json.dumps({"role": role, "content": content}, ensure_ascii=False)
+    if dedupe_consecutive:
+        try:
+            latest = client.lindex(key, 0)
+            if isinstance(latest, bytes):
+                latest = latest.decode("utf-8", errors="ignore")
+            if latest == payload:
+                if ttl_seconds and ttl_seconds > 0:
+                    client.expire(key, ttl_seconds)
+                return
+        except Exception:
+            # 去重失败不影响正常写入
+            pass
     client.lpush(key, payload)
     if max_len > 0:
         client.ltrim(key, 0, max_len - 1)

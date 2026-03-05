@@ -130,6 +130,58 @@ def test_publish_event_rejects_invalid_transition(monkeypatch) -> None:
     assert persisted == []
 
 
+def test_publish_event_pause_marks_terminal(monkeypatch) -> None:
+    persisted: list[dict] = []
+
+    def _fake_persist(event: dict, *, status: str, terminal_emitted: bool) -> None:
+        persisted.append(
+            {
+                "event": dict(event),
+                "status": status,
+                "terminal_emitted": terminal_emitted,
+            }
+        )
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", _fake_persist)
+
+    async def _case() -> manus_ws.RunRecord:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        run_id = "r-pause"
+        record = manus_ws.RunRecord(
+            run_id=run_id,
+            session_id="s-pause",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "你好"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[run_id] = record
+        await manus_ws._publish_event(
+            run_id,
+            "run.accepted",
+            {"message": "accepted"},
+        )
+        await manus_ws._publish_event(
+            run_id,
+            "plan.created",
+            {"goal": "test", "status": "running", "steps": []},
+        )
+        await manus_ws._publish_event(
+            run_id,
+            "run.paused",
+            {"code": "PAUSED", "message": "paused by user"},
+        )
+        return record
+
+    record = asyncio.run(_case())
+    assert record.status == "paused"
+    assert record.terminal_emitted is True
+    assert len(record.history) == 3
+    assert record.history[-1]["type"] == "run.paused"
+    assert persisted[-1]["status"] == "paused"
+    assert persisted[-1]["terminal_emitted"] is True
+
+
 def test_find_active_run_ignores_cancel_requested_record() -> None:
     async def _case() -> str | None:
         manus_ws._RUNS_LOCK = asyncio.Lock()

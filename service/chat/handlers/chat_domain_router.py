@@ -284,6 +284,7 @@ def resolve_domain_for_chat(
                     content=latest_msg.content,
                     max_len=history_max,
                     ttl_seconds=history_ttl,
+                    dedupe_consecutive=True,
                 )
         except Exception as exc:
             logger.warning("写入记忆轨道失败，跳过历史保存: %s", exc)

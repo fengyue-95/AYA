@@ -89,7 +89,6 @@ def _persist_assistant_reply(
     run_id: str,
     user_id: int,
     domain_id: str,
-    user_content: str,
     assistant_reply: str,
     decision_meta: DecisionMeta,
     assistant_thinking: str = "",
@@ -149,12 +148,9 @@ def _persist_assistant_reply(
     except Exception as exc:
         logger.warning("异步写入 assistant 到长期记忆库失败: %s", exc)
 
-    # 3) 写入数据库消息表（chat_messages）
+    # 3) 写入数据库消息表（chat_messages）：
+    #    用户消息在请求开始阶段已落库，这里只写 assistant，避免重复。
     try:
-        user_extra_payload = {
-            "decision_meta": decision_meta.model_dump(),
-            "run_id": str(run_id or "").strip(),
-        }
         assistant_extra_payload = {
             "decision_meta": decision_meta.model_dump(),
             "run_id": str(run_id or "").strip(),
@@ -173,18 +169,6 @@ def _persist_assistant_reply(
             ],
         }
         with session_scope() as session:
-            # 用户提问
-            if user_content:
-                ChatMessagesDAO.create(
-                    session=session,
-                    session_id=session_id,
-                    task_id=str(run_id or "").strip() or None,
-                    role="user",
-                    content=user_content,
-                    domain_id=domain_id,
-                    extra_info=user_extra_payload,
-                )
-            # 助手回答
             ChatMessagesDAO.create(
                 session=session,
                 session_id=session_id,
@@ -196,6 +180,37 @@ def _persist_assistant_reply(
             )
     except Exception as exc:
         logger.warning("异步写入 chat_messages 失败: %s", exc)
+
+
+def _persist_user_message_on_start(
+    *,
+    session_id: str,
+    run_id: str,
+    domain_id: str,
+    user_content: str,
+) -> None:
+    """在请求开始阶段同步写入用户消息，确保会话历史可即时回显。"""
+    content = str(user_content or "")
+    if not content.strip():
+        return
+    try:
+        with session_scope() as session:
+            ChatMessagesDAO.create(
+                session=session,
+                session_id=session_id,
+                task_id=str(run_id or "").strip() or None,
+                role="user",
+                content=content,
+                domain_id=domain_id,
+                extra_info={"run_id": str(run_id or "").strip()},
+            )
+    except Exception as exc:
+        logger.warning(
+            "写入 user chat_message 失败: session_id=%s run_id=%s err=%s",
+            session_id,
+            run_id,
+            exc,
+        )
 
 
 def _get_latest_user_content(messages: Sequence[MessageLike]) -> str:
@@ -640,6 +655,9 @@ def _update_runtime_state_after_run(
         if status == "needs_user_input":
             runtime_state.awaiting_slots = merged_slots
             runtime_state.asked_slots = _dedupe_slots(runtime_state.asked_slots + merged_slots)
+        elif status == "paused":
+            if merged_slots:
+                runtime_state.awaiting_slots = merged_slots
         else:
             runtime_state.awaiting_slots = []
             if status in {"completed"}:
@@ -735,7 +753,13 @@ def _generate_with_manus_orchestration(
     event_sink: ManusEventSink | None = None,
     force_enable: bool = False,
     cancel_event: Event | None = None,
+    pause_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
+    resume_plan_snapshot: dict | None = None,
+    root_task_id: str = "",
+    parent_task_id: str = "",
+    attempt_no: int = 1,
+    base_goal: str = "",
 ) -> tuple[str, dict | None]:
     """通过 manus MVP 循环生成回答；失败时返回空字符串并由上层回退。"""
     if not _is_manus_enabled(force_enable=force_enable):
@@ -758,7 +782,13 @@ def _generate_with_manus_orchestration(
             available_tools=runtime_tools,
             event_sink=event_sink,
             cancel_event=cancel_event,
+            pause_event=pause_event,
             confirmed_slots=confirmed_slots,
+            resume_plan_snapshot=resume_plan_snapshot,
+            root_task_id=root_task_id,
+            parent_task_id=parent_task_id,
+            attempt_no=attempt_no,
+            base_goal=base_goal,
             session_id=session_id,
             run_id=run_id,
         )
@@ -799,8 +829,12 @@ def _handle_chat_impl(
     manus_event_sink: ManusEventSink | None = None,
     force_manus: bool = False,
     manus_cancel_event: Event | None = None,
+    manus_pause_event: Event | None = None,
     force_new_intent: bool = False,
     run_id: str = "",
+    resume_from_task_id: str = "",
+    resume_plan_snapshot: dict | None = None,
+    resume_base_goal: str = "",
 ) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
     effective_run_id = str(run_id or "").strip() or f"http-{uuid4()}"
@@ -818,6 +852,7 @@ def _handle_chat_impl(
     )
     # 提取最新用户消息（用于会话标题与消息落库）
     latest_user_content = _get_latest_user_content(messages)
+    is_resume_run = bool(str(resume_from_task_id or "").strip())
     runtime_state = _load_session_runtime_state(session_id)
 
     # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
@@ -844,6 +879,13 @@ def _handle_chat_impl(
         title=latest_user_content,
         last_domain=domain_id,
     )
+    if not is_resume_run:
+        _persist_user_message_on_start(
+            session_id=session_id,
+            run_id=effective_run_id,
+            domain_id=domain_id,
+            user_content=latest_user_content,
+        )
 
     # 2) 组装 system_prompt + user_template（模板来自 prompt_templates）
     system_prompt, user_template, tools, mcp_servers = _build_prompt_bundle(domain_id)
@@ -896,20 +938,40 @@ def _handle_chat_impl(
         memory_refs=memory_refs,
         history_snapshot=history_snapshot,
     )
-    turn_goal = merge_orchestration_goal(
-        messages=messages,
-        standalone_query=rewrite_result.standalone_query,
-        session_id=session_id,
-        force_new_intent=force_new_intent,
-        runtime_context=TurnRuntimeContext(
-            last_run_status=runtime_state.last_run_status,
-            base_goal=runtime_state.base_goal,
-            awaiting_slots=list(runtime_state.awaiting_slots),
-        ),
-    )
-    if turn_goal.turn_type == "supplement":
-        runtime_state.base_goal = turn_goal.base_goal
-        apply_user_supplement_to_awaiting_slots(runtime_state, latest_user_content)
+    if is_resume_run:
+        resume_goal = (
+            str(resume_base_goal or "").strip()
+            or str((resume_plan_snapshot or {}).get("base_goal") or "").strip()
+            or str((resume_plan_snapshot or {}).get("goal") or "").strip()
+            or str(runtime_state.base_goal or "").strip()
+            or rewrite_result.standalone_query
+        )
+        turn_goal = TurnGoalResult(
+            turn_type="supplement",
+            orchestration_goal=resume_goal,
+            base_goal=resume_goal,
+            supplement="",
+            reason="resume_from_paused_task",
+            supplement_mode="incremental",
+            effective_goal=resume_goal,
+            mode_reason="resume_from_task_id",
+        )
+        runtime_state.base_goal = resume_goal
+    else:
+        turn_goal = merge_orchestration_goal(
+            messages=messages,
+            standalone_query=rewrite_result.standalone_query,
+            session_id=session_id,
+            force_new_intent=force_new_intent,
+            runtime_context=TurnRuntimeContext(
+                last_run_status=runtime_state.last_run_status,
+                base_goal=runtime_state.base_goal,
+                awaiting_slots=list(runtime_state.awaiting_slots),
+            ),
+        )
+        if turn_goal.turn_type == "supplement":
+            runtime_state.base_goal = turn_goal.base_goal
+            apply_user_supplement_to_awaiting_slots(runtime_state, latest_user_content)
     logger.info(
         "turn merged: type=%s mode=%s reason=%s mode_reason=%s orchestration_goal_len=%d effective_goal_len=%d",
         turn_goal.turn_type,
@@ -920,6 +982,11 @@ def _handle_chat_impl(
         len(turn_goal.effective_goal),
     )
     logger.info("user_prompt built: length=%d", len(user_prompt))
+    resume_attempt_no = 1
+    try:
+        resume_attempt_no = max(1, int((resume_plan_snapshot or {}).get("attempt_no") or 1))
+    except Exception:
+        resume_attempt_no = 1
     # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
     assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
         orchestration_goal=turn_goal.effective_goal or turn_goal.orchestration_goal,
@@ -931,7 +998,13 @@ def _handle_chat_impl(
         event_sink=manus_event_sink,
         force_enable=force_manus,
         cancel_event=manus_cancel_event,
+        pause_event=manus_pause_event,
         confirmed_slots=list(runtime_state.resolved_slots.keys()),
+        resume_plan_snapshot=resume_plan_snapshot if is_resume_run else None,
+        root_task_id=str((resume_plan_snapshot or {}).get("root_task_id") or "").strip(),
+        parent_task_id=str(resume_from_task_id or "").strip(),
+        attempt_no=resume_attempt_no,
+        base_goal=turn_goal.base_goal or turn_goal.orchestration_goal,
     )
     if not assistant_reply:
         manus_status = ""
@@ -954,7 +1027,10 @@ def _handle_chat_impl(
             failure_reason = ""
             if isinstance(manus_plan_payload, dict):
                 failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
-            assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
+            if manus_status == "paused":
+                assistant_reply = ""
+            else:
+                assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
 
     assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
 
@@ -1014,7 +1090,6 @@ def _handle_chat_impl(
                 effective_run_id,
                 user_id,
                 domain_id,
-                latest_user_content,
                 assistant_reply,
                 decision_meta,
                 assistant_thinking,
@@ -1066,8 +1141,12 @@ def handle_chat(
     manus_event_sink: ManusEventSink | None = None,
     force_manus: bool = False,
     manus_cancel_event: Event | None = None,
+    manus_pause_event: Event | None = None,
     force_new_intent: bool = False,
     run_id: str = "",
+    resume_from_task_id: str = "",
+    resume_plan_snapshot: dict | None = None,
+    resume_base_goal: str = "",
 ) -> ChatHandleResult:
     """处理聊天请求（含会话并发闸门）。"""
     _acquire_session_run(session_id)
@@ -1080,8 +1159,12 @@ def handle_chat(
             manus_event_sink=manus_event_sink,
             force_manus=force_manus,
             manus_cancel_event=manus_cancel_event,
+            manus_pause_event=manus_pause_event,
             force_new_intent=force_new_intent,
             run_id=run_id,
+            resume_from_task_id=resume_from_task_id,
+            resume_plan_snapshot=resume_plan_snapshot,
+            resume_base_goal=resume_base_goal,
         )
     finally:
         _release_session_run(session_id)

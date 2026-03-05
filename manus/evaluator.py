@@ -28,18 +28,17 @@ _CAPABILITY_LIMIT_HINTS = (
     "unable to",
     "cannot",
 )
-_USER_QUESTION_HINTS = (
+_MISSING_INPUT_HINTS = (
     "请告诉我",
     "请提供",
     "请补充",
     "请确认",
-    "请问",
-    "您希望",
-    "你希望",
-    "您计划",
-    "你计划",
     "我需要知道",
     "为继续执行",
+    "以便我继续",
+    "才能继续",
+    "继续前请",
+    "缺少",
 )
 
 
@@ -78,12 +77,12 @@ def _build_eval_llm() -> object | None:
     return build_default_chat_llm()
 
 
-def _looks_like_user_question(output: str) -> bool:
-    """识别把“向用户追问”当成步骤结果的输出。"""
+def _looks_like_missing_input_request(output: str) -> bool:
+    """识别“要求用户补充缺失参数”的输出。"""
     text = (output or "").strip()
     if not text:
         return False
-    for hint in _USER_QUESTION_HINTS:
+    for hint in _MISSING_INPUT_HINTS:
         if hint in text:
             return True
     return False
@@ -143,18 +142,18 @@ class StepEvaluator:
                     failure_kind="tool_capability_limit",
                 )
 
-        if _looks_like_user_question(output):
+        llm_judge_enabled = _bool_env("MANUS_EVAL_LLM_CRITERIA_ENABLED", True)
+        if llm_judge_enabled:
+            llm_outcome = self._evaluate_completion_by_llm(step=step, action=action, output=output)
+            if llm_outcome is not None:
+                return llm_outcome
+
+        if _looks_like_missing_input_request(output):
             return EvaluationOutcome(
                 passed=False,
                 reason="output asks user for missing inputs instead of delivering result",
                 failure_kind="implicit_unmet_criteria",
             )
-
-        llm_judge_enabled = _bool_env("MANUS_EVAL_LLM_CRITERIA_ENABLED", True)
-        if llm_judge_enabled:
-            llm_outcome = self._evaluate_completion_by_llm(step=step, action=action, output=output)
-            if llm_outcome is not None and not llm_outcome.passed:
-                return llm_outcome
 
         current_fingerprint = str(
             result.metadata.get("action_fingerprint")

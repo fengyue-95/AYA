@@ -61,8 +61,14 @@ type ManusReplanItem = {
 };
 
 type ManusPlan = {
+  task_id?: string;
+  base_goal?: string;
   goal: string;
   status: string;
+  can_continue?: boolean;
+  resume_from_task_id?: string;
+  root_task_id?: string;
+  attempt_no?: number;
   round_index: number;
   completed_steps: number;
   replan_count: number;
@@ -155,8 +161,8 @@ const isBrowserHitlTool = (name: unknown): boolean => {
 };
 
 const messages = ref<ChatMessage[]>([]);
-const hasMessages = computed(() => messages.value.length > 0);
 const manusPlan = ref<ManusPlan | null>(null);
+const hasMessages = computed(() => messages.value.length > 0 || !!manusPlan.value);
 const expandedSteps = ref<Record<string, boolean>>({});
 const planPanelExpanded = ref(true);
 const thinkingTick = ref(0);
@@ -170,6 +176,7 @@ const wsConnection = ref<WebSocket | null>(null);
 const activeRunId = ref<string | null>(null);
 const lastReceivedSeq = ref(0);
 const cancelRequested = ref(false);
+const pauseRequested = ref(false);
 const browserHitlVisible = ref(false);
 const browserHitlSessionId = ref("");
 const browserHitlStatus = ref("idle");
@@ -231,6 +238,35 @@ const rightPanelVisible = computed(() => browserHitlVisible.value || filePreview
 const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
 const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
 const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
+const planHasUnfinishedSteps = computed(() =>
+  (manusPlan.value?.steps ?? []).some((step) => {
+    const status = String(step.status ?? "").trim().toLowerCase();
+    return status !== "done" && status !== "completed" && status !== "aborted" && status !== "failed";
+  }),
+);
+const canContinueTask = computed(() => {
+  if (sending.value) {
+    return false;
+  }
+  const plan = manusPlan.value;
+  if (!plan) {
+    return false;
+  }
+  const taskId = String(plan.task_id ?? "").trim();
+  if (!taskId) {
+    return false;
+  }
+  if (Boolean(plan.can_continue)) {
+    return true;
+  }
+  const status = String(plan.status ?? "").trim().toLowerCase();
+  if (status === "paused") {
+    return true;
+  }
+  // 兜底：若前端状态停留在 running 且存在未完成步骤，允许用户触发“继续”，
+  // continue handler 内会先向后端刷新最新快照再决定是否真正续跑。
+  return status === "running" && planHasUnfinishedSteps.value;
+});
 const progressHeadline = computed(() => {
   if (sending.value && !manusPlan.value) {
     const latestUser = [...messages.value].reverse().find((item) => item.role === "user");
@@ -285,6 +321,7 @@ const statusLabel = (status: string) => {
     completed: "已完成",
     running: "执行中",
     aborted: "已终止",
+    paused: "已暂停",
     needs_user_input: "需用户确认",
   };
   return mapping[status] || status;
@@ -433,7 +470,7 @@ const mergeGeneratedFiles = (
 
 const inferFileKind = (name: string): string => {
   const lower = String(name ?? "").toLowerCase();
-  if (lower.endsWith(".md")) return "markdown";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
   if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
   if (lower.endsWith(".css")) return "css";
   if (lower.endsWith(".js") || lower.endsWith(".jsx")) return "javascript";
@@ -473,6 +510,252 @@ const isTextLikeFile = (name: string): boolean => {
     "code",
     "file",
   ].includes(kind);
+};
+
+const isHtmlPreviewFile = (pathLike: string): boolean => {
+  const lower = String(pathLike ?? "").toLowerCase();
+  return lower.endsWith(".html") || lower.endsWith(".htm");
+};
+
+const isMarkdownPreviewFile = (pathLike: string): boolean => {
+  const lower = String(pathLike ?? "").toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown");
+};
+
+const supportsRichPreview = (pathLike: string): boolean =>
+  isHtmlPreviewFile(pathLike) || isMarkdownPreviewFile(pathLike);
+
+const escapeHtml = (raw: string): string =>
+  String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeMarkdownLink = (rawUrl: string): string => {
+  const text = String(rawUrl ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  if (text.startsWith("/") || text.startsWith("./") || text.startsWith("../") || text.startsWith("#")) {
+    return text;
+  }
+  try {
+    const url = new URL(text, window.location.origin);
+    if (["http:", "https:", "mailto:"].includes(url.protocol)) {
+      return url.toString();
+    }
+    return "";
+  } catch {
+    return "";
+  }
+};
+
+const renderMarkdownInline = (line: string): string => {
+  let text = escapeHtml(line);
+  text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  text = text.replace(/_([^_\n]+)_/g, "<em>$1</em>");
+  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, href: string) => {
+    const safeHref = sanitizeMarkdownLink(href);
+    if (!safeHref) {
+      return label;
+    }
+    return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  return text;
+};
+
+const renderMarkdownToHtml = (markdown: string): string => {
+  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const html: string[] = [];
+  let paragraph: string[] = [];
+  let inCodeFence = false;
+  let codeFenceMarker = "";
+  let codeFenceLang = "";
+  let codeLines: string[] = [];
+  let listMode: "ul" | "ol" | null = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) {
+      return;
+    }
+    html.push(`<p>${paragraph.map((line) => renderMarkdownInline(line)).join("<br />")}</p>`);
+    paragraph = [];
+  };
+
+  const closeList = () => {
+    if (!listMode) {
+      return;
+    }
+    html.push(listMode === "ul" ? "</ul>" : "</ol>");
+    listMode = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = String(rawLine ?? "");
+    const trimmed = line.trim();
+
+    if (inCodeFence) {
+      if (trimmed.startsWith(codeFenceMarker)) {
+        const languageClass = codeFenceLang ? ` class="language-${escapeHtml(codeFenceLang)}"` : "";
+        html.push(`<pre><code${languageClass}>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+        inCodeFence = false;
+        codeFenceMarker = "";
+        codeFenceLang = "";
+        codeLines = [];
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+
+    const fenceStart = trimmed.match(/^(```|~~~)\s*([a-zA-Z0-9_-]+)?\s*$/);
+    if (fenceStart) {
+      flushParagraph();
+      closeList();
+      inCodeFence = true;
+      codeFenceMarker = fenceStart[1];
+      codeFenceLang = String(fenceStart[2] ?? "").trim();
+      codeLines = [];
+      continue;
+    }
+
+    if (!trimmed) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      closeList();
+      const level = headingMatch[1].length;
+      html.push(`<h${level}>${renderMarkdownInline(headingMatch[2])}</h${level}>`);
+      continue;
+    }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      closeList();
+      html.push("<hr />");
+      continue;
+    }
+
+    const quoteMatch = trimmed.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      flushParagraph();
+      closeList();
+      html.push(`<blockquote>${renderMarkdownInline(quoteMatch[1])}</blockquote>`);
+      continue;
+    }
+
+    const unorderedMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (unorderedMatch) {
+      flushParagraph();
+      if (listMode !== "ul") {
+        closeList();
+        html.push("<ul>");
+        listMode = "ul";
+      }
+      html.push(`<li>${renderMarkdownInline(unorderedMatch[1])}</li>`);
+      continue;
+    }
+
+    const orderedMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (orderedMatch) {
+      flushParagraph();
+      if (listMode !== "ol") {
+        closeList();
+        html.push("<ol>");
+        listMode = "ol";
+      }
+      html.push(`<li>${renderMarkdownInline(orderedMatch[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    paragraph.push(line);
+  }
+
+  flushParagraph();
+  closeList();
+  if (inCodeFence) {
+    const languageClass = codeFenceLang ? ` class="language-${escapeHtml(codeFenceLang)}"` : "";
+    html.push(`<pre><code${languageClass}>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+  }
+  return html.join("\n");
+};
+
+const buildMarkdownPreviewDocument = (markdown: string): string => {
+  const body = renderMarkdownToHtml(markdown).trim();
+  const content = body || "<p class=\"md-empty\">(empty markdown)</p>";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 15px;
+      line-height: 1.65;
+      color: #1d2735;
+      background: #ffffff;
+    }
+    .md-root { max-width: 900px; margin: 0 auto; }
+    h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.1em 0 0.55em; color: #152238; }
+    h1 { font-size: 1.85em; border-bottom: 1px solid #e8eef6; padding-bottom: 0.35em; }
+    h2 { font-size: 1.5em; border-bottom: 1px solid #edf1f7; padding-bottom: 0.3em; }
+    h3 { font-size: 1.25em; }
+    p { margin: 0.7em 0; }
+    ul, ol { margin: 0.65em 0 0.65em 1.25em; padding: 0; }
+    li { margin: 0.25em 0; }
+    blockquote {
+      margin: 0.9em 0;
+      padding: 0.3em 1em;
+      color: #4d6076;
+      border-left: 3px solid #d6e0ee;
+      background: #f7faff;
+    }
+    pre {
+      margin: 0.9em 0;
+      padding: 12px 14px;
+      overflow: auto;
+      border-radius: 10px;
+      border: 1px solid #ecf0f6;
+      background: #f8fafc;
+      color: #223249;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    code {
+      padding: 0.15em 0.35em;
+      border-radius: 6px;
+      background: #f1f5fa;
+      color: #1a3559;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 0.92em;
+    }
+    pre code { padding: 0; background: transparent; border-radius: 0; }
+    a { color: #2a66c4; text-decoration: underline; text-underline-offset: 2px; }
+    hr { border: 0; border-top: 1px solid #ecf0f6; margin: 1.1em 0; }
+    .md-empty { color: #8a9ab0; }
+  </style>
+</head>
+<body>
+  <article class="md-root">${content}</article>
+</body>
+</html>`;
 };
 
 const fileTypeDisplayLabel = (name: string): string => {
@@ -568,13 +851,15 @@ const closeTaskFilesModal = () => {
 
 const openGeneratedFile = async (file: GeneratedFileItem) => {
   ensureRightPanelFile();
+  stopFilePreviewStreaming();
   filePreviewRawRequest.value = null;
   filePreviewRawResponse.value = null;
   filePreviewPath.value = file.relative_path || file.name || file.path || "";
   filePreviewError.value = "";
   filePreviewStatus.value = "running";
   filePreviewContent.value = "";
-  filePreviewTab.value = (file.name || "").toLowerCase().endsWith(".html") ? "preview" : "source";
+  const previewPath = file.relative_path || file.name || file.path || "";
+  filePreviewTab.value = supportsRichPreview(previewPath) ? "preview" : "source";
   try {
     const resp = await fetch(file.download_url);
     if (!resp.ok) {
@@ -750,9 +1035,26 @@ const extractFileToolArgs = (requestPayload: Record<string, unknown>) => {
 };
 
 const canPreviewAsHtml = computed(() => {
-  const path = filePreviewPath.value.toLowerCase();
-  return path.endsWith(".html") || path.endsWith(".htm");
+  return isHtmlPreviewFile(filePreviewPath.value);
 });
+const canPreviewAsMarkdown = computed(() => isMarkdownPreviewFile(filePreviewPath.value));
+const canPreviewAsRich = computed(() => canPreviewAsHtml.value || canPreviewAsMarkdown.value);
+const richPreviewReady = computed(() => canPreviewAsRich.value && filePreviewContent.value.length > 0);
+const richPreviewSrcdoc = computed(() => {
+  if (canPreviewAsHtml.value) {
+    return filePreviewContent.value;
+  }
+  if (canPreviewAsMarkdown.value) {
+    return buildMarkdownPreviewDocument(filePreviewContent.value);
+  }
+  return "";
+});
+const richPreviewFrameKey = computed(
+  () =>
+    `${filePreviewPath.value}|${filePreviewStatus.value}|${filePreviewContent.value.length}|${
+      canPreviewAsMarkdown.value ? "md" : "html"
+    }`,
+);
 
 const normalizeNoVncUrl = (rawUrl: unknown): string => {
   const text = String(rawUrl ?? "").trim();
@@ -871,7 +1173,7 @@ const applyFileWriteRequest = (requestPayload: Record<string, unknown>) => {
   filePreviewPath.value = path || filePreviewPath.value;
   filePreviewStatus.value = "running";
   filePreviewError.value = "";
-  if (!path || canPreviewAsHtml.value) {
+  if (!path || canPreviewAsRich.value) {
     filePreviewTab.value = "preview";
   } else {
     filePreviewTab.value = "source";
@@ -919,6 +1221,7 @@ const collectRunGeneratedFiles = (files: GeneratedFileItem[]) => {
 };
 
 const applyFileWriteResponse = (
+  toolName: string,
   success: unknown,
   responsePayload: Record<string, unknown>,
   fallbackRequest: Record<string, unknown> | null,
@@ -954,7 +1257,15 @@ const applyFileWriteResponse = (
   const ok = Boolean(success);
   filePreviewStatus.value = ok ? "done" : "failed";
   if (!ok) {
-    filePreviewError.value = String(responsePayload.error ?? responsePayload.error_message ?? "写入失败");
+    const defaultMessage =
+      toolName === "file_read"
+        ? "读取失败"
+        : toolName === "file_write"
+          ? "写入失败"
+          : "文件操作失败";
+    filePreviewError.value = String(
+      responsePayload.error ?? responsePayload.error_message ?? defaultMessage,
+    );
   }
   const generated = extractGeneratedFilesFromResponsePayload(responsePayload);
   if (generated.length) {
@@ -1292,10 +1603,6 @@ const loadSessionMessages = async (sessionId: string) => {
       });
     if (latestPlanRaw) {
       const normalizedPlan = normalizePlanFromPayload(latestPlanRaw);
-      normalizedPlan.steps = normalizedPlan.steps.map((step) => ({
-        ...step,
-        calls: [],
-      }));
       manusPlan.value = normalizedPlan;
       planBackfilledFromHistory.value = true;
       const nextExpanded: Record<string, boolean> = {};
@@ -1318,15 +1625,18 @@ const loadSessionMessages = async (sessionId: string) => {
 };
 
 const openTaskSession = async (sessionId: string) => {
-  if (!sessionId || sessionId === currentSessionId.value) {
+  if (!sessionId) {
     return;
   }
+  const isSameSession = sessionId === currentSessionId.value;
   requestVersion.value += 1;
   clearWsRuntime();
   sending.value = false;
   stopThinkingAnimation();
-  currentSessionId.value = sessionId;
-  resetChatView();
+  if (!isSameSession) {
+    currentSessionId.value = sessionId;
+    resetChatView();
+  }
   await loadSessionMessages(sessionId);
 };
 
@@ -1510,6 +1820,7 @@ const clearWsRuntime = () => {
   activeRunId.value = null;
   lastReceivedSeq.value = 0;
   cancelRequested.value = false;
+  pauseRequested.value = false;
 };
 
 const ensureManusPlan = (goal = "") => {
@@ -1561,8 +1872,14 @@ const recomputePlanCounters = () => {
 const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan => {
   const rawSteps = Array.isArray(payload.steps) ? payload.steps : [];
   return {
+    task_id: String(payload.task_id ?? payload.run_id ?? ""),
+    base_goal: String(payload.base_goal ?? ""),
     goal: String(payload.goal ?? ""),
     status: String(payload.status ?? "running"),
+    can_continue: Boolean(payload.can_continue ?? false),
+    resume_from_task_id: String(payload.resume_from_task_id ?? ""),
+    root_task_id: String(payload.root_task_id ?? ""),
+    attempt_no: Number(payload.attempt_no ?? 1),
     round_index: Number(payload.round_index ?? 0),
     completed_steps: Number(payload.completed_steps ?? 0),
     replan_count: Number(payload.replan_count ?? 0),
@@ -1711,6 +2028,7 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     const toolName = String(payload.tool_name ?? "");
     if (isFilePanelTool(toolName)) {
       applyFileWriteResponse(
+        toolName,
         payload.success,
         (payload.response ?? {}) as Record<string, unknown>,
         (target?.request ?? null) as Record<string, unknown> | null,
@@ -1751,7 +2069,7 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     ensureRightPanelFile();
     filePreviewStatus.value = "running";
     filePreviewContent.value += delta;
-    if (filePreviewTab.value !== "source" && !canPreviewAsHtml.value) {
+    if (filePreviewTab.value !== "source" && !canPreviewAsRich.value) {
       filePreviewTab.value = "source";
     }
     return;
@@ -1810,7 +2128,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
 
   if (envelope.type === "run.completed") {
     const plan = ensureManusPlan();
+    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
     plan.status = String(payload.status ?? "completed");
+    plan.can_continue = false;
     plan.completed_steps = Number(payload.completed_steps ?? plan.completed_steps ?? 0);
     const finalAnswer = String(payload.final_answer ?? "").trim();
     if (finalAnswer) {
@@ -1834,8 +2154,20 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     return;
   }
 
+  if (envelope.type === "run.paused") {
+    const plan = ensureManusPlan();
+    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
+    plan.status = "paused";
+    plan.can_continue = true;
+    plan.failure_reason = String(payload.message ?? "已暂停");
+    stopThinkingAnimation();
+    return;
+  }
+
   if (envelope.type === "run.error") {
     const plan = ensureManusPlan();
+    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
+    plan.can_continue = false;
     const code = String(payload.code ?? "").toUpperCase();
     if (code === "CANCELLED") {
       plan.status = "aborted";
@@ -1857,26 +2189,36 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 };
 
-const stopCurrentRun = () => {
+const pauseCurrentRun = () => {
   if (!sending.value || !activeRunId.value) {
     return;
   }
-  cancelRequested.value = true;
+  pauseRequested.value = true;
   const ws = wsConnection.value;
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return;
   }
+  if (manusPlan.value) {
+    manusPlan.value.status = "paused";
+    manusPlan.value.can_continue = true;
+    manusPlan.value.failure_reason = "暂停中...";
+  }
   ws.send(
     JSON.stringify({
-      type: "run.cancel",
+      type: "run.pause",
       run_id: activeRunId.value,
     }),
   );
+  try {
+    ws.close();
+  } catch {
+    // noop
+  }
 };
 
 const onSendButtonClick = () => {
   if (sending.value) {
-    stopCurrentRun();
+    pauseCurrentRun();
     return;
   }
   sendChat();
@@ -1936,6 +2278,7 @@ const sendChatByWs = async (
   currentVersion: number,
   requestSessionId: string,
   forceNewIntent: boolean,
+  options: { resumeFromTaskId?: string } = {},
 ) => new Promise<void>((resolve, reject) => {
   type WsRunError = Error & { fallbackSafe?: boolean };
 
@@ -2032,6 +2375,7 @@ const sendChatByWs = async (
           user_id: currentUserId.value ?? 19950617,
           session_id: requestSessionId,
           force_new_intent: forceNewIntent,
+          resume_from_task_id: options.resumeFromTaskId || undefined,
           messages: optimisticMessages,
         }),
       );
@@ -2087,6 +2431,10 @@ const sendChatByWs = async (
         }
         fail(String(envelope.payload?.message ?? "执行失败"), false);
       }
+      if (envelope.type === "run.paused") {
+        succeed();
+        return;
+      }
     };
 
     ws.onerror = () => {
@@ -2108,7 +2456,7 @@ const sendChatByWs = async (
         reconnectTimer = setTimeout(() => connect(false), delay);
         return;
       }
-      if (cancelRequested.value) {
+      if (cancelRequested.value || pauseRequested.value) {
         succeed();
         return;
       }
@@ -2143,6 +2491,7 @@ const sendChat = async () => {
   currentRunStartedAtMs.value = Date.now();
   runGeneratedFiles.value = [];
   cancelRequested.value = false;
+  pauseRequested.value = false;
   activeRunId.value = null;
   lastReceivedSeq.value = 0;
   const optimisticMessages = [...messages.value, { role: "user" as const, content }];
@@ -2192,6 +2541,82 @@ const sendChat = async () => {
     }
   }
 };
+
+const continuePausedTask = async () => {
+  if (sending.value) {
+    return;
+  }
+  if (!canContinueTask.value) {
+    return;
+  }
+  let resumeFromTaskId = String(manusPlan.value?.task_id ?? "").trim();
+  if (!resumeFromTaskId) {
+    return;
+  }
+  if (!manusPlan.value?.can_continue) {
+    const sessionId = String(currentSessionId.value ?? "").trim();
+    if (sessionId) {
+      await loadSessionMessages(sessionId);
+      resumeFromTaskId = String(manusPlan.value?.task_id ?? "").trim();
+    }
+    const statusAfterRefresh = String(manusPlan.value?.status ?? "").trim().toLowerCase();
+    if (!resumeFromTaskId || (!manusPlan.value?.can_continue && statusAfterRefresh !== "paused")) {
+      if (manusPlan.value) {
+        manusPlan.value.failure_reason = "任务尚未进入可继续状态，请稍后重试。";
+      }
+      return;
+    }
+  }
+
+  const currentVersion = ++requestVersion.value;
+  sending.value = true;
+  currentRunStartedAtMs.value = Date.now();
+  runGeneratedFiles.value = [];
+  cancelRequested.value = false;
+  pauseRequested.value = false;
+  activeRunId.value = null;
+  lastReceivedSeq.value = 0;
+  if (manusPlan.value) {
+    manusPlan.value.status = "running";
+    manusPlan.value.can_continue = false;
+    manusPlan.value.failure_reason = "";
+  }
+  startThinkingAnimation();
+
+  try {
+    await ensureSession();
+    if (!currentSessionId.value) {
+      throw new Error("会话未初始化");
+    }
+    const requestSessionId = currentSessionId.value;
+    await sendChatByWs(
+      [...messages.value],
+      currentVersion,
+      requestSessionId,
+      false,
+      { resumeFromTaskId },
+    );
+    await loadSessionTasks();
+  } catch (err) {
+    if (currentVersion !== requestVersion.value) {
+      return;
+    }
+    if (manusPlan.value) {
+      manusPlan.value.status = "paused";
+      manusPlan.value.can_continue = true;
+      manusPlan.value.failure_reason = "继续任务失败，请稍后重试。";
+    }
+    console.error("继续任务失败", err);
+  } finally {
+    if (currentVersion === requestVersion.value) {
+      sending.value = false;
+      currentRunStartedAtMs.value = null;
+      runGeneratedFiles.value = [];
+      stopThinkingAnimation();
+      pauseRequested.value = false;
+    }
+  }
+};
     return {
       taskInput,
       currentSessionId,
@@ -2226,7 +2651,12 @@ const sendChat = async () => {
       progressHeadline,
       progressIcon,
       latestReplanText,
+      canContinueTask,
       canPreviewAsHtml,
+      canPreviewAsMarkdown,
+      richPreviewReady,
+      richPreviewSrcdoc,
+      richPreviewFrameKey,
       statusLabel,
       formatTaskClock,
       taskPreviewText,
@@ -2241,6 +2671,7 @@ const sendChat = async () => {
       onTaskListScroll,
       toggleTaskSection,
       onSendButtonClick,
+      continuePausedTask,
       openGeneratedFile,
       downloadGeneratedFile,
       openAllSessionFiles,

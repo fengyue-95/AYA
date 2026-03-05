@@ -32,6 +32,7 @@ from api.entity.manus_event_schema import (
     ReplanAppliedEvent,
     ReplanHistoryItem,
     RunAcceptedEvent,
+    RunPausedEvent,
     RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
@@ -76,6 +77,7 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
         CanonicalEventType.PLAN_CREATED: RunStatus.PLANNING,
         # 兼容 fallback 单次链路：可能没有 plan/step 事件，直接产出最终回答并收口。
         CanonicalEventType.ASSISTANT_FINAL: RunStatus.RUNNING,
+        CanonicalEventType.RUN_PAUSED: RunStatus.PAUSED,
         CanonicalEventType.RUN_COMPLETED: RunStatus.COMPLETED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
@@ -83,6 +85,7 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
     RunStatus.PLANNING: {
         CanonicalEventType.STEP_STARTED: RunStatus.RUNNING,
         CanonicalEventType.CLARIFICATION_REQUESTED: RunStatus.WAITING_USER,
+        CanonicalEventType.RUN_PAUSED: RunStatus.PAUSED,
         CanonicalEventType.RUN_COMPLETED: RunStatus.COMPLETED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
@@ -96,6 +99,7 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
         CanonicalEventType.REPLAN_APPLIED: RunStatus.RUNNING,
         CanonicalEventType.CLARIFICATION_REQUESTED: RunStatus.WAITING_USER,
         CanonicalEventType.ASSISTANT_FINAL: RunStatus.RUNNING,
+        CanonicalEventType.RUN_PAUSED: RunStatus.PAUSED,
         CanonicalEventType.RUN_COMPLETED: RunStatus.COMPLETED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
@@ -106,8 +110,13 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
         CanonicalEventType.ASSISTANT_FINAL: RunStatus.WAITING_USER,
         CanonicalEventType.USER_SUPPLEMENT_RECEIVED: RunStatus.RUNNING,
         CanonicalEventType.USER_NEW_INTENT_RECEIVED: RunStatus.ACCEPTED,
+        CanonicalEventType.RUN_PAUSED: RunStatus.PAUSED,
         CanonicalEventType.RUN_FAILED: RunStatus.FAILED,
         CanonicalEventType.RUN_CANCELLED: RunStatus.ABORTED,
+    },
+    RunStatus.PAUSED: {
+        CanonicalEventType.RUN_REPLAYED: RunStatus.PAUSED,
+        CanonicalEventType.USER_NEW_INTENT_RECEIVED: RunStatus.ACCEPTED,
     },
     RunStatus.COMPLETED: {
         CanonicalEventType.RUN_REPLAYED: RunStatus.COMPLETED,
@@ -207,6 +216,12 @@ def _new_state_from_event(event: CanonicalEvent) -> RunState:
         run_id=event.run_id,
         thread_id=event.thread_id,
         turn_id=event.turn_id,
+        goal="",
+        base_goal="",
+        root_task_id=event.run_id,
+        parent_task_id="",
+        attempt_no=1,
+        can_continue=False,
         status=RunStatus.INIT,
         mode=TurnMode.NEW_INTENT,
         last_seq=0,
@@ -264,7 +279,7 @@ def _allow_with_effects(state: RunState, event: CanonicalEvent) -> ReduceResult:
 
 def _is_terminal(status: RunStatus) -> bool:
     """判断 run 是否已进入终态。"""
-    return status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.ABORTED}
+    return status in {RunStatus.PAUSED, RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.ABORTED}
 
 
 def _next_run_status(current: RunStatus, event_type: CanonicalEventType) -> RunStatus | None:
@@ -280,6 +295,12 @@ def _apply_plan_created(state: RunState, event: PlanCreatedEvent) -> None:
     - 计数、待补槽位、追问列表、replan 历史同步刷新。
     """
     payload = event.payload
+    state.can_continue = False
+    goal_text = str(payload.goal or "").strip()
+    if goal_text:
+        state.goal = goal_text
+        if not state.base_goal:
+            state.base_goal = goal_text
     # 直接用新计划覆盖老步骤，避免旧步骤残留污染后续执行。
     state.steps = {}
     for item in payload.steps:
@@ -437,6 +458,29 @@ def _apply_assistant_final(state: RunState, event: AssistantFinalEvent) -> None:
     state.final_answer = str(event.payload.text or "")
 
 
+def _apply_run_accepted(state: RunState, event: RunAcceptedEvent) -> None:
+    """应用 run.accepted 元数据（任务链继承信息）。"""
+    payload = event.payload
+    state.parent_task_id = str(payload.resume_from_task_id or "").strip()
+    state.root_task_id = str(payload.root_task_id or "").strip() or state.root_task_id or state.run_id
+    state.attempt_no = max(1, int(payload.attempt_no or state.attempt_no or 1))
+    base_goal = str(payload.base_goal or "").strip()
+    if base_goal:
+        state.base_goal = base_goal
+        if not state.goal:
+            state.goal = base_goal
+    if state.parent_task_id:
+        state.mode = TurnMode.SUPPLEMENT_INCREMENTAL
+    state.can_continue = False
+
+
+def _apply_run_paused(state: RunState, event: RunPausedEvent) -> None:
+    """应用 run.paused（当前尝试冻结，可继续）。"""
+    state.failure_reason = str(event.payload.message or "")
+    state.terminal_emitted = True
+    state.can_continue = True
+
+
 def _apply_run_completed(state: RunState, event: RunCompletedEvent) -> None:
     """应用 run.completed，收敛为成功终态字段。"""
     state.completed_steps = int(event.payload.completed_steps or state.completed_steps)
@@ -445,12 +489,14 @@ def _apply_run_completed(state: RunState, event: RunCompletedEvent) -> None:
         state.final_answer = str(event.payload.final_answer)
     state.failure_reason = ""
     state.terminal_emitted = True
+    state.can_continue = False
 
 
 def _apply_run_failed(state: RunState, event: RunFailedEvent | RunCancelledEvent) -> None:
     """应用 run.failed/run.cancelled，共享失败字段处理逻辑。"""
     state.failure_reason = str(event.payload.message or "")
     state.terminal_emitted = True
+    state.can_continue = False
 
 
 def _apply_user_supplement(state: RunState, event: UserSupplementReceivedEvent) -> None:
@@ -477,6 +523,7 @@ def _apply_user_new_intent(state: RunState) -> None:
     state.status = RunStatus.ACCEPTED
     state.mode = TurnMode.NEW_INTENT
     state.terminal_emitted = False
+    state.can_continue = False
     state.current_step_id = ""
     state.completed_steps = 0
     state.total_steps = 0
@@ -486,6 +533,11 @@ def _apply_user_new_intent(state: RunState) -> None:
     state.clarification_questions = []
     state.replan_history = []
     state.steps = {}
+    state.goal = ""
+    state.base_goal = ""
+    state.parent_task_id = ""
+    state.root_task_id = state.run_id
+    state.attempt_no = 1
 
 
 def reduce_canonical_event(state: RunState | None, event: CanonicalEvent) -> ReduceResult:
@@ -563,6 +615,10 @@ def reduce_canonical_event(state: RunState | None, event: CanonicalEvent) -> Red
         _apply_clarification_requested(current, event)
     elif isinstance(event, AssistantFinalEvent):
         _apply_assistant_final(current, event)
+    elif isinstance(event, RunAcceptedEvent):
+        _apply_run_accepted(current, event)
+    elif isinstance(event, RunPausedEvent):
+        _apply_run_paused(current, event)
     elif isinstance(event, RunCompletedEvent):
         _apply_run_completed(current, event)
     elif isinstance(event, (RunFailedEvent, RunCancelledEvent)):
@@ -577,7 +633,7 @@ def reduce_canonical_event(state: RunState | None, event: CanonicalEvent) -> Red
 
     # 应用 run 状态迁移（来自 RUN_TRANSITIONS）。
     current.status = next_run_status
-    if next_run_status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.ABORTED}:
+    if next_run_status in {RunStatus.PAUSED, RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.ABORTED}:
         current.terminal_emitted = True
 
     # 更新公共元字段：序号、回合、时间戳。

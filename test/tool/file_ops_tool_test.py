@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from service.common.tool_runtime_events import bind_tool_event_context
-from tool.local.file_ops import file_copy, file_move, file_write
+from tool.local.file_ops import file_copy, file_move, file_read, file_write
 
 
 def test_file_copy_dir_to_existing_file_with_overwrite() -> None:
@@ -61,6 +61,7 @@ def test_file_write_is_scoped_by_session_context(monkeypatch) -> None:
         assert result.get("session_scoped") is True
         assert result.get("session_id") == "sess-abc"
         assert result.get("run_id") == "run-xyz"
+        assert result.get("active_run_id") == "run-xyz"
         assert result.get("relative_path") == "demo/index.html"
         final_path = Path(str(result.get("path", "")))
         assert final_path.exists()
@@ -68,3 +69,28 @@ def test_file_write_is_scoped_by_session_context(monkeypatch) -> None:
         assert generated_files
         assert generated_files[0].get("run_id") == "run-xyz"
         assert generated_files[0].get("download_url", "").startswith("/api/files/download?")
+
+
+def test_file_write_uses_scope_run_id_when_provided(monkeypatch) -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        monkeypatch.setenv("SESSION_FILE_ROOT", tmpdir)
+
+        with bind_tool_event_context(
+            emitter=lambda _event_type, _payload: None,
+            step_id="s2",
+            round_index=2,
+            session_id="sess-abc",
+            run_id="run-new",
+            scope_run_id="run-root",
+            generated_file_sink=lambda _item: None,
+        ):
+            write_result = file_write("demo/index.html", "<html>ok</html>")
+            read_result = file_read("demo/index.html")
+
+        assert write_result.get("status") == "ok"
+        assert write_result.get("run_id") == "run-root"
+        assert write_result.get("active_run_id") == "run-new"
+        write_path = Path(str(write_result.get("path", "")))
+        assert write_path.exists()
+        assert str(write_path).startswith(str((Path(tmpdir) / "sess-abc" / "run-root").resolve()))
+        assert read_result.get("status") == "ok"

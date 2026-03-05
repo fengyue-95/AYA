@@ -22,7 +22,10 @@ from api.manus_run_store import (
 )
 from manus.state_machine import reduce_raw_event
 from service.chat.chat import SessionBusyError, handle_chat
-from service.task_steps import sync_task_steps_from_run_state
+from service.task_steps import (
+    get_task_plan_by_session_task,
+    sync_task_steps_from_run_state,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -30,7 +33,7 @@ logger = logging.getLogger(__name__)
 _RUN_HISTORY_LIMIT = 4000
 _RUN_RETAIN_SECONDS = 600
 _RUN_CACHE_LIMIT = 128
-_TERMINAL_EVENTS = {"run.completed", "run.error"}
+_TERMINAL_EVENTS = {"run.completed", "run.error", "run.paused"}
 
 
 @dataclass
@@ -54,8 +57,14 @@ class RunRecord:
     subscribers: set[asyncio.Queue] = field(default_factory=set)
     reducer_state: RunState | None = None
     cancel_event: Event = field(default_factory=Event)
+    pause_event: Event = field(default_factory=Event)
     worker_task: asyncio.Task | None = None
     terminal_emitted: bool = False
+    resume_from_task_id: str = ""
+    root_task_id: str = ""
+    attempt_no: int = 1
+    base_goal: str = ""
+    resume_plan_snapshot: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -81,6 +90,10 @@ class RunStartRequest(BaseModel):
         default=False,
         description="若为 true，则本轮强制视为新提问，不与上一任务补充合并",
     )
+    resume_from_task_id: str | None = Field(
+        default=None,
+        description="从某个已暂停 task_id 继续（继续动作会创建新的 run_id）",
+    )
     messages: list[WsChatMessage] = Field(default_factory=list, description="对话列表")
 
 
@@ -96,6 +109,13 @@ class RunCancelRequest(BaseModel):
     """取消运行请求。"""
 
     type: Literal["run.cancel"] = "run.cancel"
+    run_id: str = Field(description="运行 ID")
+
+
+class RunPauseRequest(BaseModel):
+    """暂停运行请求。"""
+
+    type: Literal["run.pause"] = "run.pause"
     run_id: str = Field(description="运行 ID")
 
 
@@ -140,6 +160,8 @@ def _map_run_status_to_legacy(state: RunState) -> tuple[str, bool]:
         return "failed", True
     if status == RunStatus.ABORTED:
         return "cancelled", True
+    if status == RunStatus.PAUSED:
+        return "paused", True
     if status == RunStatus.WAITING_USER:
         return "needs_user_input", False
     return "running", False
@@ -166,6 +188,10 @@ def _canonical_type_and_payload(
                 "user_id": int(record.user_id),
                 "force_new_intent": bool(data.get("force_new_intent") or False),
                 "messages": _to_jsonable_messages(record.messages),
+                "resume_from_task_id": str(record.resume_from_task_id or "") or None,
+                "root_task_id": str(record.root_task_id or "") or None,
+                "attempt_no": int(record.attempt_no or 1),
+                "base_goal": str(record.base_goal or "") or None,
             },
         )
     if event_type == "plan.created":
@@ -256,6 +282,14 @@ def _canonical_type_and_payload(
             {
                 "text": str(data.get("text") or ""),
                 "message_id": str(data.get("message_id") or "") or None,
+            },
+        )
+    if event_type == "run.paused":
+        return (
+            "RUN_PAUSED",
+            {
+                "code": str(data.get("code") or "PAUSED"),
+                "message": str(data.get("message") or "paused by user"),
             },
         )
     if event_type == "run.completed":
@@ -381,6 +415,7 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
         "step.started",
         "step.updated",
         "replan.applied",
+        "run.paused",
         "run.completed",
         "run.error",
     }
@@ -523,16 +558,77 @@ async def _load_resume_events_from_store(
     return replay, session_id
 
 
+def _safe_int(value: Any, default: int = 0, minimum: int | None = None) -> int:
+    try:
+        parsed = int(value)
+    except Exception:
+        parsed = default
+    if minimum is not None:
+        return max(minimum, parsed)
+    return parsed
+
+
+async def _load_resume_task_snapshot(
+    *,
+    session_id: str,
+    task_id: str,
+) -> dict[str, Any] | None:
+    sid = str(session_id or "").strip()
+    tid = str(task_id or "").strip()
+    if not sid or not tid:
+        return None
+    snapshot = await asyncio.to_thread(get_task_plan_by_session_task, sid, tid)
+    if not isinstance(snapshot, dict):
+        return None
+    status = str(snapshot.get("status") or "").strip().lower()
+    can_continue = bool(snapshot.get("can_continue"))
+    if status != "paused" or not can_continue:
+        return None
+    return snapshot
+
+
 async def _build_run(
     req: RunStartRequest,
     loop: asyncio.AbstractEventLoop,
 ) -> RunRecord:
     run_id = str(uuid4())
+    resume_from_task_id = str(req.resume_from_task_id or "").strip()
+    resume_snapshot: dict[str, Any] | None = None
+    root_task_id = run_id
+    attempt_no = 1
+    base_goal = ""
+    if resume_from_task_id:
+        resume_snapshot = await _load_resume_task_snapshot(
+            session_id=req.session_id,
+            task_id=resume_from_task_id,
+        )
+        if resume_snapshot is None:
+            raise ValueError(f"resume source task is not resumable: {resume_from_task_id}")
+        root_task_id = (
+            str(resume_snapshot.get("root_task_id") or "").strip()
+            or resume_from_task_id
+        )
+        attempt_no = _safe_int(resume_snapshot.get("attempt_no"), default=1, minimum=1) + 1
+        base_goal = (
+            str(resume_snapshot.get("base_goal") or "").strip()
+            or str(resume_snapshot.get("goal") or "").strip()
+        )
+    else:
+        for item in reversed(req.messages):
+            if str(item.role or "").strip().lower() == "user":
+                base_goal = str(item.content or "").strip()
+                if base_goal:
+                    break
     record = RunRecord(
         run_id=run_id,
         session_id=req.session_id,
         user_id=req.user_id,
         messages=[msg.model_dump() for msg in req.messages],
+        resume_from_task_id=resume_from_task_id,
+        root_task_id=root_task_id,
+        attempt_no=attempt_no,
+        base_goal=base_goal,
+        resume_plan_snapshot=resume_snapshot,
     )
     async with _RUNS_LOCK:
         for item in _RUNS.values():
@@ -547,7 +643,7 @@ async def _build_run(
     await asyncio.to_thread(persist_run_init, run_id, req.session_id, req.user_id)
 
     async def _worker() -> None:
-        passthrough_blocklist = {"run.completed", "run.error"}
+        passthrough_blocklist = {"run.completed", "run.error", "run.paused"}
 
         def sink(event_type: str, payload: dict[str, Any]) -> None:
             # cycle 内部会发 run.completed/run.error，但 websocket 层需要在
@@ -569,8 +665,12 @@ async def _build_run(
                 sink,
                 True,
                 record.cancel_event,
+                record.pause_event,
                 req.force_new_intent,
                 run_id,
+                record.resume_from_task_id,
+                record.resume_plan_snapshot,
+                record.base_goal,
             )
         except SessionBusyError as exc:
             await _publish_event(
@@ -607,6 +707,20 @@ async def _build_run(
 
         # WebSocket 收口兜底：若 assistant_reply 为空，优先用计划产出的最终答案/失败原因回填，
         # 避免前端出现“发送失败”但实际上后端已完成（或已得出需补充信息）的情况。
+        if plan_status.strip().lower() == "paused":
+            if not record.terminal_emitted:
+                await _publish_event(
+                    run_id,
+                    "run.paused",
+                    {
+                        "code": "PAUSED",
+                        "message": plan_reason or "paused by user",
+                        "can_continue": True,
+                        "resume_from_task_id": record.resume_from_task_id or None,
+                    },
+                )
+            return
+
         final_text = assistant_reply or plan_final or plan_reason
         if final_text:
             await _publish_event(run_id, "assistant.final", {"text": final_text})
@@ -656,7 +770,7 @@ async def _build_run(
 
 @router.websocket("/ws/manus-run")
 async def ws_manus_run(ws: WebSocket) -> None:
-    """支持 run.start / run.resume；连接内支持 run.cancel。"""
+    """支持 run.start / run.resume；连接内支持 run.pause / run.cancel。"""
     await ws.accept()
     run_id = ""
     queue: asyncio.Queue | None = None
@@ -687,7 +801,23 @@ async def ws_manus_run(ws: WebSocket) -> None:
                     }
                 )
                 return
-            record = await _build_run(req, loop)
+            try:
+                record = await _build_run(req, loop)
+            except ValueError as exc:
+                await ws.send_json(
+                    {
+                        "type": "run.error",
+                        "run_id": "unknown",
+                        "session_id": req.session_id,
+                        "seq": 0,
+                        "ts": _now_iso(),
+                        "payload": {
+                            "code": "INVALID_RESUME_SOURCE",
+                            "message": str(exc),
+                        },
+                    }
+                )
+                return
             run_id = record.run_id
             await _publish_event(
                 run_id,
@@ -776,22 +906,31 @@ async def ws_manus_run(ws: WebSocket) -> None:
             while True:
                 command = await ws.receive_json()
                 command_type = str(command.get("type") or "")
-                if command_type != "run.cancel":
-                    continue
-                cancel_req = RunCancelRequest(**command)
-                if cancel_req.run_id != run_id:
-                    continue
-                async with _RUNS_LOCK:
-                    record = _RUNS.get(run_id)
-                    if record is None or record.terminal_emitted:
+                if command_type == "run.pause":
+                    pause_req = RunPauseRequest(**command)
+                    if pause_req.run_id != run_id:
                         continue
-                    record.cancel_event.set()
-                await _publish_event(
-                    run_id,
-                    "run.error",
-                    {"code": "CANCELLED", "message": "cancelled by user"},
-                )
-                return
+                    async with _RUNS_LOCK:
+                        record = _RUNS.get(run_id)
+                        if record is None or record.terminal_emitted:
+                            continue
+                        record.pause_event.set()
+                    return
+                if command_type == "run.cancel":
+                    cancel_req = RunCancelRequest(**command)
+                    if cancel_req.run_id != run_id:
+                        continue
+                    async with _RUNS_LOCK:
+                        record = _RUNS.get(run_id)
+                        if record is None or record.terminal_emitted:
+                            continue
+                        record.cancel_event.set()
+                    await _publish_event(
+                        run_id,
+                        "run.error",
+                        {"code": "CANCELLED", "message": "cancelled by user"},
+                    )
+                    return
 
         sender_task = asyncio.create_task(_sender())
         receiver_task = asyncio.create_task(_receiver())

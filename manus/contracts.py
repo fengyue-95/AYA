@@ -34,6 +34,7 @@ class CycleStatus(str, Enum):
     """编排循环状态（针对整条任务）。"""
 
     RUNNING = "running"
+    PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     NEEDS_USER_INPUT = "needs_user_input"
@@ -178,6 +179,7 @@ class CycleState:
 
     goal: str
     plan: Plan
+    base_goal: str = ""
     status: CycleStatus = CycleStatus.RUNNING
     current_step_id: str | None = None
     round_index: int = 0
@@ -194,5 +196,9 @@ class CycleState:
     failure_reason: str = ""
     session_id: str = ""
     run_id: str = ""
+    root_task_id: str = ""
+    parent_task_id: str = ""
+    attempt_no: int = 1
     generated_files: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: Event | None = None
+    pause_event: Event | None = None

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 from threading import Event
 from typing import Any, Callable
 
@@ -17,6 +18,7 @@ from manus.contracts import (
     CycleState,
     CycleStatus,
     CycleTrace,
+    Plan,
     PlanStep,
     ReplanRecord,
     StepCallRecord,
@@ -31,6 +33,108 @@ from manus.runtime import OrchestrationConfig
 CycleEventSink = Callable[[str, dict[str, Any]], None]
 
 
+def _normalize_resume_step_status(raw: Any) -> StepStatus:
+    text = str(raw or "").strip().lower()
+    if text in {"done", "completed"}:
+        return StepStatus.DONE
+    if text in {"skipped"}:
+        return StepStatus.SKIPPED
+    # unfinished 状态一律回退到 pending，继续执行时不重跑已完成步骤。
+    return StepStatus.PENDING
+
+
+def _safe_int(value: Any, default: int = 0, minimum: int = 0) -> int:
+    try:
+        parsed = int(value)
+    except Exception:
+        parsed = default
+    return max(minimum, parsed)
+
+
+def _coerce_call_history(raw_calls: Any) -> list[StepCallRecord]:
+    rows = raw_calls if isinstance(raw_calls, list) else []
+    history: list[StepCallRecord] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        request = item.get("request")
+        response = item.get("response")
+        history.append(
+            StepCallRecord(
+                round_index=_safe_int(item.get("round_index"), default=0, minimum=0),
+                method=str(item.get("method") or "tool.call").strip() or "tool.call",
+                tool_name=str(item.get("tool_name") or "").strip(),
+                request=request if isinstance(request, dict) else {},
+                response=response if isinstance(response, dict) else {},
+            )
+        )
+    return history
+
+
+def _derive_reuse_summary(step: PlanStep, *, max_len: int = 2400) -> str:
+    summary = (step.result_summary or "").strip()
+    if summary:
+        return summary
+    for call in reversed(step.call_history):
+        response = call.response if isinstance(call.response, dict) else {}
+        output = response.get("output")
+        if isinstance(output, str) and output.strip():
+            text = output.strip()
+            return text if len(text) <= max_len else text[:max_len]
+        if isinstance(output, (dict, list)):
+            try:
+                text = json.dumps(output, ensure_ascii=False)
+            except Exception:
+                text = str(output)
+            text = text.strip()
+            if text:
+                return text if len(text) <= max_len else text[:max_len]
+    return ""
+
+
+def _build_plan_from_resume_snapshot(goal: str, snapshot: dict[str, Any] | None) -> Plan | None:
+    payload = snapshot if isinstance(snapshot, dict) else {}
+    rows = payload.get("steps")
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    steps: list[PlanStep] = []
+    for index, item in enumerate(rows, start=1):
+        if not isinstance(item, dict):
+            continue
+        step_id = str(item.get("step_id") or f"s{index}").strip() or f"s{index}"
+        objective = str(item.get("objective") or step_id).strip() or step_id
+        completion_criteria = str(item.get("completion_criteria") or "").strip()
+        result_summary = str(item.get("result_summary") or "").strip()
+        last_error = str(item.get("last_error") or "").strip()
+        call_history = _coerce_call_history(item.get("calls"))
+        if not result_summary and call_history:
+            result_summary = _derive_reuse_summary(
+                PlanStep(
+                    step_id=step_id,
+                    objective=objective,
+                    completion_criteria=completion_criteria,
+                    call_history=call_history,
+                )
+            )
+        steps.append(
+            PlanStep(
+                step_id=step_id,
+                objective=objective,
+                completion_criteria=completion_criteria,
+                status=_normalize_resume_step_status(item.get("status")),
+                retry_count=max(0, int(item.get("retry_count") or 0)),
+                fallback_count=max(0, int(item.get("fallback_count") or 0)),
+                result_summary=result_summary,
+                last_error=last_error,
+                call_history=call_history,
+            )
+        )
+    if not steps:
+        return None
+    return Plan(goal=str(goal or "").strip(), steps=steps)
+
+
 class ManusCycle:
     """最小可用主循环：plan -> execute -> evaluate -> correct。"""
 
@@ -43,6 +147,7 @@ class ManusCycle:
         config: OrchestrationConfig | None = None,
         event_sink: CycleEventSink | None = None,
         cancel_event: Event | None = None,
+        pause_event: Event | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
@@ -53,6 +158,7 @@ class ManusCycle:
         self._config = config or OrchestrationConfig.from_env()
         self._event_sink = event_sink
         self._cancel_event = cancel_event
+        self._pause_event = pause_event
         self._session_id = session_id
         self._run_id = run_id
         # 事件入口统一化：
@@ -242,6 +348,11 @@ class ManusCycle:
         goal: str,
         available_tools: list[object] | None = None,
         confirmed_slots: list[str] | None = None,
+        resume_plan_snapshot: dict[str, Any] | None = None,
+        root_task_id: str = "",
+        parent_task_id: str = "",
+        attempt_no: int = 1,
+        base_goal: str = "",
     ) -> CycleState:
         """执行一次编排任务。
 
@@ -250,18 +361,36 @@ class ManusCycle:
         - 每轮都会写 trace/call_history，方便前端展示和排障
         - 所有退出路径都归一为 CycleStatus
         """
-        plan = self._planner.create_plan(
-            goal,
-            available_tools=available_tools,
-            session_id=self._session_id,
-        )
+        plan = _build_plan_from_resume_snapshot(goal, resume_plan_snapshot)
+        if plan is None:
+            plan = self._planner.create_plan(
+                goal,
+                available_tools=available_tools,
+                session_id=self._session_id,
+            )
         state = CycleState(
             goal=goal,
             plan=plan,
+            base_goal=str(base_goal or goal or "").strip(),
             cancel_event=self._cancel_event,
+            pause_event=self._pause_event,
             session_id=str(self._session_id or "").strip(),
             run_id=str(self._run_id or "").strip(),
+            root_task_id=str(root_task_id or "").strip() or str(self._run_id or "").strip(),
+            parent_task_id=str(parent_task_id or "").strip(),
+            attempt_no=max(1, int(attempt_no or 1)),
         )
+        # 恢复执行时保留已完成步骤产出，避免重复执行 done 步骤。
+        for step in state.plan.steps:
+            if step.status != StepStatus.DONE:
+                continue
+            reuse_summary = _derive_reuse_summary(step)
+            if not reuse_summary:
+                continue
+            state.outputs[step.step_id] = reuse_summary
+            if not step.result_summary.strip():
+                step.result_summary = reuse_summary
+        self._recompute_completed_steps(state)
         self._emit("plan.created", build_cycle_plan_payload(state))
 
         if not state.plan.steps:
@@ -277,6 +406,21 @@ class ManusCycle:
         _ = confirmed_slots
 
         while state.status == CycleStatus.RUNNING and state.round_index < self._config.max_rounds:
+            if state.pause_event is not None and state.pause_event.is_set():
+                state.status = CycleStatus.PAUSED
+                state.failure_reason = "paused by user"
+                self._emit(
+                    "run.paused",
+                    {
+                        "code": "PAUSED",
+                        "message": state.failure_reason,
+                        "completed_steps": state.completed_steps,
+                        "total_steps": len(state.plan.steps),
+                        "can_continue": True,
+                        "resume_from_task_id": state.parent_task_id,
+                    },
+                )
+                break
             if state.cancel_event is not None and state.cancel_event.is_set():
                 state.status = CycleStatus.ABORTED
                 state.failure_reason = "cancelled by user"
@@ -561,6 +705,12 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
         )
     return {
         "run_id": state.run_id,
+        "task_id": state.run_id,
+        "base_goal": state.base_goal,
+        "root_task_id": state.root_task_id,
+        "resume_from_task_id": state.parent_task_id,
+        "attempt_no": state.attempt_no,
+        "can_continue": state.status == CycleStatus.PAUSED,
         "goal": state.goal,
         "status": state.status.value,
         "round_index": state.round_index,
@@ -591,7 +741,13 @@ def run_cycle(
     available_tools: list[object] | None = None,
     event_sink: CycleEventSink | None = None,
     cancel_event: Event | None = None,
+    pause_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
+    resume_plan_snapshot: dict[str, Any] | None = None,
+    root_task_id: str = "",
+    parent_task_id: str = "",
+    attempt_no: int = 1,
+    base_goal: str = "",
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> CycleState:
@@ -606,6 +762,7 @@ def run_cycle(
         config=config,
         event_sink=event_sink,
         cancel_event=cancel_event,
+        pause_event=pause_event,
         session_id=session_id,
         run_id=run_id,
     )
@@ -613,4 +770,9 @@ def run_cycle(
         goal,
         available_tools=available_tools,
         confirmed_slots=confirmed_slots,
+        resume_plan_snapshot=resume_plan_snapshot,
+        root_task_id=root_task_id,
+        parent_task_id=parent_task_id,
+        attempt_no=attempt_no,
+        base_goal=base_goal,
     )

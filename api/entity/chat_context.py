@@ -65,7 +65,13 @@ class ManusPlanContext(BaseModel):
         new_step_ids: list[str] = Field(default_factory=list, description="新注入步骤 ID 列表")
 
     goal: str = Field(description="任务目标")
+    task_id: str = Field(default="", description="任务运行 ID（run_id）")
+    base_goal: str = Field(default="", description="任务基座目标")
     status: str = Field(description="执行状态")
+    can_continue: bool = Field(default=False, description="是否可继续执行")
+    resume_from_task_id: str = Field(default="", description="继承来源 task_id")
+    root_task_id: str = Field(default="", description="任务链根 task_id")
+    attempt_no: int = Field(default=1, description="任务链尝试次数")
     round_index: int = Field(description="当前循环轮次")
     completed_steps: int = Field(description="已完成步骤数")
     replan_count: int = Field(description="重规划次数")

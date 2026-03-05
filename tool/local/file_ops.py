@@ -13,6 +13,7 @@ from service.common.tool_loader import ToolSpec
 from service.common.tool_runtime_events import (
     emit_generated_file,
     get_bound_run_id,
+    get_bound_scope_run_id,
     get_bound_session_id,
 )
 
@@ -20,13 +21,15 @@ from service.common.tool_runtime_events import (
 def _resolve_path_with_meta(raw_path: str) -> tuple[Path, dict]:
     text = str(raw_path or "").strip()
     session_id = get_bound_session_id()
-    run_id = get_bound_run_id()
+    run_id = get_bound_scope_run_id() or get_bound_run_id()
+    active_run_id = get_bound_run_id()
     if session_id:
         target, session_dir, relative_path = resolve_session_scoped_path(session_id, text, run_id=run_id or None)
         meta = {
             "session_scoped": True,
             "session_id": session_id,
             "run_id": run_id,
+            "active_run_id": active_run_id,
             "session_dir": str(session_dir),
             "relative_path": relative_path,
             "download_url": build_session_file_download_url(session_id, relative_path, run_id=run_id or None),

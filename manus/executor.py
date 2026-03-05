@@ -199,6 +199,7 @@ class StepExecutor:
                 round_index=state.round_index,
                 session_id=state.session_id,
                 run_id=state.run_id,
+                scope_run_id=(state.root_task_id or state.run_id),
                 generated_file_sink=lambda row: self._append_generated_file(state, row),
             ):
                 raw = self._step_runner(action, state)

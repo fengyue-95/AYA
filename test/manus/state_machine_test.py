@@ -302,3 +302,45 @@ def test_waiting_user_accepts_plan_created_and_assistant_final() -> None:
     state, _ = _apply_events(events)
     assert state.status == RunStatus.WAITING_USER
     assert state.final_answer == "请先补充日期信息。"
+
+
+def test_pause_transition_marks_run_resumable() -> None:
+    events = [
+        _event(type_name="RUN_ACCEPTED", seq=1, payload={"message": "accepted"}),
+        _event(
+            type_name="PLAN_CREATED",
+            seq=2,
+            payload={
+                "goal": "暂停测试任务",
+                "status": "running",
+                "steps": [
+                    {
+                        "step_id": "s1",
+                        "objective": "执行步骤",
+                        "completion_criteria": "完成",
+                        "status": "pending",
+                    }
+                ],
+            },
+        ),
+        _event(
+            type_name="RUN_PAUSED",
+            seq=3,
+            payload={"code": "PAUSED", "message": "paused by user"},
+        ),
+    ]
+    state, _ = _apply_events(events)
+    assert state.status == RunStatus.PAUSED
+    assert state.terminal_emitted is True
+    assert state.can_continue is True
+
+    reject = reduce_raw_event(
+        state,
+        _event(
+            type_name="STEP_STARTED",
+            seq=4,
+            payload={"step_id": "s1", "status": "active"},
+        ),
+    )
+    assert reject.accepted is False
+    assert "terminal run rejects event" in reject.reason

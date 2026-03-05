@@ -38,6 +38,7 @@ class CanonicalEventType(str, Enum):
     REPLAN_APPLIED = "REPLAN_APPLIED"
     CLARIFICATION_REQUESTED = "CLARIFICATION_REQUESTED"
     ASSISTANT_FINAL = "ASSISTANT_FINAL"
+    RUN_PAUSED = "RUN_PAUSED"
     RUN_COMPLETED = "RUN_COMPLETED"
     RUN_FAILED = "RUN_FAILED"
     RUN_CANCELLED = "RUN_CANCELLED"
@@ -54,6 +55,7 @@ class RunStatus(str, Enum):
     - PLANNING:  已下发计划快照（plan.created）
     - RUNNING:   正在执行步骤
     - WAITING_USER: 需要用户补充信息
+    - PAUSED:   用户主动暂停（可恢复）
     - COMPLETED: 正常完成
     - FAILED:    失败结束
     - ABORTED:   主动取消/终止
@@ -64,6 +66,7 @@ class RunStatus(str, Enum):
     PLANNING = "planning"
     RUNNING = "running"
     WAITING_USER = "waiting_user"
+    PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     ABORTED = "aborted"
@@ -181,6 +184,12 @@ class RunState(ModelBase):
     run_id: str = Field(description="本次运行 ID")
     thread_id: str = Field(description="线程/会话 ID（通常等于 session_id）")
     turn_id: str = Field(default="", description="对话回合 ID（可选）")
+    goal: str = Field(default="", description="当前运行目标（可用于恢复执行）")
+    base_goal: str = Field(default="", description="任务基座目标（续跑时优先使用）")
+    root_task_id: str = Field(default="", description="任务链根 run_id")
+    parent_task_id: str = Field(default="", description="直接父 run_id（续跑来源）")
+    attempt_no: int = Field(default=1, ge=1, description="同一任务链尝试次数")
+    can_continue: bool = Field(default=False, description="当前 run 是否可继续")
     status: RunStatus = Field(default=RunStatus.INIT, description="run 状态机状态")
     mode: TurnMode = Field(default=TurnMode.NEW_INTENT, description="多轮调度模式")
     last_seq: int = Field(default=0, ge=0, description="已处理的最大事件序号")
@@ -208,6 +217,10 @@ class RunAcceptedPayload(ModelBase):
     user_id: int | None = Field(default=None, description="用户 ID（可选）")
     force_new_intent: bool | None = Field(default=None, description="是否强制新任务")
     messages: list[dict[str, Any]] = Field(default_factory=list, description="输入消息快照")
+    resume_from_task_id: str | None = Field(default=None, description="续跑来源 task_id")
+    root_task_id: str | None = Field(default=None, description="任务链根 task_id")
+    attempt_no: int | None = Field(default=None, description="任务链尝试次数")
+    base_goal: str | None = Field(default=None, description="续跑基座目标")
 
 
 class PlanCreatedPayload(ModelBase):
@@ -288,6 +301,13 @@ class AssistantFinalPayload(ModelBase):
 
     text: str = Field(description="最终回答文本")
     message_id: str | None = Field(default=None, description="回答消息 ID")
+
+
+class RunPausedPayload(ModelBase):
+    """运行暂停事件。"""
+
+    code: str = Field(description="暂停码（如 PAUSED）")
+    message: str = Field(description="暂停原因")
 
 
 class RunCompletedPayload(ModelBase):
@@ -423,6 +443,13 @@ class AssistantFinalEvent(EventBase):
     payload: AssistantFinalPayload
 
 
+class RunPausedEvent(EventBase):
+    """事件：运行暂停。"""
+
+    type: Literal["RUN_PAUSED"]
+    payload: RunPausedPayload
+
+
 class RunCompletedEvent(EventBase):
     """事件：运行完成。"""
 
@@ -476,6 +503,7 @@ CanonicalEvent = Annotated[
         ReplanAppliedEvent,
         ClarificationRequestedEvent,
         AssistantFinalEvent,
+        RunPausedEvent,
         RunCompletedEvent,
         RunFailedEvent,
         RunCancelledEvent,
