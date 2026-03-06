@@ -31,6 +31,10 @@ class ChatRequest(BaseModel):
         default=False,
         description="若为 true，则本轮强制视为新提问，不与上一任务补充合并",
     )
+    use_manus: bool | None = Field(
+        default=None,
+        description="是否强制使用 Manus 编排：true=强制编排，false=强制简单 LLM，null=按服务端默认配置",
+    )
     messages: list[ChatMessage] = Field(
         alias="dialogue",
         description="对话列表（role/content）",
@@ -54,6 +58,7 @@ def chat(payload: ChatRequest) -> ChatResponse:
             payload.user_id,
             payload.session_id,
             payload.messages,
+            force_manus=payload.use_manus,
             force_new_intent=payload.force_new_intent,
         )
     except SessionBusyError as exc:

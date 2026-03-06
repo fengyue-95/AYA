@@ -11,7 +11,6 @@ import os
 from typing import Any, Tuple
 
 from langchain.agents.factory import create_agent
-from langchain.agents.middleware.tool_call_limit import ToolCallLimitMiddleware
 from langchain_core.messages import AIMessage
 
 from llm.frontend_answer_summarizer import summarize_answer_for_frontend
@@ -20,6 +19,7 @@ from service.common.langfuse_integration import (
     build_langchain_invoke_config,
     get_langchain_callback,
 )
+# from deepagents import create_deep_agent
 
 
 def _build_chat_client_from_env(
@@ -103,16 +103,13 @@ def generate_answer_with_tools(
 
     llm, _, _, _ = config
 
-    # 工具链最大轮次，避免无限调用
-    max_rounds = max_rounds or int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "2"))
-    middleware = [ToolCallLimitMiddleware(run_limit=max_rounds)] if max_rounds else []
+
 
     # 构造 LangChain Agent（工具可为空）
     agent = create_agent(
         model=llm,
         tools=tool_specs or [],
         system_prompt=system_prompt,
-        middleware=middleware,
     )
 
     # LangChain Agent 输入采用 messages 结构

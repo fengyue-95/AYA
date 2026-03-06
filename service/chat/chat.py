@@ -516,12 +516,12 @@ def _build_augmented_user_prompt(
     blocks: list[str] = []
 
     # 1. 约束指令（最核心的逻辑引导）
-    blocks.append(
-        "### 任务指令\n"
-        "请结合以下提供的【参考资料】与【近期对话】回答用户的【当前问题】。\n"
-        "1. 如果【近期对话】中用户提到了特定的偏好、禁忌或之前讨论过的细节，回答时必须优先参考这些细节。\n"
-        "2. 若【参考资料】与【近期对话】的最新事实冲突，请以【参考资料】为准，但需委婉说明原因。"
-    )
+    # blocks.append(
+    #     "### 任务指令\n"
+    #     "请结合以下提供的【参考资料】与【近期对话】回答用户的【当前问题】。\n"
+    #     "1. 如果【近期对话】中用户提到了特定的偏好、禁忌或之前讨论过的细节，回答时必须优先参考这些细节。\n"
+    #     "2. 若【参考资料】与【近期对话】的最新事实冲突，请以【参考资料】为准，但需委婉说明原因。"
+    # )
 
     # 2. 权威知识与长期记忆（知识层）
     domain_block = _format_refs(domain_refs)
@@ -553,10 +553,25 @@ def _build_augmented_user_prompt(
     return f"{merged_context}\n\n{user_template or '请根据以上信息给出专业回答：'}"
 
 
-def _is_manus_enabled(force_enable: bool = False) -> bool:
-    """是否启用 manus 编排链路。"""
-    if force_enable:
+def _is_manus_enabled(force_enable: bool | None = None) -> bool:
+    """是否启用 manus 编排链路。
+
+    开关优先级：
+    1) 请求级显式覆盖：force_enable=True/False；
+    2) 环境级模式开关：CHAT_EXECUTION_MODE=manus|simple；
+    3) 兼容旧布尔开关：MANUS_ORCHESTRATION_ENABLED。
+    """
+    if force_enable is True:
         return True
+    if force_enable is False:
+        return False
+
+    mode = os.getenv("CHAT_EXECUTION_MODE", "").strip().lower()
+    if mode in {"manus", "orchestration"}:
+        return True
+    if mode in {"simple", "llm"}:
+        return False
+
     return os.getenv("MANUS_ORCHESTRATION_ENABLED", "0").strip().lower() in {
         "1",
         "true",
@@ -718,7 +733,7 @@ def _generate_with_manus_orchestration(
     session_id: str,
     run_id: str = "",
     event_sink: ManusEventSink | None = None,
-    force_enable: bool = False,
+    force_enable: bool | None = None,
     cancel_event: Event | None = None,
     pause_event: Event | None = None,
     confirmed_slots: list[str] | None = None,
@@ -794,7 +809,7 @@ def _handle_chat_impl(
     messages: Sequence[MessageLike],
     domain: str = "default",
     manus_event_sink: ManusEventSink | None = None,
-    force_manus: bool = False,
+    force_manus: bool | None = None,
     manus_cancel_event: Event | None = None,
     manus_pause_event: Event | None = None,
     force_new_intent: bool = False,
@@ -1106,7 +1121,7 @@ def handle_chat(
     messages: Sequence[MessageLike],
     domain: str = "default",
     manus_event_sink: ManusEventSink | None = None,
-    force_manus: bool = False,
+    force_manus: bool | None = None,
     manus_cancel_event: Event | None = None,
     manus_pause_event: Event | None = None,
     force_new_intent: bool = False,

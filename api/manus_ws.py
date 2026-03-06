@@ -90,6 +90,10 @@ class RunStartRequest(BaseModel):
         default=False,
         description="若为 true，则本轮强制视为新提问，不与上一任务补充合并",
     )
+    use_manus: bool | None = Field(
+        default=None,
+        description="是否强制使用 Manus 编排：true=强制编排，false=强制简单 LLM，null=按服务端默认配置",
+    )
     resume_from_task_id: str | None = Field(
         default=None,
         description="从某个已暂停 task_id 继续（继续动作会创建新的 run_id）",
@@ -187,6 +191,7 @@ def _canonical_type_and_payload(
                 "message": str(data.get("message") or "accepted"),
                 "user_id": int(record.user_id),
                 "force_new_intent": bool(data.get("force_new_intent") or False),
+                "use_manus": data.get("use_manus"),
                 "messages": _to_jsonable_messages(record.messages),
                 "resume_from_task_id": str(record.resume_from_task_id or "") or None,
                 "root_task_id": str(record.root_task_id or "") or None,
@@ -658,19 +663,19 @@ async def _build_run(
         try:
             result = await asyncio.to_thread(
                 handle_chat,
-                req.user_id,
-                req.session_id,
-                req.messages,
-                "default",
-                sink,
-                True,
-                record.cancel_event,
-                record.pause_event,
-                req.force_new_intent,
-                run_id,
-                record.resume_from_task_id,
-                record.resume_plan_snapshot,
-                record.base_goal,
+                user_id=req.user_id,
+                session_id=req.session_id,
+                messages=req.messages,
+                domain="default",
+                manus_event_sink=sink,
+                force_manus=req.use_manus,
+                manus_cancel_event=record.cancel_event,
+                manus_pause_event=record.pause_event,
+                force_new_intent=req.force_new_intent,
+                run_id=run_id,
+                resume_from_task_id=record.resume_from_task_id,
+                resume_plan_snapshot=record.resume_plan_snapshot,
+                resume_base_goal=record.base_goal,
             )
         except SessionBusyError as exc:
             await _publish_event(
@@ -825,6 +830,7 @@ async def ws_manus_run(ws: WebSocket) -> None:
                 {
                     "message": "accepted",
                     "force_new_intent": bool(req.force_new_intent),
+                    "use_manus": req.use_manus,
                 },
             )
             record, queue, replay = await _attach_and_replay(run_id, after_seq=0)
