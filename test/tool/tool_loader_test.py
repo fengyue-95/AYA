@@ -48,6 +48,7 @@ class ToolLoaderTest(unittest.TestCase):
         self.assertIn("browser_session_status", registry)
         self.assertIn("browser_session_control", registry)
         self.assertIn("browser_session_result", registry)
+        self.assertIn("tavily_search", registry)
 
     def test_load_local_tool_registry_skip_broken_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

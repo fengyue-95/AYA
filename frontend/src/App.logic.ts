@@ -135,7 +135,16 @@ type WsEnvelope = {
 
 type BrowserHitlAction = "pause_for_human" | "resume" | "stop";
 type FilePreviewTab = "preview" | "source";
-type RightPanelMode = "none" | "browser" | "file";
+type RightPanelMode = "none" | "browser" | "file" | "search";
+
+type TavilySearchResultItem = {
+  title: string;
+  url: string;
+  content: string;
+  score: number | null;
+  published_date: string;
+  host: string;
+};
 
 const BROWSER_HITL_TOOLS = new Set([
   "browser_session_start",
@@ -146,6 +155,7 @@ const BROWSER_HITL_TOOLS = new Set([
 const BROWSER_HITL_TERMINAL_STATUSES = new Set(["done", "failed", "stopped"]);
 const BROWSER_HITL_AUTO_CLOSE_DELAY_MS = 600;
 const FILE_PANEL_TOOLS = new Set(["file_write", "file_read"]);
+const TAVILY_SEARCH_TOOL_NAME = "tavily_search";
 
 const normalizeToolName = (name: unknown): string => {
   const raw = String(name ?? "").trim().toLowerCase();
@@ -196,6 +206,12 @@ const filePreviewContent = ref("");
 const filePreviewRawRequest = ref<Record<string, unknown> | null>(null);
 const filePreviewRawResponse = ref<Record<string, unknown> | null>(null);
 let filePreviewStreamTimer: ReturnType<typeof setInterval> | null = null;
+const tavilySearchVisible = ref(false);
+const tavilySearchStatus = ref("idle");
+const tavilySearchQuery = ref("");
+const tavilySearchAnswer = ref("");
+const tavilySearchError = ref("");
+const tavilySearchResults = ref<TavilySearchResultItem[]>([]);
 const runGeneratedFiles = ref<GeneratedFileItem[]>([]);
 const taskFilesModalVisible = ref(false);
 const taskFilesModalLoading = ref(false);
@@ -235,7 +251,9 @@ const thinkingElapsedSeconds = computed(() => {
   void _tick;
   return Math.max(0, Math.floor((Date.now() - currentRunStartedAtMs.value) / 1000));
 });
-const rightPanelVisible = computed(() => browserHitlVisible.value || filePreviewVisible.value);
+const rightPanelVisible = computed(
+  () => browserHitlVisible.value || filePreviewVisible.value || tavilySearchVisible.value,
+);
 const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
 const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
 const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
@@ -1034,6 +1052,90 @@ const extractFileToolArgs = (requestPayload: Record<string, unknown>) => {
   return { path, content };
 };
 
+const extractTavilyQueryFromRequest = (
+  requestPayload: Record<string, unknown> | null | undefined,
+): string => {
+  const payload = isObjectRecord(requestPayload) ? requestPayload : {};
+  const toolArgs = isObjectRecord(payload.tool_args) ? payload.tool_args : payload;
+  return String(toolArgs.query ?? payload.query ?? "").trim();
+};
+
+const sanitizeTavilyUrl = (rawUrl: unknown): string => {
+  const text = String(rawUrl ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  try {
+    const url = new URL(text);
+    if (["http:", "https:"].includes(url.protocol)) {
+      return url.toString();
+    }
+    return "";
+  } catch {
+    return "";
+  }
+};
+
+const normalizeTavilyResults = (rawResults: unknown): TavilySearchResultItem[] => {
+  if (!Array.isArray(rawResults)) {
+    return [];
+  }
+  const rows: TavilySearchResultItem[] = [];
+  for (const item of rawResults) {
+    if (!isObjectRecord(item)) {
+      continue;
+    }
+    const url = sanitizeTavilyUrl(item.url ?? item.link ?? "");
+    const title = String(item.title ?? item.name ?? "").trim() || url || "未命名结果";
+    const content = String(item.content ?? item.snippet ?? item.summary ?? "").trim();
+    const scoreNumber = Number(item.score ?? item.relevance_score ?? NaN);
+    const score = Number.isFinite(scoreNumber) ? scoreNumber : null;
+    const published_date = String(
+      item.published_date ?? item.published ?? item.published_at ?? "",
+    ).trim();
+    let host = String(item.host ?? item.domain ?? "").trim();
+    if (!host && url) {
+      try {
+        host = new URL(url).host;
+      } catch {
+        host = "";
+      }
+    }
+    rows.push({
+      title,
+      url,
+      content,
+      score,
+      published_date,
+      host,
+    });
+  }
+  return rows;
+};
+
+const formatTavilyScore = (score: number | null): string => {
+  if (score === null || !Number.isFinite(score)) {
+    return "";
+  }
+  return `相关度 ${(score * 100).toFixed(1)}%`;
+};
+
+const formatTavilyPublishedDate = (raw: string): string => {
+  const text = String(raw ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  const ts = Date.parse(text);
+  if (!Number.isFinite(ts)) {
+    return text;
+  }
+  return new Date(ts).toLocaleDateString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+};
+
 const canPreviewAsHtml = computed(() => {
   return isHtmlPreviewFile(filePreviewPath.value);
 });
@@ -1127,8 +1229,21 @@ const ensureRightPanelFile = () => {
     browserHitlAutoCloseTimer = null;
   }
   browserHitlVisible.value = false;
+  tavilySearchVisible.value = false;
   rightPanelMode.value = "file";
   filePreviewVisible.value = true;
+};
+
+const ensureRightPanelSearch = () => {
+  if (browserHitlAutoCloseTimer) {
+    clearTimeout(browserHitlAutoCloseTimer);
+    browserHitlAutoCloseTimer = null;
+  }
+  stopFilePreviewStreaming();
+  browserHitlVisible.value = false;
+  filePreviewVisible.value = false;
+  rightPanelMode.value = "search";
+  tavilySearchVisible.value = true;
 };
 
 const stopFilePreviewStreaming = () => {
@@ -1184,6 +1299,16 @@ const applyFileWriteRequest = (requestPayload: Record<string, unknown>) => {
   }
   stopFilePreviewStreaming();
   filePreviewContent.value = "";
+};
+
+const applyTavilySearchRequest = (requestPayload: Record<string, unknown>) => {
+  const query = extractTavilyQueryFromRequest(requestPayload);
+  ensureRightPanelSearch();
+  tavilySearchQuery.value = query;
+  tavilySearchStatus.value = "running";
+  tavilySearchError.value = "";
+  tavilySearchAnswer.value = "";
+  tavilySearchResults.value = [];
 };
 
 const extractGeneratedFilesFromResponsePayload = (
@@ -1273,12 +1398,38 @@ const applyFileWriteResponse = (
   }
 };
 
+const applyTavilySearchResponse = (
+  success: unknown,
+  responsePayload: Record<string, unknown>,
+  fallbackRequest: Record<string, unknown> | null,
+) => {
+  ensureRightPanelSearch();
+  const fallbackQuery = extractTavilyQueryFromRequest(fallbackRequest);
+  const parsed = extractResponseObject(responsePayload);
+  const query = String(parsed?.query ?? fallbackQuery ?? "").trim();
+  const answer = String(parsed?.answer ?? responsePayload.answer ?? "").trim();
+  const results = normalizeTavilyResults(parsed?.results ?? responsePayload.results);
+  const parsedError = String((parsed?.error ?? "") || "").trim();
+  const responseError = String(responsePayload.error ?? responsePayload.error_message ?? "").trim();
+  const ok = Boolean(success) && !parsedError && !responseError;
+  tavilySearchQuery.value = query;
+  tavilySearchAnswer.value = answer;
+  tavilySearchResults.value = results;
+  tavilySearchStatus.value = ok ? "done" : "failed";
+  tavilySearchError.value = ok ? "" : parsedError || responseError || "Tavily 搜索失败";
+
+  if (!results.length && !answer && responsePayload.output !== undefined && responsePayload.output !== null) {
+    tavilySearchAnswer.value = formatJson(responsePayload.output);
+  }
+};
+
 const ensureBrowserHitlVisible = () => {
   if (browserHitlAutoCloseTimer) {
     clearTimeout(browserHitlAutoCloseTimer);
     browserHitlAutoCloseTimer = null;
   }
   filePreviewVisible.value = false;
+  tavilySearchVisible.value = false;
   rightPanelMode.value = "browser";
   browserHitlVisible.value = true;
 };
@@ -1420,6 +1571,7 @@ const maybeStopBrowserHitlOnRunEnd = () => {
 const closeRightPanel = () => {
   browserHitlVisible.value = false;
   filePreviewVisible.value = false;
+  tavilySearchVisible.value = false;
   rightPanelMode.value = "none";
 };
 
@@ -1529,6 +1681,15 @@ const resetFilePreviewPanel = () => {
   filePreviewRawResponse.value = null;
 };
 
+const resetTavilySearchPanel = () => {
+  tavilySearchVisible.value = false;
+  tavilySearchStatus.value = "idle";
+  tavilySearchQuery.value = "";
+  tavilySearchAnswer.value = "";
+  tavilySearchError.value = "";
+  tavilySearchResults.value = [];
+};
+
 const resetChatView = () => {
   messages.value = [];
   manusPlan.value = null;
@@ -1538,6 +1699,7 @@ const resetChatView = () => {
   taskInput.value = "";
   resetBrowserHitlPanel();
   resetFilePreviewPanel();
+  resetTavilySearchPanel();
   runGeneratedFiles.value = [];
   closeTaskFilesModal();
   rightPanelMode.value = "none";
@@ -2019,7 +2181,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       if (isBrowserHitlTool(currentToolName)) {
         ensureBrowserHitlVisible();
       }
-      if (isFilePanelTool(currentToolName)) {
+      if (normalizeToolName(currentToolName) === TAVILY_SEARCH_TOOL_NAME) {
+        applyTavilySearchRequest((payload.request ?? existing.request ?? {}) as Record<string, unknown>);
+      } else if (isFilePanelTool(currentToolName)) {
         applyFileWriteRequest((payload.request ?? existing.request ?? {}) as Record<string, unknown>);
       }
       return;
@@ -2028,7 +2192,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (isBrowserHitlTool(requestedToolName)) {
       ensureBrowserHitlVisible();
     }
-    if (isFilePanelTool(requestedToolName)) {
+    if (normalizeToolName(requestedToolName) === TAVILY_SEARCH_TOOL_NAME) {
+      applyTavilySearchRequest((payload.request ?? {}) as Record<string, unknown>);
+    } else if (isFilePanelTool(requestedToolName)) {
       applyFileWriteRequest((payload.request ?? {}) as Record<string, unknown>);
     }
     step.calls = [
@@ -2066,7 +2232,13 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       response: payload.response ?? {},
     } as Record<string, unknown>;
     const toolName = String(payload.tool_name ?? "");
-    if (isFilePanelTool(toolName)) {
+    if (normalizeToolName(toolName) === TAVILY_SEARCH_TOOL_NAME) {
+      applyTavilySearchResponse(
+        payload.success,
+        (payload.response ?? {}) as Record<string, unknown>,
+        (target?.request ?? null) as Record<string, unknown> | null,
+      );
+    } else if (isFilePanelTool(toolName)) {
       applyFileWriteResponse(
         toolName,
         payload.success,
@@ -2674,6 +2846,11 @@ const continuePausedTask = async () => {
       filePreviewError,
       filePreviewTab,
       filePreviewContent,
+      tavilySearchStatus,
+      tavilySearchQuery,
+      tavilySearchAnswer,
+      tavilySearchError,
+      tavilySearchResults,
       taskFilesModalVisible,
       taskFilesModalLoading,
       taskFilesModalError,
@@ -2697,6 +2874,8 @@ const continuePausedTask = async () => {
       formatTaskClock,
       taskPreviewText,
       formatJson,
+      formatTavilyScore,
+      formatTavilyPublishedDate,
       inferFileKind,
       inferFileIconText,
       formatGeneratedFileMeta,

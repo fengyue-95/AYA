@@ -40,6 +40,8 @@ def test_from_env_rejects_invalid_integer(monkeypatch) -> None:
 
 def test_from_env_loads_strict_values(monkeypatch) -> None:
     _set_required_env(monkeypatch, rounds="12")
+    monkeypatch.setenv("MANUS_PARALLEL_EXECUTION_ENABLED", "0")
+    monkeypatch.setenv("MANUS_PARALLEL_MAX_WORKERS", "6")
     config = OrchestrationConfig.from_env()
     assert config.max_rounds == 12
     assert config.max_step_retries == 1
@@ -47,3 +49,14 @@ def test_from_env_loads_strict_values(monkeypatch) -> None:
     assert config.max_replans == 2
     assert config.loop_window == 3
     assert config.drift_review_interval == 4
+    assert config.parallel_execution_enabled is False
+    assert config.parallel_max_workers == 6
+
+
+def test_from_env_parallel_fields_are_optional(monkeypatch) -> None:
+    _set_required_env(monkeypatch, rounds="8")
+    monkeypatch.delenv("MANUS_PARALLEL_EXECUTION_ENABLED", raising=False)
+    monkeypatch.delenv("MANUS_PARALLEL_MAX_WORKERS", raising=False)
+    config = OrchestrationConfig.from_env()
+    assert config.parallel_execution_enabled is True
+    assert config.parallel_max_workers == 4

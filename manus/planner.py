@@ -13,6 +13,7 @@ import re
 from typing import Any, Callable, Sequence
 
 from manus.contracts import Plan, PlanStep, StepStatus
+from manus.dag import build_linear_dependencies, dag_cycle_error, normalize_dependencies
 _SPLIT_PATTERN = re.compile(r"(?:\n+|[。；;]|然后|并且|接着|最后)")
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 
@@ -124,8 +125,10 @@ class Planner:
             "{\n"
             '  "steps": [\n'
             "    {\n"
+            '      "step_id": "s1",\n'
             '      "objective": "步骤目标",\n'
-            '      "completion_criteria": "完成判据基本合理即可"\n'
+            '      "completion_criteria": "完成判据基本合理即可",\n'
+            '      "depends_on": []\n'
             "    }\n"
             "  ]\n"
             "}\n"
@@ -157,6 +160,9 @@ class Planner:
             return self._fallback_steps(goal)
 
         steps: list[PlanStep] = []
+        seen_ids: set[str] = set()
+        original_to_final_id: dict[str, str] = {}
+        step_rows: list[dict[str, Any]] = []
         for idx, item in enumerate(raw_steps[: self._max_steps], start=1):
             if not isinstance(item, dict):
                 continue
@@ -164,15 +170,59 @@ class Planner:
             if not objective:
                 continue
             completion = str(item.get("completion_criteria") or "").strip() or f"完成：{objective}"
+            raw_step_id = str(item.get("step_id") or item.get("id") or f"s{idx}").strip() or f"s{idx}"
+            candidate_step_id = raw_step_id
+            if candidate_step_id in seen_ids:
+                suffix = 2
+                while f"{candidate_step_id}_{suffix}" in seen_ids:
+                    suffix += 1
+                candidate_step_id = f"{candidate_step_id}_{suffix}"
+            seen_ids.add(candidate_step_id)
+            original_to_final_id[raw_step_id] = candidate_step_id
+            step_rows.append(item)
             steps.append(
                 PlanStep(
-                    step_id=f"s{idx}",
+                    step_id=candidate_step_id,
                     objective=objective,
                     completion_criteria=completion,
                     status=StepStatus.PENDING,
                 )
             )
-        return steps or self._fallback_steps(goal)
+        if not steps:
+            return self._fallback_steps(goal)
+
+        # 第二遍绑定依赖关系，兼容依赖写法：step_id / 序号 / 逗号分隔字符串。
+        step_id_order = [step.step_id for step in steps]
+        for step, row in zip(steps, step_rows):
+            raw_deps = row.get("depends_on")
+            deps: list[str] = []
+            if isinstance(raw_deps, list):
+                candidates = raw_deps
+            elif isinstance(raw_deps, str):
+                candidates = [part.strip() for part in raw_deps.split(",")]
+            elif raw_deps is None:
+                candidates = []
+            else:
+                candidates = [raw_deps]
+
+            for dep in candidates:
+                dep_id = str(dep or "").strip()
+                if not dep_id:
+                    continue
+                normalized_dep = original_to_final_id.get(dep_id, dep_id)
+                if dep_id.isdigit():
+                    dep_index = int(dep_id) - 1
+                    if 0 <= dep_index < len(step_id_order):
+                        normalized_dep = step_id_order[dep_index]
+                if normalized_dep and normalized_dep not in deps:
+                    deps.append(normalized_dep)
+            step.depends_on = deps
+
+        normalize_dependencies(steps)
+        if dag_cycle_error(steps):
+            # 模型产出非法 DAG 时兜底为线性链，保证稳定可执行。
+            build_linear_dependencies(steps)
+        return steps
 
     def _fallback_steps(self, goal: str) -> list[PlanStep]:
         """规则拆分兜底（无模型依赖）。"""
@@ -181,7 +231,7 @@ class Planner:
         if not parts:
             parts = [normalized]
         parts = parts[: self._max_steps]
-        return [
+        steps = [
             PlanStep(
                 step_id=f"s{index + 1}",
                 objective=part,
@@ -190,6 +240,8 @@ class Planner:
             )
             for index, part in enumerate(parts)
         ]
+        build_linear_dependencies(steps)
+        return steps
 
     @staticmethod
     def _is_web_build_and_run_goal(goal: str) -> bool:

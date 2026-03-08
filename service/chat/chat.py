@@ -422,21 +422,31 @@ def _build_domain_hint(domain_id: str) -> str:
 def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]]:
     """组装 Prompt 相关字段（从模板中读取，必要时兜底）。"""
     def with_browser_hitl_defaults(raw_tools: list[str]) -> list[str]:
-        enabled = os.getenv("BROWSER_HITL_TOOLS_ENABLED", "1").strip().lower() in {
+        browser_enabled = os.getenv("BROWSER_HITL_TOOLS_ENABLED", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        tavily_enabled = os.getenv("TAVILY_SEARCH_TOOL_ENABLED", "1").strip().lower() in {
             "1",
             "true",
             "yes",
             "on",
         }
         tools = [str(item or "").strip() for item in (raw_tools or []) if str(item or "").strip()]
-        if not enabled:
-            return tools
-        defaults = [
-            "browser_session_start",
-            "browser_session_status",
-            "browser_session_control",
-            "browser_session_result",
-        ]
+        defaults: list[str] = []
+        if browser_enabled:
+            defaults.extend(
+                [
+                    "browser_session_start",
+                    "browser_session_status",
+                    "browser_session_control",
+                    "browser_session_result",
+                ]
+            )
+        if tavily_enabled:
+            defaults.append("tavily_search")
         seen = set(tools)
         for name in defaults:
             if name in seen:

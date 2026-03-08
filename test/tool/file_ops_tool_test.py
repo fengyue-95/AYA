@@ -96,11 +96,20 @@ def test_file_write_uses_scope_run_id_when_provided(monkeypatch) -> None:
         assert read_result.get("status") == "ok"
 
 
-def test_file_read_auto_creates_missing_file() -> None:
+def test_file_read_default_does_not_create_missing_file() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         root = Path(tmpdir)
         target = root / "nested" / "a.txt"
         result = file_read(str(target))
+        assert "文件不存在" in str(result.get("error") or "")
+        assert not target.exists()
+
+
+def test_file_read_can_auto_create_missing_file_when_enabled() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        target = root / "nested" / "a.txt"
+        result = file_read(str(target), auto_create=True)
         assert result.get("status") == "ok"
         assert result.get("auto_created") is True
         assert target.exists()

@@ -59,6 +59,7 @@ class PlanStep:
     - step_id：步骤唯一标识（如 s1/s2）
     - objective：步骤目标，尽量保持“单一步骤做一件事”
     - completion_criteria：判定步骤是否完成的最小标准
+    - depends_on：当前步骤依赖的前置步骤 step_id 列表（用于 DAG 调度）
     - tool_name/tool_args：执行层动作快照（planner 阶段默认 llm + {}）
     - call_history：该步骤完整调用轨迹（便于前端展示与排障）
     """
@@ -66,6 +67,7 @@ class PlanStep:
     step_id: str
     objective: str
     completion_criteria: str
+    depends_on: list[str] = field(default_factory=list)
     tool_name: str = "llm"
     tool_args: dict[str, Any] = field(default_factory=dict)
     status: StepStatus = StepStatus.PENDING

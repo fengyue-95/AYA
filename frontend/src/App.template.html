@@ -461,6 +461,65 @@
                     <pre v-else class="file-preview-source">{{ filePreviewContent }}</pre>
                   </div>
                 </template>
+
+                <template v-else-if="rightPanelMode === 'search'">
+                  <div class="browser-hitl-head">
+                    <div class="search-panel-meta">
+                      <div class="search-panel-title">AYA 正在使用搜索</div>
+                      <div class="search-panel-query">
+                        <strong>正在搜索网络</strong>
+                        <span>{{ tavilySearchQuery || "等待查询词..." }}</span>
+                      </div>
+                    </div>
+                    <button class="icon-btn browser-hitl-close" @click="closeRightPanel">×</button>
+                  </div>
+                  <div class="search-panel-status-line">
+                    <span class="status-pill" :class="`status-${tavilySearchStatus}`">
+                      {{ statusLabel(tavilySearchStatus) }}
+                    </span>
+                    <span class="search-panel-status-count">共 {{ tavilySearchResults.length }} 条</span>
+                  </div>
+                  <div v-if="tavilySearchError" class="browser-hitl-error">错误：{{ tavilySearchError }}</div>
+                  <div class="search-panel-content">
+                    <div v-if="tavilySearchStatus === 'running'" class="search-panel-placeholder">
+                      正在从网络获取结果...
+                    </div>
+                    <div v-else-if="!tavilySearchResults.length && !tavilySearchAnswer" class="search-panel-placeholder">
+                      暂无结果
+                    </div>
+                    <div v-else class="search-panel-scroll">
+                      <div v-if="tavilySearchAnswer" class="search-summary-card">
+                        <div class="search-summary-title">综合摘要</div>
+                        <div class="search-summary-text">{{ tavilySearchAnswer }}</div>
+                      </div>
+                      <a
+                        v-for="(result, idx) in tavilySearchResults"
+                        :key="`${idx}-${result.url}-${result.title}`"
+                        class="search-result-card"
+                        :href="result.url || undefined"
+                        :target="result.url ? '_blank' : undefined"
+                        rel="noreferrer"
+                      >
+                        <span class="search-result-favicon">
+                          {{ (result.host || result.title || "网").trim().slice(0, 1).toUpperCase() }}
+                        </span>
+                        <span class="search-result-main">
+                          <span class="search-result-title">{{ result.title || "未命名结果" }}</span>
+                          <span v-if="result.content" class="search-result-snippet">{{ result.content }}</span>
+                          <span class="search-result-footer">
+                            <span class="search-result-domain">{{ result.host || "未知来源" }}</span>
+                            <span v-if="formatTavilyPublishedDate(result.published_date)" class="search-result-meta">
+                              {{ formatTavilyPublishedDate(result.published_date) }}
+                            </span>
+                            <span v-if="formatTavilyScore(result.score)" class="search-result-meta">
+                              {{ formatTavilyScore(result.score) }}
+                            </span>
+                          </span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                </template>
               </aside>
             </transition>
           </div>

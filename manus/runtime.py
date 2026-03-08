@@ -11,6 +11,8 @@ DEFAULT_MAX_FALLBACKS_PER_STEP = 1
 DEFAULT_MAX_REPLANS = 10
 DEFAULT_LOOP_WINDOW = 3
 DEFAULT_DRIFT_REVIEW_INTERVAL = 4
+DEFAULT_PARALLEL_EXECUTION_ENABLED = True
+DEFAULT_PARALLEL_MAX_WORKERS = 4
 
 
 def _get_required_env_int(name: str, minimum: int) -> int:
@@ -33,6 +35,32 @@ def _get_required_env_int(name: str, minimum: int) -> int:
     return value
 
 
+def _get_env_int(name: str, default: int, minimum: int) -> int:
+    """读取可选整型环境变量，不存在时返回 default。"""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return max(minimum, default)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be an integer, got: {raw}") from None
+    if value < minimum:
+        raise RuntimeError(f"{name} must be >= {minimum}, got: {value}")
+    return value
+
+
+def _get_env_bool(name: str, default: bool) -> bool:
+    """读取可选布尔环境变量。"""
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be a boolean-like value, got: {raw}")
+
+
 @dataclass(frozen=True)
 class OrchestrationConfig:
     """编排运行参数。
@@ -52,10 +80,17 @@ class OrchestrationConfig:
     max_replans: int = DEFAULT_MAX_REPLANS
     loop_window: int = DEFAULT_LOOP_WINDOW
     drift_review_interval: int = DEFAULT_DRIFT_REVIEW_INTERVAL
+    parallel_execution_enabled: bool = DEFAULT_PARALLEL_EXECUTION_ENABLED
+    parallel_max_workers: int = DEFAULT_PARALLEL_MAX_WORKERS
 
     @classmethod
     def from_env(cls) -> "OrchestrationConfig":
-        """从环境变量读取配置（严格模式，不做默认值兜底）。"""
+        """从环境变量读取配置。
+
+        说明：
+        - 核心安全边界参数（MAX_ROUNDS/RETRY/FALLBACK/REPLAN/WINDOW/DRIFT）为必填严格模式。
+        - 并行参数为可选项，未配置时使用默认值。
+        """
         return cls(
             max_rounds=_get_required_env_int("MANUS_MAX_ROUNDS", minimum=1),
             max_step_retries=_get_required_env_int("MANUS_MAX_STEP_RETRIES", minimum=0),
@@ -63,4 +98,13 @@ class OrchestrationConfig:
             max_replans=_get_required_env_int("MANUS_MAX_REPLANS", minimum=0),
             loop_window=_get_required_env_int("MANUS_LOOP_WINDOW", minimum=2),
             drift_review_interval=_get_required_env_int("MANUS_DRIFT_REVIEW_INTERVAL", minimum=0),
+            parallel_execution_enabled=_get_env_bool(
+                "MANUS_PARALLEL_EXECUTION_ENABLED",
+                default=DEFAULT_PARALLEL_EXECUTION_ENABLED,
+            ),
+            parallel_max_workers=_get_env_int(
+                "MANUS_PARALLEL_MAX_WORKERS",
+                default=DEFAULT_PARALLEL_MAX_WORKERS,
+                minimum=1,
+            ),
         )

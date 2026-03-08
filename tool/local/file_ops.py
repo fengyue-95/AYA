@@ -68,7 +68,7 @@ def _exists_type(path: Path) -> str:
     return "none"
 
 
-def file_read(path: str, encoding: str = "utf-8", auto_create: bool = True) -> dict:
+def file_read(path: str, encoding: str = "utf-8", auto_create: bool = False) -> dict:
     """读取文件内容。"""
     if not path:
         return {"error": "path 不能为空"}
@@ -77,7 +77,7 @@ def file_read(path: str, encoding: str = "utf-8", auto_create: bool = True) -> d
         file_path, path_meta = _resolve_path_with_meta(path)
         created = False
         if not file_path.exists():
-            if not _as_bool(auto_create, True):
+            if not _as_bool(auto_create, False):
                 return {"error": f"文件不存在: {path}"}
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.touch(exist_ok=True)
@@ -365,7 +365,7 @@ TOOL_SPECS = [
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
                 "encoding": {"type": "string", "description": "文件编码，默认 utf-8"},
-                "auto_create": {"type": "boolean", "description": "文件不存在时自动创建空文件，默认 true"},
+                "auto_create": {"type": "boolean", "description": "文件不存在时自动创建空文件，默认 false"},
             },
             "required": ["path"],
             "additionalProperties": False,
