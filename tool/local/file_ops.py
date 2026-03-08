@@ -18,6 +18,21 @@ from service.common.tool_runtime_events import (
 )
 
 
+def _as_bool(value: object, default: bool = False) -> bool:
+    if value is None:
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return bool(default)
+
+
 def _resolve_path_with_meta(raw_path: str) -> tuple[Path, dict]:
     text = str(raw_path or "").strip()
     session_id = get_bound_session_id()
@@ -25,6 +40,8 @@ def _resolve_path_with_meta(raw_path: str) -> tuple[Path, dict]:
     active_run_id = get_bound_run_id()
     if session_id:
         target, session_dir, relative_path = resolve_session_scoped_path(session_id, text, run_id=run_id or None)
+        # 确保会话作用域根目录存在，避免后续 mkdir(parents=False) 报目录不存在。
+        session_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "session_scoped": True,
             "session_id": session_id,
@@ -51,15 +68,20 @@ def _exists_type(path: Path) -> str:
     return "none"
 
 
-def file_read(path: str, encoding: str = "utf-8") -> dict:
+def file_read(path: str, encoding: str = "utf-8", auto_create: bool = True) -> dict:
     """读取文件内容。"""
     if not path:
         return {"error": "path 不能为空"}
 
     try:
         file_path, path_meta = _resolve_path_with_meta(path)
+        created = False
         if not file_path.exists():
-            return {"error": f"文件不存在: {path}"}
+            if not _as_bool(auto_create, True):
+                return {"error": f"文件不存在: {path}"}
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.touch(exist_ok=True)
+            created = True
         if not file_path.is_file():
             return {"error": f"不是文件: {path}"}
 
@@ -69,6 +91,7 @@ def file_read(path: str, encoding: str = "utf-8") -> dict:
             "path": str(file_path),
             "size": file_path.stat().st_size,
             "content": content,
+            "auto_created": created,
         }
         if path_meta:
             result.update(path_meta)
@@ -89,7 +112,8 @@ def file_write(path: str, content: str, encoding: str = "utf-8", append: bool = 
     try:
         file_path, path_meta = _resolve_path_with_meta(path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if append else "w"
+        append_flag = _as_bool(append, False)
+        mode = "a" if append_flag else "w"
         with open(file_path, mode, encoding=encoding) as f:
             f.write(str(content))
 
@@ -97,7 +121,7 @@ def file_write(path: str, content: str, encoding: str = "utf-8", append: bool = 
             "status": "ok",
             "path": str(file_path),
             "size": file_path.stat().st_size,
-            "mode": "append" if append else "write",
+            "mode": "append" if append_flag else "write",
         }
         if path_meta:
             result.update(path_meta)
@@ -117,13 +141,17 @@ def file_write(path: str, content: str, encoding: str = "utf-8", append: bool = 
         return {"error": f"写入失败: {exc}"}
 
 
-def file_list(path: str = ".", pattern: Optional[str] = None) -> dict:
+def file_list(path: str = ".", pattern: Optional[str] = None, auto_create: bool = True) -> dict:
     """列出目录内容。"""
     raw_path = path or "."
     try:
         dir_path = _resolve_path(raw_path)
+        created = False
         if not dir_path.exists():
-            return {"error": f"目录不存在: {raw_path}"}
+            if not _as_bool(auto_create, True):
+                return {"error": f"目录不存在: {raw_path}"}
+            dir_path.mkdir(parents=True, exist_ok=True)
+            created = True
         if not dir_path.is_dir():
             return {"error": f"不是目录: {raw_path}"}
 
@@ -146,6 +174,7 @@ def file_list(path: str = ".", pattern: Optional[str] = None) -> dict:
             "path": str(dir_path),
             "count": len(result),
             "items": result,
+            "auto_created": created,
         }
     except Exception as exc:
         return {"error": f"列出失败: {exc}"}
@@ -179,7 +208,7 @@ def file_delete(path: str, recursive: bool = False) -> dict:
             return {"error": f"不存在: {path}"}
 
         if file_path.is_dir():
-            if not recursive:
+            if not _as_bool(recursive, False):
                 return {"error": f"是目录，请使用 recursive=true: {path}"}
             shutil.rmtree(file_path)
         else:
@@ -201,11 +230,20 @@ def file_mkdir(path: str, parents: bool = True) -> dict:
 
     try:
         dir_path = _resolve_path(path)
-        dir_path.mkdir(parents=parents, exist_ok=True)
+        parents_flag = _as_bool(parents, True)
+        used_fallback = False
+        try:
+            dir_path.mkdir(parents=parents_flag, exist_ok=True)
+        except FileNotFoundError:
+            # 兜底：当上层传了 parents=false 且父目录不存在时，自动升级为递归创建。
+            dir_path.mkdir(parents=True, exist_ok=True)
+            used_fallback = True
         return {
             "status": "ok",
             "path": str(dir_path),
             "created": True,
+            "parents": parents_flag,
+            "fallback_recursive": used_fallback,
         }
     except Exception as exc:
         return {"error": f"创建失败: {exc}"}
@@ -225,7 +263,7 @@ def file_copy(src: str, dst: str, overwrite: bool = False) -> dict:
         if src_path.is_dir():
             target = dst_path
             if target.exists():
-                if not overwrite:
+                if not _as_bool(overwrite, False):
                     return {"error": f"目标已存在: {dst}"}
                 if target.is_dir():
                     shutil.rmtree(target)
@@ -238,7 +276,7 @@ def file_copy(src: str, dst: str, overwrite: bool = False) -> dict:
             if target.exists() and target.is_dir():
                 target = target / src_path.name
             if target.exists():
-                if not overwrite:
+                if not _as_bool(overwrite, False):
                     return {"error": f"目标已存在: {str(target)}"}
                 if target.is_dir():
                     shutil.rmtree(target)
@@ -274,7 +312,7 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> dict:
             target = dst_path / src_path.name
 
         if target.exists():
-            if not overwrite:
+            if not _as_bool(overwrite, False):
                 return {"error": f"目标已存在: {str(target)}"}
             if target.is_dir():
                 shutil.rmtree(target)
@@ -327,6 +365,7 @@ TOOL_SPECS = [
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
                 "encoding": {"type": "string", "description": "文件编码，默认 utf-8"},
+                "auto_create": {"type": "boolean", "description": "文件不存在时自动创建空文件，默认 true"},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -357,6 +396,7 @@ TOOL_SPECS = [
             "properties": {
                 "path": {"type": "string", "description": "目录路径，默认当前目录"},
                 "pattern": {"type": "string", "description": "文件名匹配模式（可选）"},
+                "auto_create": {"type": "boolean", "description": "目录不存在时自动创建，默认 true"},
             },
             "additionalProperties": False,
         },

@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from service.common.tool_runtime_events import bind_tool_event_context
-from tool.local.file_ops import file_copy, file_move, file_read, file_write
+from tool.local.file_ops import file_copy, file_list, file_mkdir, file_move, file_read, file_write
 
 
 def test_file_copy_dir_to_existing_file_with_overwrite() -> None:
@@ -94,3 +94,43 @@ def test_file_write_uses_scope_run_id_when_provided(monkeypatch) -> None:
         assert write_path.exists()
         assert str(write_path).startswith(str((Path(tmpdir) / "sess-abc" / "run-root").resolve()))
         assert read_result.get("status") == "ok"
+
+
+def test_file_read_auto_creates_missing_file() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        target = root / "nested" / "a.txt"
+        result = file_read(str(target))
+        assert result.get("status") == "ok"
+        assert result.get("auto_created") is True
+        assert target.exists()
+        assert target.read_text(encoding="utf-8") == ""
+
+
+def test_file_list_auto_creates_missing_dir() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        target = root / "missing_dir"
+        result = file_list(str(target))
+        assert result.get("status") == "ok"
+        assert result.get("auto_created") is True
+        assert target.exists() and target.is_dir()
+        assert result.get("count") == 0
+
+
+def test_file_mkdir_handles_none_parents_with_session_scope(monkeypatch) -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        monkeypatch.setenv("SESSION_FILE_ROOT", tmpdir)
+        with bind_tool_event_context(
+            emitter=lambda _event_type, _payload: None,
+            step_id="s3",
+            round_index=3,
+            session_id="sess-abc",
+            run_id="run-xyz",
+            generated_file_sink=lambda _item: None,
+        ):
+            result = file_mkdir("autumn_ppt", parents=None)
+
+        assert result.get("status") == "ok"
+        created_path = Path(str(result.get("path", "")))
+        assert created_path.exists() and created_path.is_dir()
