@@ -183,7 +183,7 @@
                   :class="msg.role"
                 >
                   <div
-                    v-if="msg.role === 'assistant' && msg.elapsed_seconds !== undefined"
+                    v-if="msg.role === 'assistant' && msg.message_kind !== 'greeting' && msg.elapsed_seconds !== undefined"
                     class="chat-bubble-meta"
                   >
                     {{ msg.elapsed_seconds }} 秒

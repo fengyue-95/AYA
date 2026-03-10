@@ -222,6 +222,19 @@ class LLMGenerationTest(unittest.TestCase):
             _ = llm_generation.polish_answer_for_frontend("原文", session_id="sess-777")
         mock_summary.assert_called_once_with(answer="原文", session_id="sess-777")
 
+    def test_build_reassurance_greeting_forwards_to_summarizer(self) -> None:
+        with patch("service.chat.llm_generation.build_reassurance_greeting") as mock_build:
+            mock_build.return_value = "已收到您的需求。"
+            output = llm_generation.build_reassurance_greeting_for_frontend("原始问题")
+        self.assertEqual(output, "已收到您的需求。")
+        mock_build.assert_called_once_with(user_request="原始问题", session_id=None)
+
+    def test_build_reassurance_greeting_forwards_session_id(self) -> None:
+        with patch("service.chat.llm_generation.build_reassurance_greeting") as mock_build:
+            mock_build.return_value = "ok"
+            _ = llm_generation.build_reassurance_greeting_for_frontend("原始问题", session_id="sess-999")
+        mock_build.assert_called_once_with(user_request="原始问题", session_id="sess-999")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,7 +57,34 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         self.assertIn("条目A", output)
         mock_build.assert_called_once()
 
+    def test_build_reassurance_greeting_falls_back_when_disabled(self) -> None:
+        with patch.dict("os.environ", {"CHAT_POLISH_ENABLED": "0"}):
+            output = summarizer.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书")
+        self.assertIn("已收到您的需求", output)
+        self.assertIn("生成一个关于医疗 AI 的白皮书", output)
+
+    def test_build_reassurance_greeting_uses_small_model_when_available(self) -> None:
+        class FakeLLM:
+            def invoke(self, _prompt: str, config=None):
+                _ = config
+                return AIMessage(content="已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")
+
+        env = {
+            "CHAT_POLISH_ENABLED": "1",
+            "CHAT_POLISH_SMALL_MODEL": "qwen3.5-plus",
+            "CHAT_POLISH_SMALL_BASE_URL": "https://example.com/v1",
+            "CHAT_POLISH_SMALL_API_KEY": "sk-test",
+            "CHAT_POLISH_SMALL_TEMPERATURE": "0.2",
+            "CHAT_POLISH_SMALL_MAX_TOKENS": "256",
+        }
+        with (
+            patch.dict("os.environ", env, clear=False),
+            patch("llm.frontend_answer_summarizer.build_chat_llm", return_value=FakeLLM()) as mock_build,
+        ):
+            output = summarizer.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书", session_id="sess-2")
+        self.assertEqual(output, "已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")
+        mock_build.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
-

@@ -115,12 +115,14 @@ class Planner:
             - Your steps must be atomic and independent, and the next executor can execute them one by one use the tools.
             - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
             """
-            "问候语简单回复问候语就可以"
-            "返回严格 JSON，不要包含 markdown，不要包含解释。\n"
-            "规则：\n"
-            "1) 禁止把“询问用户/等待用户确认/让用户补充信息”作为步骤目标。\n"
-            "2) 若输入参数缺失，步骤必须基于上下文做最小保守假设并继续执行。\n"
-            "3) 完成判据应要求输出可验证结果，并明确列出假设条件。\n"
+            "Greetings are simple to reply to greetings"
+            "Return strict JSON, don't include markdown, don't include explanations.\n"
+            "rule：\n"
+            "- It is forbidden to use \"asking the user to wait for the user's confirmation to let the user add information\" as a step goal.\n"
+            "- If the input parameters are missing, the step must be executed with minimal conservative assumptions based on the context.\n"
+            "- The completion criterion should require the output of verifiable results and clearly list the hypothetical conditions.\n"
+            "- Do not write code. You are a planning agent."
+            "- If you don't know of a concept, use a web agent."
             "JSON 格式:\n"
             "{\n"
             '  "steps": [\n'
@@ -133,15 +135,12 @@ class Planner:
             "  ]\n"
             "}\n"
 
-            
-
-
         )
         try:
             from service.chat.llm_generation import generate_answer_with_tools
 
             content = generate_answer_with_tools(
-                system_prompt="你是任务规划器。不要实际调用工具，只输出严格 JSON。",
+                system_prompt="You are the task planner. Don't actually call the tool, just output strict JSON。",
                 user_prompt=prompt,
                 tool_specs=[],
                 session_id=session_id,

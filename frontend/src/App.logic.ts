@@ -19,6 +19,9 @@ type ChatMessage = {
   content: string;
   generated_files?: GeneratedFileItem[];
   elapsed_seconds?: number;
+  message_kind?: "greeting";
+  run_id?: string;
+  stream_completed?: boolean;
 };
 
 type GeneratedFileItem = {
@@ -1132,7 +1135,7 @@ const attachGeneratedFilesToLatestAssistant = (files: GeneratedFileItem[]) => {
   const index = [...messages.value]
     .map((msg, idx) => ({ msg, idx }))
     .reverse()
-    .find((item) => item.msg.role === "assistant")?.idx;
+    .find((item) => item.msg.role === "assistant" && item.msg.message_kind !== "greeting")?.idx;
   if (index === undefined) {
     messages.value = [
       ...messages.value,
@@ -1175,6 +1178,49 @@ const appendAssistantMessage = (content: string, elapsedSeconds?: number) => {
     message.elapsed_seconds = Number(elapsed);
   }
   messages.value = [...messages.value, message];
+};
+
+const upsertGreetingAssistantMessage = (
+  runId: string,
+  content: string,
+  options: { appendDelta?: boolean; completed?: boolean } = {},
+) => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId) {
+    return;
+  }
+  const incoming = String(content ?? "");
+  if (!incoming && !options.completed) {
+    return;
+  }
+
+  const index = messages.value.findIndex(
+    (msg) => msg.role === "assistant" && msg.message_kind === "greeting" && msg.run_id === normalizedRunId,
+  );
+  if (index < 0) {
+    if (!incoming) {
+      return;
+    }
+    const message: ChatMessage = {
+      role: "assistant",
+      content: incoming,
+      message_kind: "greeting",
+      run_id: normalizedRunId,
+      stream_completed: Boolean(options.completed),
+    };
+    messages.value = [...messages.value, message];
+    return;
+  }
+
+  const current = messages.value[index];
+  const nextContent = options.appendDelta ? `${current.content}${incoming}` : incoming || current.content;
+  const nextMessage: ChatMessage = {
+    ...current,
+    content: nextContent,
+    stream_completed: Boolean(options.completed) || Boolean(current.stream_completed),
+  };
+  messages.value[index] = nextMessage;
+  messages.value = [...messages.value];
 };
 
 const isFilePanelTool = (name: unknown): boolean => {
@@ -1823,9 +1869,11 @@ const hasAssistantReplyAfterLastUser = (): boolean => {
     .reverse()
     .find((item) => item.msg.role === "user")?.idx;
   if (latestUserIndex === undefined) {
-    return messages.value.some((msg) => msg.role === "assistant");
+    return messages.value.some((msg) => msg.role === "assistant" && msg.message_kind !== "greeting");
   }
-  return messages.value.slice(latestUserIndex + 1).some((msg) => msg.role === "assistant");
+  return messages.value
+    .slice(latestUserIndex + 1)
+    .some((msg) => msg.role === "assistant" && msg.message_kind !== "greeting");
 };
 
 const isStepExpanded = (stepId: string, index: number) =>
@@ -2539,6 +2587,24 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (filePreviewTab.value !== "source" && !canPreviewAsRich.value) {
       filePreviewTab.value = "source";
     }
+    return;
+  }
+
+  if (envelope.type === "assistant.greeting.delta") {
+    const runId = String(envelope.run_id ?? "").trim();
+    const text = payload.text === undefined ? "" : String(payload.text);
+    const delta = payload.delta === undefined ? "" : String(payload.delta);
+    upsertGreetingAssistantMessage(runId, text || delta, {
+      appendDelta: !text && !!delta,
+      completed: false,
+    });
+    return;
+  }
+
+  if (envelope.type === "assistant.greeting.completed") {
+    const runId = String(envelope.run_id ?? "").trim();
+    const text = payload.text === undefined ? "" : String(payload.text);
+    upsertGreetingAssistantMessage(runId, text, { completed: true });
     return;
   }
 

@@ -182,6 +182,58 @@ def test_publish_event_pause_marks_terminal(monkeypatch) -> None:
     assert persisted[-1]["terminal_emitted"] is True
 
 
+def test_publish_event_unmapped_event_keeps_reducer_seq_contiguous(monkeypatch) -> None:
+    persisted: list[dict] = []
+
+    def _fake_persist(event: dict, *, status: str, terminal_emitted: bool) -> None:
+        persisted.append(
+            {
+                "event": dict(event),
+                "status": status,
+                "terminal_emitted": terminal_emitted,
+            }
+        )
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", _fake_persist)
+
+    async def _case() -> manus_ws.RunRecord:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        run_id = "r-greeting-seq"
+        record = manus_ws.RunRecord(
+            run_id=run_id,
+            session_id="s-greeting-seq",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "你好"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[run_id] = record
+        await manus_ws._publish_event(run_id, "run.accepted", {"message": "accepted"})
+        await manus_ws._publish_event(
+            run_id,
+            "assistant.greeting.delta",
+            {"delta": "已收到", "text": "已收到"},
+        )
+        await manus_ws._publish_event(
+            run_id,
+            "plan.created",
+            {"goal": "test", "status": "running", "steps": []},
+        )
+        return record
+
+    record = asyncio.run(_case())
+    assert record.seq == 3
+    assert record.reducer_state is not None
+    assert int(record.reducer_state.last_seq) == 3
+    assert record.reducer_state.status.value == "planning"
+    assert [item["type"] for item in record.history] == [
+        "run.accepted",
+        "assistant.greeting.delta",
+        "plan.created",
+    ]
+    assert len(persisted) == 3
+
+
 def test_find_active_run_ignores_cancel_requested_record() -> None:
     async def _case() -> str | None:
         manus_ws._RUNS_LOCK = asyncio.Lock()
@@ -217,3 +269,43 @@ def test_find_active_run_returns_non_terminal_non_cancelled() -> None:
 
     busy = asyncio.run(_case())
     assert busy == "r-active"
+
+
+def test_stream_reassurance_greeting_emits_incremental_events(monkeypatch) -> None:
+    async def _fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        manus_ws,
+        "build_reassurance_greeting_for_frontend",
+        lambda user_request, session_id=None: f"已收到您的需求，正在处理：{user_request}",
+    )
+    monkeypatch.setattr(manus_ws.asyncio, "sleep", _fast_sleep)
+
+    async def _case() -> manus_ws.RunRecord:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        record = manus_ws.RunRecord(
+            run_id="r-greeting",
+            session_id="s-greeting",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "写一份白皮书"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[record.run_id] = record
+        await manus_ws._publish_event(record.run_id, "run.accepted", {"message": "accepted"})
+        await manus_ws._stream_reassurance_greeting(record)
+        return record
+
+    record = asyncio.run(_case())
+    event_types = [item["type"] for item in record.history]
+    assert event_types[0] == "run.accepted"
+    assert manus_ws._GREETING_STREAM_EVENT in event_types
+    assert event_types[-1] == manus_ws._GREETING_COMPLETED_EVENT
+
+    delta_events = [item for item in record.history if item["type"] == manus_ws._GREETING_STREAM_EVENT]
+    assert len(delta_events) >= 2
+    assert delta_events[0]["payload"]["text"] != delta_events[-1]["payload"]["text"]
+    assert delta_events[-1]["payload"]["text"] == "已收到您的需求，正在处理：写一份白皮书"
+    assert record.history[-1]["payload"]["text"] == "已收到您的需求，正在处理：写一份白皮书"

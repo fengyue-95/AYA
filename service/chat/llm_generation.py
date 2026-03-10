@@ -14,7 +14,10 @@ from typing import Any, Tuple
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from llm.frontend_answer_summarizer import summarize_answer_for_frontend
+from llm.frontend_answer_summarizer import (
+    build_reassurance_greeting,
+    summarize_answer_for_frontend,
+)
 from service.common.langchain_tool_loader import summarize_langchain_tools
 from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import (
@@ -322,6 +325,14 @@ def _execute_tool_call(
 def polish_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
     """前端回答润色：委托给 llm/frontend_answer_summarizer.py。"""
     return summarize_answer_for_frontend(answer=answer, session_id=session_id)
+
+
+def build_reassurance_greeting_for_frontend(
+    user_request: str,
+    session_id: str | None = None,
+) -> str:
+    """前端首条确认反馈：委托给 llm/frontend_answer_summarizer.py。"""
+    return build_reassurance_greeting(user_request=user_request, session_id=session_id)
 
 
 def generate_answer(system_prompt: str, user_prompt: str, session_id: str | None = None) -> str:

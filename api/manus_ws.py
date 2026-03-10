@@ -22,6 +22,7 @@ from api.manus_run_store import (
 )
 from manus.state_machine import reduce_raw_event
 from service.chat.chat import SessionBusyError, handle_chat
+from service.chat.llm_generation import build_reassurance_greeting_for_frontend
 from service.task_steps import (
     get_task_plan_by_session_task,
     sync_task_steps_from_run_state,
@@ -34,6 +35,10 @@ _RUN_HISTORY_LIMIT = 4000
 _RUN_RETAIN_SECONDS = 600
 _RUN_CACHE_LIMIT = 128
 _TERMINAL_EVENTS = {"run.completed", "run.error", "run.paused"}
+_GREETING_STREAM_EVENT = "assistant.greeting.delta"
+_GREETING_COMPLETED_EVENT = "assistant.greeting.completed"
+_GREETING_STREAM_CHUNK_SIZE = 8
+_GREETING_STREAM_DELAY_SECONDS = 0.03
 
 
 @dataclass
@@ -58,6 +63,7 @@ class RunRecord:
     reducer_state: RunState | None = None
     cancel_event: Event = field(default_factory=Event)
     pause_event: Event = field(default_factory=Event)
+    start_gate: asyncio.Event = field(default_factory=asyncio.Event)
     worker_task: asyncio.Task | None = None
     terminal_emitted: bool = False
     resume_from_task_id: str = ""
@@ -153,6 +159,63 @@ def _to_jsonable_messages(messages: list[dict[str, str]]) -> list[dict[str, str]
             continue
         normalized.append({"role": role, "content": content})
     return normalized
+
+
+def _latest_user_message_content(messages: list[dict[str, str]]) -> str:
+    for item in reversed(list(messages or [])):
+        role = str((item or {}).get("role") or "").strip().lower()
+        content = str((item or {}).get("content") or "").strip()
+        if role == "user" and content:
+            return content
+    return ""
+
+
+def _split_text_for_streaming(text: str, chunk_size: int = _GREETING_STREAM_CHUNK_SIZE) -> list[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    size = max(1, int(chunk_size or _GREETING_STREAM_CHUNK_SIZE))
+    return [raw[index : index + size] for index in range(0, len(raw), size)]
+
+
+async def _stream_reassurance_greeting(record: RunRecord) -> None:
+    user_request = _latest_user_message_content(record.messages)
+    if not user_request:
+        return
+
+    greeting = (
+        await asyncio.to_thread(
+            build_reassurance_greeting_for_frontend,
+            user_request,
+            record.session_id,
+        )
+    ).strip()
+    if not greeting:
+        return
+
+    accumulated = ""
+    for chunk in _split_text_for_streaming(greeting):
+        if record.cancel_event.is_set() or record.pause_event.is_set():
+            break
+        accumulated += chunk
+        await _publish_event(
+            record.run_id,
+            _GREETING_STREAM_EVENT,
+            {
+                "delta": chunk,
+                "text": accumulated,
+            },
+        )
+        await asyncio.sleep(_GREETING_STREAM_DELAY_SECONDS)
+
+    if accumulated:
+        await _publish_event(
+            record.run_id,
+            _GREETING_COMPLETED_EVENT,
+            {
+                "text": accumulated,
+            },
+        )
 
 
 def _map_run_status_to_legacy(state: RunState) -> tuple[str, bool]:
@@ -469,6 +532,11 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
             record.seq = next_seq
             status_snapshot = record.status
             terminal_snapshot = record.terminal_emitted
+            if record.reducer_state is not None:
+                # 未纳入 reducer 的透传事件也要推进 last_seq，
+                # 否则后续 canonical 事件会因 seq gap 被 reducer 拒绝。
+                record.reducer_state.last_seq = record.seq
+                record.reducer_state.updated_at = ts
             if event_type in _TERMINAL_EVENTS:
                 terminal_snapshot = True
                 if event_type == "run.completed":
@@ -668,6 +736,23 @@ async def _build_run(
                 lambda: asyncio.create_task(_publish_event(run_id, event_type, safe_payload))
             )
 
+        await record.start_gate.wait()
+        if record.cancel_event.is_set():
+            return
+        if record.pause_event.is_set():
+            if not record.terminal_emitted:
+                await _publish_event(
+                    run_id,
+                    "run.paused",
+                    {
+                        "code": "PAUSED",
+                        "message": "paused by user",
+                        "can_continue": True,
+                        "resume_from_task_id": record.resume_from_task_id or None,
+                    },
+                )
+            return
+
         try:
             result = await asyncio.to_thread(
                 handle_chat,
@@ -786,6 +871,7 @@ async def ws_manus_run(ws: WebSocket) -> None:
     """支持 run.start / run.resume；连接内支持 run.pause / run.cancel。"""
     await ws.accept()
     run_id = ""
+    should_stream_reassurance = False
     queue: asyncio.Queue | None = None
     sender_task: asyncio.Task | None = None
     receiver_task: asyncio.Task | None = None
@@ -832,6 +918,7 @@ async def ws_manus_run(ws: WebSocket) -> None:
                 )
                 return
             run_id = record.run_id
+            should_stream_reassurance = True
             await _publish_event(
                 run_id,
                 "run.accepted",
@@ -952,6 +1039,17 @@ async def ws_manus_run(ws: WebSocket) -> None:
 
         sender_task = asyncio.create_task(_sender())
         receiver_task = asyncio.create_task(_receiver())
+        if should_stream_reassurance:
+            try:
+                await _stream_reassurance_greeting(record)
+            except Exception as exc:
+                logger.exception(
+                    "stream reassurance greeting failed: run_id=%s err=%s",
+                    run_id,
+                    exc,
+                )
+            finally:
+                record.start_gate.set()
         await sender_task
     except WebSocketDisconnect:
         return
@@ -993,6 +1091,11 @@ async def ws_manus_run(ws: WebSocket) -> None:
         except Exception:
             pass
     finally:
+        if run_id:
+            async with _RUNS_LOCK:
+                record = _RUNS.get(run_id)
+            if record is not None:
+                record.start_gate.set()
         if receiver_task is not None and not receiver_task.done():
             receiver_task.cancel()
         if sender_task is not None and not sender_task.done():

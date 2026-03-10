@@ -1,4 +1,4 @@
-"""前端回答总结器（独立小模型调用）。"""
+"""前端展示文本整理器（独立小模型调用）。"""
 from __future__ import annotations
 
 import os
@@ -14,6 +14,7 @@ from service.common.langfuse_integration import (
 )
 
 _MULTI_BLANK_LINES = re.compile(r"\n{3,}")
+_MULTI_WHITESPACE = re.compile(r"\s+")
 
 
 def _normalize_frontend_text(text: str) -> str:
@@ -38,6 +39,27 @@ def _extract_ai_content(message: Any) -> str:
                     chunks.append(part)
             return "\n".join(chunks).strip()
     return str(getattr(message, "content", "") or "").strip()
+
+
+def _single_line_text(text: str) -> str:
+    normalized = _normalize_frontend_text(text)
+    return _MULTI_WHITESPACE.sub(" ", normalized).strip()
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    raw = str(text or "")
+    if len(raw) <= max_chars:
+        return raw
+    return raw[: max(1, max_chars - 1)].rstrip() + "…"
+
+
+def _small_model_enabled() -> bool:
+    return os.getenv("CHAT_POLISH_ENABLED", "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def _read_required_str_env(name: str) -> str:
@@ -105,12 +127,7 @@ def summarize_answer_for_frontend(answer: str, session_id: str | None = None) ->
     if not raw:
         return ""
 
-    if os.getenv("CHAT_POLISH_ENABLED", "1").strip().lower() not in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
+    if not _small_model_enabled():
         return _normalize_frontend_text(raw)
 
     max_chars_raw = str(os.getenv("CHAT_POLISH_MAX_INPUT_CHARS", "8000") or "").strip()
@@ -134,3 +151,45 @@ def summarize_answer_for_frontend(answer: str, session_id: str | None = None) ->
         raise RuntimeError("前端回答总结器返回空结果")
     return _normalize_frontend_text(polished)
 
+
+def _build_reassurance_fallback(user_request: str) -> str:
+    topic = _truncate_text(_single_line_text(user_request), 56)
+    if topic:
+        return f"已收到您的需求，正在开始处理：{topic}"
+    return "已收到您的需求，正在开始处理。"
+
+
+def build_reassurance_greeting(user_request: str, session_id: str | None = None) -> str:
+    """生成首条确认反馈，失败时回退到稳定模板。"""
+    raw = _single_line_text(user_request)
+    fallback = _build_reassurance_fallback(raw)
+    if not raw:
+        return fallback
+
+    if not _small_model_enabled():
+        return fallback
+
+    try:
+        max_chars_raw = str(os.getenv("CHAT_POLISH_MAX_INPUT_CHARS", "8000") or "").strip()
+        max_chars = int(max_chars_raw) if max_chars_raw else 8000
+        raw_limited = raw[: max(200, max_chars)]
+        llm = _build_small_model(session_id=session_id)
+        prompt = (
+            "你是任务确认反馈润色器。请根据用户需求生成一句任务开始前展示给用户的确认反馈。\n"
+            "硬性要求：\n"
+            "1. 不偏离主题，不新增事实，不承诺未完成的结果；\n"
+            "2. 明确表达已收到需求并正在处理；\n"
+            "3. 只输出一句中文，不使用 Markdown、引号、标题或解释；\n"
+            "4. 保留核心任务，省略冗长细节；\n"
+            "5. 控制在 30 到 60 个字。\n\n"
+            f"用户需求：\n{raw_limited}"
+        )
+        message = _invoke_llm_with_session_config(llm, prompt, session_id)
+        polished = _single_line_text(_extract_ai_content(message)).strip("“”\"' ")
+        if not polished:
+            return fallback
+        if polished[-1] not in "。！？!?":
+            polished += "。"
+        return _truncate_text(polished, 72)
+    except Exception:
+        return fallback
