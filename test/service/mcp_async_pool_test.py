@@ -4,6 +4,9 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+import anyio
+from langchain_core.tools import StructuredTool
+
 from service.common.mcp_async_pool import MCPToolPool
 from service.common.mcp_policy import MCPToolPolicy
 from service.common.tool_runtime_events import bind_tool_event_context
@@ -102,6 +105,28 @@ class MCPAsyncPoolTest(unittest.TestCase):
         self.assertTrue(bool(request_payload.get("hitl_required")))
         self.assertEqual(response_payload.get("tool_source"), "mcp")
         self.assertEqual(response_payload.get("tool_server_id"), "server-1")
+
+    def test_wrap_sync_structured_tool_avoids_anyio_reentry(self) -> None:
+        pool = MCPToolPool(max_concurrency=1)
+
+        def _sync_handler(city: str) -> dict:
+            async def _inner() -> dict:
+                return {"city": city}
+
+            # 模拟 stdio MCP 同步 handler 内部的 anyio.run 行为
+            return anyio.run(_inner)
+
+        sync_tool = StructuredTool.from_function(
+            func=_sync_handler,
+            name="maps_weather",
+            description="weather",
+        )
+        wrapped = pool.wrap_tool(sync_tool, server_id="amap-maps", session_id="sess-1")
+
+        with patch.dict("os.environ", {"MCP_HITL_GATE_ENABLED": "0"}, clear=False):
+            result = wrapped.invoke({"city": "南京"})
+
+        self.assertIn("南京", result)
 
 
 if __name__ == "__main__":

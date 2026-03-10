@@ -91,7 +91,17 @@ class MCPToolPool:
             error_msg = None
             result: Any = None
             try:
-                result = await tool.ainvoke(args)
+                # 对仅提供同步 func 的 StructuredTool，ainvoke 可能在当前事件循环线程内
+                # 触发底层 anyio.run，导致 "Already running asyncio in this thread"。
+                # 这类工具改为线程池执行 invoke，避免事件循环重入。
+                if isinstance(tool, StructuredTool) and getattr(tool, "coroutine", None) is None:
+                    result = await anyio.to_thread.run_sync(tool.invoke, args)
+                elif hasattr(tool, "ainvoke"):
+                    result = await tool.ainvoke(args)
+                elif hasattr(tool, "invoke"):
+                    result = await anyio.to_thread.run_sync(tool.invoke, args)
+                else:
+                    raise RuntimeError(f"tool is not invokable: {getattr(tool, 'name', 'unknown')}")
             except Exception as exc:
                 error_msg = str(exc)
                 raise

@@ -309,3 +309,39 @@ def test_stream_reassurance_greeting_emits_incremental_events(monkeypatch) -> No
     assert delta_events[0]["payload"]["text"] != delta_events[-1]["payload"]["text"]
     assert delta_events[-1]["payload"]["text"] == "已收到您的需求，正在处理：写一份白皮书"
     assert record.history[-1]["payload"]["text"] == "已收到您的需求，正在处理：写一份白皮书"
+
+
+def test_stream_final_summary_emits_incremental_events(monkeypatch) -> None:
+    async def _fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(manus_ws, "persist_run_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(manus_ws.asyncio, "sleep", _fast_sleep)
+    final_text = "这是最终总结输出，并且还包含额外信息用于验证流式分片"
+
+    async def _case() -> tuple[manus_ws.RunRecord, str]:
+        manus_ws._RUNS_LOCK = asyncio.Lock()
+        record = manus_ws.RunRecord(
+            run_id="r-final-stream",
+            session_id="s-final-stream",
+            user_id=19950617,
+            messages=[{"role": "user", "content": "hello"}],
+        )
+        async with manus_ws._RUNS_LOCK:
+            manus_ws._RUNS.clear()
+            manus_ws._RUNS[record.run_id] = record
+        await manus_ws._publish_event(record.run_id, "run.accepted", {"message": "accepted"})
+        streamed = await manus_ws._stream_final_summary(record.run_id, final_text)
+        return record, streamed
+
+    record, streamed = asyncio.run(_case())
+    assert streamed == final_text
+    event_types = [item["type"] for item in record.history]
+    assert event_types[0] == "run.accepted"
+    assert manus_ws._FINAL_STREAM_EVENT in event_types
+    assert event_types[-1] == manus_ws._FINAL_COMPLETED_EVENT
+
+    delta_events = [item for item in record.history if item["type"] == manus_ws._FINAL_STREAM_EVENT]
+    assert len(delta_events) >= 2
+    assert delta_events[-1]["payload"]["text"] == final_text
+    assert record.history[-1]["payload"]["text"] == final_text

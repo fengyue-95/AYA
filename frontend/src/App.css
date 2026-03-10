@@ -1198,6 +1198,85 @@
   font-size: 12px;
 }
 
+.current-step-ops {
+  display: grid;
+  gap: 8px;
+  border: 1px solid rgba(22, 22, 22, 0.08);
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 10px;
+}
+
+.current-step-ops-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.current-step-tag {
+  border-radius: 999px;
+  border: 1px solid #cfd8ea;
+  background: #f4f7fd;
+  color: #5b6e93;
+  font-size: 11px;
+  padding: 2px 8px;
+  line-height: 1.4;
+}
+
+.current-step-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #263651;
+  flex: 1;
+  min-width: 160px;
+}
+
+.current-step-op-list {
+  display: grid;
+  gap: 8px;
+}
+
+.current-step-op-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d7dfed;
+  border-radius: 999px;
+  background: #f8faff;
+  padding: 8px 10px;
+}
+
+.current-step-op-main {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  color: #425778;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.current-step-op-main strong {
+  color: #2b4268;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.current-step-op-main span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.current-step-op-empty {
+  color: #7d8ea8;
+  font-size: 12px;
+}
+
 .error-text {
   color: #cf1322;
 }
@@ -1348,6 +1427,76 @@
   font-size: 12px;
   color: #8090ad;
   margin-bottom: 6px;
+}
+
+.greeting-step-text {
+  color: #566584;
+  font-size: 14px;
+  line-height: 1.55;
+  margin: -2px 0 4px 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.greeting-step-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.greeting-status-icon {
+  font-size: 16px;
+  font-weight: 700;
+  color: #4b5f86;
+}
+
+.greeting-task-name {
+  font-size: 17px;
+  font-weight: 700;
+  color: #2b3854;
+}
+
+.greeting-task-status {
+  font-size: 14px;
+  color: #5c6f96;
+}
+
+.greeting-step-toggle {
+  border: none;
+  background: transparent;
+  color: #4e6698;
+  font-size: 13px;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.greeting-step-toggle:hover {
+  color: #2f4d86;
+}
+
+.greeting-step-line {
+  padding-left: 2px;
+}
+
+.greeting-op-icon,
+.greeting-op-status-icon {
+  display: inline-block;
+  width: 1.1em;
+  text-align: center;
+  color: #607198;
+}
+
+.greeting-step-line + .greeting-step-line {
+  margin-top: 4px;
+}
+
+.step-status-icon {
+  font-size: 12px;
+  color: #657798;
+  width: 14px;
+  text-align: center;
 }
 
 .chat-file-list {

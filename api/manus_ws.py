@@ -39,6 +39,10 @@ _GREETING_STREAM_EVENT = "assistant.greeting.delta"
 _GREETING_COMPLETED_EVENT = "assistant.greeting.completed"
 _GREETING_STREAM_CHUNK_SIZE = 8
 _GREETING_STREAM_DELAY_SECONDS = 0.03
+_FINAL_STREAM_EVENT = "assistant.final.delta"
+_FINAL_COMPLETED_EVENT = "assistant.final.completed"
+_FINAL_STREAM_CHUNK_SIZE = 10
+_FINAL_STREAM_DELAY_SECONDS = 0.02
 
 
 @dataclass
@@ -216,6 +220,34 @@ async def _stream_reassurance_greeting(record: RunRecord) -> None:
                 "text": accumulated,
             },
         )
+
+
+async def _stream_final_summary(run_id: str, text: str) -> str:
+    final_text = str(text or "").strip()
+    if not final_text:
+        return ""
+
+    accumulated = ""
+    for chunk in _split_text_for_streaming(final_text, chunk_size=_FINAL_STREAM_CHUNK_SIZE):
+        accumulated += chunk
+        await _publish_event(
+            run_id,
+            _FINAL_STREAM_EVENT,
+            {
+                "delta": chunk,
+                "text": accumulated,
+            },
+        )
+        await asyncio.sleep(_FINAL_STREAM_DELAY_SECONDS)
+
+    await _publish_event(
+        run_id,
+        _FINAL_COMPLETED_EVENT,
+        {
+            "text": accumulated,
+        },
+    )
+    return accumulated
 
 
 def _map_run_status_to_legacy(state: RunState) -> tuple[str, bool]:
@@ -821,7 +853,12 @@ async def _build_run(
 
         final_text = assistant_reply or plan_final or plan_reason
         if final_text:
-            await _publish_event(run_id, "assistant.final", {"text": final_text})
+            streamed_final_text = await _stream_final_summary(run_id, final_text)
+            await _publish_event(
+                run_id,
+                "assistant.final",
+                {"text": streamed_final_text or final_text},
+            )
             if not record.terminal_emitted:
                 if plan_status.strip().lower() == "needs_user_input":
                     # 需要用户补充信息属于本轮未闭环，终态按 run.error 收口，
@@ -831,7 +868,7 @@ async def _build_run(
                         "run.error",
                         {
                             "code": "NEEDS_USER_INPUT",
-                            "message": plan_reason or final_text,
+                            "message": plan_reason or streamed_final_text or final_text,
                         },
                     )
                 else:
@@ -842,7 +879,7 @@ async def _build_run(
                             "status": plan_status,
                             "completed_steps": completed_steps,
                             "total_steps": total_steps,
-                            "final_answer": plan_final or final_text,
+                            "final_answer": plan_final or streamed_final_text or final_text,
                             "generated_files": [
                                 (
                                     item.model_dump()

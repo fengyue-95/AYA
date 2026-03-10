@@ -19,7 +19,7 @@ type ChatMessage = {
   content: string;
   generated_files?: GeneratedFileItem[];
   elapsed_seconds?: number;
-  message_kind?: "greeting";
+  message_kind?: "greeting" | "final_streaming";
   run_id?: string;
   stream_completed?: boolean;
 };
@@ -83,6 +83,14 @@ type ManusPlan = {
   failure_reason: string;
   final_answer: string;
   steps: ManusPlanStep[];
+};
+
+type PlanOperationItem = {
+  key: string;
+  status: string;
+  action: string;
+  detail: string;
+  tool_name: string;
 };
 
 type ChatResponse = {
@@ -355,6 +363,7 @@ const tavilySearchQuery = ref("");
 const tavilySearchAnswer = ref("");
 const tavilySearchError = ref("");
 const tavilySearchResults = ref<TavilySearchResultItem[]>([]);
+const greetingStepOpsExpanded = ref<Record<string, boolean>>({});
 const mcpServers = ref<MCPServerItem[]>([]);
 const mcpServersLoading = ref(false);
 const mcpServersError = ref("");
@@ -483,6 +492,212 @@ const latestReplanText = computed(() => {
     ? `重规划映射：${replaced} -> ${next}（原因：${reason}）`
     : `重规划映射：${replaced} -> ${next}`;
 });
+
+const latestGreetingMessageIndex = computed(() => {
+  const runId = String(activeRunId.value ?? "").trim();
+  if (runId) {
+    for (let idx = messages.value.length - 1; idx >= 0; idx -= 1) {
+      const msg = messages.value[idx];
+      if (
+        msg.role === "assistant" &&
+        msg.message_kind === "greeting" &&
+        String(msg.run_id ?? "").trim() === runId
+      ) {
+        return idx;
+      }
+    }
+  }
+  for (let idx = messages.value.length - 1; idx >= 0; idx -= 1) {
+    const msg = messages.value[idx];
+    if (msg.role === "assistant" && msg.message_kind === "greeting") {
+      return idx;
+    }
+  }
+  return -1;
+});
+
+const planAnchorMessageIndex = computed(() => {
+  if (!hasPlanPanel.value) {
+    return -1;
+  }
+  const greetingIndex = latestGreetingMessageIndex.value;
+  return greetingIndex >= 0 ? greetingIndex : -1;
+});
+
+const shouldRenderPlanAfterMessage = (index: number): boolean =>
+  planAnchorMessageIndex.value >= 0 && index === planAnchorMessageIndex.value;
+
+const buildFallbackGreeting = (userRequest: string): string => {
+  const cleaned = compactText(userRequest, 56);
+  if (!cleaned) {
+    return "已收到您的请求，正在处理中。";
+  }
+  return `已收到您的请求，正在处理：${cleaned}`;
+};
+
+const currentPlanStep = computed<ManusPlanStep | null>(() => {
+  const steps = manusPlan.value?.steps ?? [];
+  return (
+    steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "active")
+    || steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "pending")
+    || steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "failed")
+    || steps[0]
+    || null
+  );
+});
+
+const compactText = (value: unknown, maxLen = 72): string => {
+  const raw = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!raw) {
+    return "";
+  }
+  if (raw.length <= maxLen) {
+    return raw;
+  }
+  return `${raw.slice(0, Math.max(1, maxLen - 1)).trim()}…`;
+};
+
+const pickOperationDetail = (request: Record<string, unknown>): string => {
+  const keyOrder = [
+    "query",
+    "keyword",
+    "keywords",
+    "prompt",
+    "goal",
+    "objective",
+    "task",
+    "url",
+    "path",
+    "file_path",
+    "target",
+  ];
+  for (const key of keyOrder) {
+    const value = request[key];
+    if (typeof value === "string" && value.trim()) {
+      return compactText(value, 84);
+    }
+    if (Array.isArray(value) && value.length) {
+      const candidate = value
+        .map((item) => String(item ?? "").trim())
+        .filter(Boolean)
+        .join("，");
+      if (candidate) {
+        return compactText(candidate, 84);
+      }
+    }
+  }
+  return "";
+};
+
+const formatOperationAction = (toolName: string): string => {
+  const normalized = normalizeToolName(toolName);
+  if (normalized === TAVILY_SEARCH_TOOL_NAME) {
+    return "正在搜索网络";
+  }
+  if (normalized === "file_write") {
+    return "正在写入文件";
+  }
+  if (normalized === "file_read") {
+    return "正在读取文件";
+  }
+  if (normalized.startsWith("browser_session_")) {
+    return "正在执行浏览器操作";
+  }
+  if (normalized.startsWith("mcp_")) {
+    return "正在调用 MCP 工具";
+  }
+  if (normalized) {
+    return `正在执行 ${normalized}`;
+  }
+  return "正在执行操作";
+};
+
+const callStatus = (call: ManusCall): string => {
+  const response = call.response;
+  if (!response || typeof response !== "object" || Array.isArray(response) || !Object.keys(response).length) {
+    return "active";
+  }
+  const success = (response as Record<string, unknown>).success;
+  if (success === false) {
+    return "failed";
+  }
+  return "done";
+};
+
+const currentStepOperationItems = computed<PlanOperationItem[]>(() => {
+  const step = currentPlanStep.value;
+  if (!step) {
+    return [];
+  }
+  const calls = Array.isArray(step.calls) ? step.calls.slice(-4) : [];
+  return calls.map((call, index) => ({
+    key: `${step.step_id}-${call.call_id || index}-${call.round_index}`,
+    status: callStatus(call),
+    action: formatOperationAction(String(call.tool_name ?? "")),
+    detail: pickOperationDetail((call.request ?? {}) as Record<string, unknown>),
+    tool_name: String(call.tool_name ?? ""),
+  }));
+});
+
+const isGreetingStepOpsExpanded = (stepId: string): boolean => {
+  const key = String(stepId ?? "").trim();
+  if (!key) {
+    return true;
+  }
+  const stored = greetingStepOpsExpanded.value[key];
+  return stored === undefined ? true : Boolean(stored);
+};
+
+const toggleGreetingStepOps = (stepId: string) => {
+  const key = String(stepId ?? "").trim();
+  if (!key) {
+    return;
+  }
+  greetingStepOpsExpanded.value[key] = !isGreetingStepOpsExpanded(key);
+};
+
+const statusIcon = (status: string): string => {
+  const normalized = String(status ?? "").trim().toLowerCase();
+  if (["done", "completed"].includes(normalized)) {
+    return "✓";
+  }
+  if (["failed", "aborted"].includes(normalized)) {
+    return "✕";
+  }
+  if (["active", "running", "pending", "waiting_human"].includes(normalized)) {
+    return "◔";
+  }
+  if (normalized === "paused") {
+    return "⏸";
+  }
+  if (normalized === "needs_user_input") {
+    return "?";
+  }
+  return "•";
+};
+
+const operationIcon = (operation: PlanOperationItem): string => {
+  const normalizedTool = normalizeToolName(operation.tool_name);
+  if (normalizedTool === TAVILY_SEARCH_TOOL_NAME) {
+    return "⌕";
+  }
+  if (normalizedTool === "file_write") {
+    return "✎";
+  }
+  if (normalizedTool === "file_read") {
+    return "☰";
+  }
+  if (normalizedTool.startsWith("browser_session_")) {
+    return "◉";
+  }
+  if (normalizedTool.startsWith("mcp_")) {
+    return "◇";
+  }
+  if (normalizedTool) {
+    return "⚙";
+  }
+  return "•";
+};
 
 const statusLabel = (status: string) => {
   const mapping: Record<string, string> = {
@@ -1164,7 +1379,24 @@ const getCurrentElapsedSeconds = (): number | undefined => {
   return Math.max(0, elapsed);
 };
 
-const appendAssistantMessage = (content: string, elapsedSeconds?: number) => {
+const findRunAssistantMessageIndex = (runId: string): number => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId) {
+    return -1;
+  }
+  return messages.value.findIndex(
+    (msg) =>
+      msg.role === "assistant"
+      && msg.message_kind !== "greeting"
+      && String(msg.run_id ?? "").trim() === normalizedRunId,
+  );
+};
+
+const appendAssistantMessage = (
+  content: string,
+  elapsedSeconds?: number,
+  options: { runId?: string; messageKind?: ChatMessage["message_kind"] } = {},
+) => {
   const text = String(content ?? "").trim();
   if (!text) {
     return;
@@ -1173,6 +1405,13 @@ const appendAssistantMessage = (content: string, elapsedSeconds?: number) => {
     role: "assistant",
     content: text,
   };
+  const normalizedRunId = String(options.runId ?? "").trim();
+  if (normalizedRunId) {
+    message.run_id = normalizedRunId;
+  }
+  if (options.messageKind) {
+    message.message_kind = options.messageKind;
+  }
   const elapsed = elapsedSeconds ?? getCurrentElapsedSeconds();
   if (Number.isFinite(elapsed)) {
     message.elapsed_seconds = Number(elapsed);
@@ -1221,6 +1460,67 @@ const upsertGreetingAssistantMessage = (
   };
   messages.value[index] = nextMessage;
   messages.value = [...messages.value];
+};
+
+const upsertFinalStreamingAssistantMessage = (
+  runId: string,
+  content: string,
+  options: { appendDelta?: boolean; completed?: boolean } = {},
+) => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId) {
+    return;
+  }
+  const incoming = String(content ?? "");
+  if (!incoming && !options.completed) {
+    return;
+  }
+
+  const streamingIndex = messages.value.findIndex(
+    (msg) => msg.role === "assistant" && msg.message_kind === "final_streaming" && msg.run_id === normalizedRunId,
+  );
+  const index = streamingIndex >= 0 ? streamingIndex : findRunAssistantMessageIndex(normalizedRunId);
+  if (index < 0) {
+    if (!incoming) {
+      return;
+    }
+    const message: ChatMessage = {
+      role: "assistant",
+      content: incoming,
+      message_kind: "final_streaming",
+      run_id: normalizedRunId,
+      stream_completed: Boolean(options.completed),
+    };
+    const elapsed = getCurrentElapsedSeconds();
+    if (Number.isFinite(elapsed)) {
+      message.elapsed_seconds = Number(elapsed);
+    }
+    messages.value = [...messages.value, message];
+    return;
+  }
+
+  const current = messages.value[index];
+  const nextContent = options.appendDelta ? `${current.content}${incoming}` : incoming || current.content;
+  const nextMessage: ChatMessage = {
+    ...current,
+    content: nextContent,
+    message_kind:
+      current.message_kind && current.message_kind !== "greeting"
+        ? current.message_kind
+        : "final_streaming",
+    run_id: normalizedRunId,
+    stream_completed: Boolean(options.completed) || Boolean(current.stream_completed),
+  };
+  messages.value[index] = nextMessage;
+  messages.value = [...messages.value];
+};
+
+const hasFinalStreamingAssistantMessage = (runId: string): boolean => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId) {
+    return false;
+  }
+  return findRunAssistantMessageIndex(normalizedRunId) >= 0;
 };
 
 const isFilePanelTool = (name: unknown): boolean => {
@@ -1965,6 +2265,7 @@ const resetChatView = () => {
   manusPlan.value = null;
   planBackfilledFromHistory.value = false;
   expandedSteps.value = {};
+  greetingStepOpsExpanded.value = {};
   planPanelExpanded.value = true;
   taskInput.value = "";
   resetBrowserHitlPanel();
@@ -2416,6 +2717,25 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     lastReceivedSeq.value = Math.max(lastReceivedSeq.value, Number(envelope.seq));
   }
 
+  if (envelope.type === "run.accepted") {
+    const runId = String(envelope.run_id ?? "").trim();
+    const hasGreeting = messages.value.some(
+      (msg) =>
+        msg.role === "assistant"
+        && msg.message_kind === "greeting"
+        && String(msg.run_id ?? "").trim() === runId,
+    );
+    if (!hasGreeting) {
+      const latestUser = [...messages.value]
+        .reverse()
+        .find((item) => item.role === "user");
+      upsertGreetingAssistantMessage(runId, buildFallbackGreeting(String(latestUser?.content ?? "")), {
+        completed: false,
+      });
+    }
+    return;
+  }
+
   if (envelope.type === "plan.created") {
     const plan = normalizePlanFromPayload(payload);
     manusPlan.value = plan;
@@ -2608,6 +2928,24 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     return;
   }
 
+  if (envelope.type === "assistant.final.delta") {
+    const runId = String(envelope.run_id ?? "").trim();
+    const text = payload.text === undefined ? "" : String(payload.text);
+    const delta = payload.delta === undefined ? "" : String(payload.delta);
+    upsertFinalStreamingAssistantMessage(runId, text || delta, {
+      appendDelta: !text && !!delta,
+      completed: false,
+    });
+    return;
+  }
+
+  if (envelope.type === "assistant.final.completed") {
+    const runId = String(envelope.run_id ?? "").trim();
+    const text = payload.text === undefined ? "" : String(payload.text);
+    upsertFinalStreamingAssistantMessage(runId, text, { completed: true });
+    return;
+  }
+
   if (envelope.type === "step.updated") {
     const stepId = String(payload.step_id ?? "");
     if (!stepId) {
@@ -2649,9 +2987,14 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 
   if (envelope.type === "assistant.final") {
+    const runId = String(envelope.run_id ?? "").trim();
     const text = String(payload.text ?? "").trim();
     if (text) {
-      appendAssistantMessage(text);
+      if (hasFinalStreamingAssistantMessage(runId)) {
+        upsertFinalStreamingAssistantMessage(runId, text, { completed: true });
+      } else {
+        appendAssistantMessage(text, undefined, { runId });
+      }
       const plan = ensureManusPlan();
       plan.final_answer = text;
     }
@@ -3013,6 +3356,7 @@ const sendChat = async () => {
   manusPlan.value = null;
   planBackfilledFromHistory.value = false;
   expandedSteps.value = {};
+  greetingStepOpsExpanded.value = {};
   planPanelExpanded.value = true;
   startThinkingAnimation();
 
@@ -3187,11 +3531,19 @@ const continuePausedTask = async () => {
       thinkingElapsedSeconds,
       rightPanelVisible,
       hasPlanPanel,
+      planAnchorMessageIndex,
+      shouldRenderPlanAfterMessage,
       progressCurrent,
       progressTotal,
       progressHeadline,
       progressIcon,
       latestReplanText,
+      currentPlanStep,
+      currentStepOperationItems,
+      isGreetingStepOpsExpanded,
+      toggleGreetingStepOps,
+      statusIcon,
+      operationIcon,
       canContinueTask,
       canPreviewAsHtml,
       canPreviewAsMarkdown,

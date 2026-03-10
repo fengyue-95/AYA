@@ -13,19 +13,30 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BROWSER_HITL_NOVNC_URL=http://localhost:6080/vnc.html?autoconnect=true&resize=scale&view_only=0
 
 RUN set -eux; \
-    apt-get update; \
+    apt-get -o Acquire::Retries=5 update; \
     chrome_pkg="chromium"; \
     if ! apt-cache show chromium >/dev/null 2>&1; then \
       chrome_pkg="chromium-browser"; \
     fi; \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       "${chrome_pkg}" \
       fonts-liberation \
       fontconfig \
       novnc \
       websockify \
       x11vnc \
-      xvfb; \
+      xvfb \
+    || ( \
+      apt-get -o Acquire::Retries=5 update && \
+      apt-get -o Acquire::Retries=5 install -y --fix-missing --no-install-recommends \
+        "${chrome_pkg}" \
+        fonts-liberation \
+        fontconfig \
+        novnc \
+        websockify \
+        x11vnc \
+        xvfb \
+    ); \
     for pkg in fonts-noto-cjk fonts-wqy-microhei fonts-wqy-zenhei; do \
       if apt-cache show "${pkg}" >/dev/null 2>&1; then \
         apt-get install -y --no-install-recommends "${pkg}"; \
