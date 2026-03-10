@@ -236,6 +236,10 @@ def _canonical_type_and_payload(
                 "tool_name": str(data.get("tool_name") or ""),
                 "request": dict(data.get("request") or {}),
                 "round_index": data.get("round_index"),
+                "tool_source": str(data.get("tool_source") or ""),
+                "tool_server_id": str(data.get("tool_server_id") or ""),
+                "risk_level": str(data.get("risk_level") or ""),
+                "hitl_required": bool(data.get("hitl_required") or False),
             },
         )
     if event_type == "tool.response":
@@ -249,6 +253,10 @@ def _canonical_type_and_payload(
                 "round_index": data.get("round_index"),
                 "success": data.get("success"),
                 "duration_ms": data.get("duration_ms"),
+                "tool_source": str(data.get("tool_source") or ""),
+                "tool_server_id": str(data.get("tool_server_id") or ""),
+                "risk_level": str(data.get("risk_level") or ""),
+                "hitl_required": bool(data.get("hitl_required") or False),
             },
         )
     if event_type == "step.updated":

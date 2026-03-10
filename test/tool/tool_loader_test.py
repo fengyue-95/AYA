@@ -136,6 +136,57 @@ class ToolLoaderTest(unittest.TestCase):
                 tool_names = {tool.name for tool in tools}
                 self.assertIn("stdio_echo", tool_names)
 
+    def test_load_mcp_registry_resolve_env_placeholders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = {
+                "server_id": "env_mcp",
+                "transport": "stdio",
+                "command": "uv",
+                "args": ["run", "python", "-m", "demo"],
+                "env": {
+                    "API_KEY": "${TEST_MCP_API_KEY}",
+                },
+            }
+            (Path(tmpdir) / "env_mcp.json").write_text(json.dumps(config), encoding="utf-8")
+            with patch.dict("os.environ", {"TEST_MCP_API_KEY": "demo-key-123"}, clear=False):
+                registry = load_mcp_registry(base_dir=tmpdir)
+            self.assertIn("env_mcp", registry)
+            self.assertEqual(registry["env_mcp"].env.get("API_KEY"), "demo-key-123")
+
+    def test_load_mcp_registry_skip_disabled_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = {
+                "server_id": "disabled_mcp",
+                "transport": "stdio",
+                "command": "uv",
+                "args": ["run", "python", "-m", "demo"],
+                "enabled": False,
+            }
+            (Path(tmpdir) / "disabled_mcp.json").write_text(json.dumps(config), encoding="utf-8")
+            registry = load_mcp_registry(base_dir=tmpdir)
+            self.assertNotIn("disabled_mcp", registry)
+
+    def test_load_mcp_registry_parse_risk_and_hitl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = {
+                "server_id": "risk_mcp",
+                "name": "Risk MCP",
+                "description": "Risk description",
+                "transport": "stdio",
+                "command": "uv",
+                "args": ["run", "python", "-m", "demo"],
+                "risk_level": "high",
+                "hitl_required": True,
+            }
+            (Path(tmpdir) / "risk_mcp.json").write_text(json.dumps(config), encoding="utf-8")
+            registry = load_mcp_registry(base_dir=tmpdir)
+            self.assertIn("risk_mcp", registry)
+            server = registry["risk_mcp"]
+            self.assertEqual(server.name, "Risk MCP")
+            self.assertEqual(server.description, "Risk description")
+            self.assertEqual(server.risk_level, "high")
+            self.assertTrue(server.hitl_required)
+
     def test_build_toolset_12306_query_tickets(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             # 模拟 12306 MCP 配置（stdio）

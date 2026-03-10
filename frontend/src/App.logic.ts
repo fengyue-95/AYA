@@ -39,6 +39,10 @@ type ManusCall = {
   tool_name: string;
   request: Record<string, unknown>;
   response: Record<string, unknown>;
+  tool_source: string;
+  tool_server_id: string;
+  risk_level: string;
+  hitl_required: boolean;
 };
 
 type ManusPlanStep = {
@@ -108,6 +112,23 @@ type SessionCreateResponse = {
   user_id: number;
 };
 
+type MCPServerItem = {
+  server_id: string;
+  name: string;
+  description: string;
+  transport: string;
+  enabled: boolean;
+  risk_level: string;
+  hitl_required: boolean;
+  tools_declared_count: number;
+  tool_names: string[];
+};
+
+type MCPServerListResponse = {
+  total: number;
+  servers: MCPServerItem[];
+};
+
 type SessionMessageItem = {
   role: string;
   content: string;
@@ -136,6 +157,7 @@ type WsEnvelope = {
 type BrowserHitlAction = "pause_for_human" | "resume" | "stop";
 type FilePreviewTab = "preview" | "source";
 type RightPanelMode = "none" | "browser" | "file" | "search";
+type SettingsTab = "account" | "settings" | "mcp" | "skills";
 
 type TavilySearchResultItem = {
   title: string;
@@ -168,6 +190,124 @@ const normalizeToolName = (name: unknown): string => {
 const isBrowserHitlTool = (name: unknown): boolean => {
   const normalized = normalizeToolName(name);
   return normalized ? BROWSER_HITL_TOOLS.has(normalized) : false;
+};
+
+type MCPCallMeta = {
+  tool_source: string;
+  tool_server_id: string;
+  risk_level: string;
+  hitl_required: boolean;
+};
+
+const toObjectRecord = (value: unknown): Record<string, unknown> => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  return value as Record<string, unknown>;
+};
+
+const toBool = (value: unknown, defaultValue = false): boolean => {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (!raw) {
+    return defaultValue;
+  }
+  if (["1", "true", "yes", "on"].includes(raw)) {
+    return true;
+  }
+  if (["0", "false", "no", "off"].includes(raw)) {
+    return false;
+  }
+  return defaultValue;
+};
+
+const normalizeRiskLevel = (value: unknown): string => {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (raw === "high" || raw === "medium" || raw === "low") {
+    return raw;
+  }
+  return "";
+};
+
+const extractMcpMetaFromRecord = (row: Record<string, unknown>): Partial<MCPCallMeta> => {
+  const topSource = String(row.tool_source ?? row.source ?? "").trim().toLowerCase();
+  const topServerId = String(row.tool_server_id ?? row.server_id ?? "").trim();
+  const topRisk = normalizeRiskLevel(row.risk_level);
+  const topHitl = toBool(row.hitl_required, false);
+
+  const nested = toObjectRecord(row._tool_meta);
+  const nestedSource = String(nested.tool_source ?? nested.source ?? "").trim().toLowerCase();
+  const nestedServerId = String(nested.tool_server_id ?? nested.server_id ?? "").trim();
+  const nestedRisk = normalizeRiskLevel(nested.risk_level);
+  const nestedHitl = toBool(nested.hitl_required, false);
+
+  return {
+    tool_source: topSource || nestedSource || "",
+    tool_server_id: topServerId || nestedServerId || "",
+    risk_level: topRisk || nestedRisk || "",
+    hitl_required: topHitl || nestedHitl,
+  };
+};
+
+const resolveMcpCallMeta = (
+  payload: Record<string, unknown>,
+  request: Record<string, unknown> | null,
+  response: Record<string, unknown> | null,
+  current?: ManusCall | null,
+): MCPCallMeta => {
+  const payloadMeta = extractMcpMetaFromRecord(payload);
+  const requestMeta = extractMcpMetaFromRecord(request ?? {});
+  const responseMeta = extractMcpMetaFromRecord(response ?? {});
+  return {
+    tool_source: payloadMeta.tool_source
+      || requestMeta.tool_source
+      || responseMeta.tool_source
+      || String(current?.tool_source ?? "").trim().toLowerCase(),
+    tool_server_id: payloadMeta.tool_server_id
+      || requestMeta.tool_server_id
+      || responseMeta.tool_server_id
+      || String(current?.tool_server_id ?? "").trim(),
+    risk_level: payloadMeta.risk_level
+      || requestMeta.risk_level
+      || responseMeta.risk_level
+      || normalizeRiskLevel(current?.risk_level),
+    hitl_required: Boolean(
+      payloadMeta.hitl_required
+      || requestMeta.hitl_required
+      || responseMeta.hitl_required
+      || current?.hitl_required,
+    ),
+  };
+};
+
+const toMcpCallMetaFromRow = (row: Record<string, unknown>): MCPCallMeta => {
+  const request = toObjectRecord(row.request);
+  const response = toObjectRecord(row.response);
+  return resolveMcpCallMeta(row, request, response, null);
+};
+
+const isMcpCall = (call: ManusCall): boolean => {
+  const source = String(call.tool_source ?? "").trim().toLowerCase();
+  if (source === "mcp") {
+    return true;
+  }
+  return Boolean(String(call.tool_server_id ?? "").trim());
+};
+
+const formatRiskLabel = (riskLevel: string): string => {
+  const value = normalizeRiskLevel(riskLevel);
+  if (value === "high") {
+    return "高风险";
+  }
+  if (value === "medium") {
+    return "中风险";
+  }
+  if (value === "low") {
+    return "低风险";
+  }
+  return "";
 };
 
 const messages = ref<ChatMessage[]>([]);
@@ -212,6 +352,11 @@ const tavilySearchQuery = ref("");
 const tavilySearchAnswer = ref("");
 const tavilySearchError = ref("");
 const tavilySearchResults = ref<TavilySearchResultItem[]>([]);
+const mcpServers = ref<MCPServerItem[]>([]);
+const mcpServersLoading = ref(false);
+const mcpServersError = ref("");
+const settingsModalVisible = ref(false);
+const settingsActiveTab = ref<SettingsTab>("mcp");
 const runGeneratedFiles = ref<GeneratedFileItem[]>([]);
 const taskFilesModalVisible = ref(false);
 const taskFilesModalLoading = ref(false);
@@ -254,6 +399,16 @@ const thinkingElapsedSeconds = computed(() => {
 const rightPanelVisible = computed(
   () => browserHitlVisible.value || filePreviewVisible.value || tavilySearchVisible.value,
 );
+const mcpServerCount = computed(() => mcpServers.value.length);
+const settingsTabTitle = computed(() => {
+  const mapping: Record<SettingsTab, string> = {
+    account: "账户",
+    settings: "设置",
+    mcp: "MCP",
+    skills: "技能",
+  };
+  return mapping[settingsActiveTab.value] || "设置";
+});
 const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
 const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
 const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
@@ -1508,6 +1663,73 @@ const fetchBrowserHitlConfig = async () => {
   }
 };
 
+const fetchMcpServers = async () => {
+  mcpServersLoading.value = true;
+  mcpServersError.value = "";
+  try {
+    const resp = await fetch("/api/mcp/servers");
+    if (!resp.ok) {
+      throw new Error(`加载失败: ${resp.status}`);
+    }
+    const data = (await resp.json()) as MCPServerListResponse;
+    const rows = Array.isArray(data.servers) ? data.servers : [];
+    mcpServers.value = rows
+      .filter((item) => item && typeof item === "object")
+      .map((item) => ({
+        server_id: String(item.server_id ?? "").trim(),
+        name: String(item.name ?? "").trim(),
+        description: String(item.description ?? "").trim(),
+        transport: String(item.transport ?? "").trim().toLowerCase(),
+        enabled: Boolean(item.enabled ?? true),
+        risk_level: normalizeRiskLevel(item.risk_level),
+        hitl_required: Boolean(item.hitl_required ?? false),
+        tools_declared_count: Number(item.tools_declared_count ?? 0),
+        tool_names: Array.isArray(item.tool_names)
+          ? item.tool_names.map((name) => String(name ?? "").trim()).filter(Boolean)
+          : [],
+      }))
+      .filter((item) => Boolean(item.server_id));
+  } catch (err) {
+    mcpServers.value = [];
+    mcpServersError.value = String((err as Error)?.message || err || "加载失败");
+  } finally {
+    mcpServersLoading.value = false;
+  }
+};
+
+const openSettingsModal = async (tab: SettingsTab = "mcp") => {
+  settingsModalVisible.value = true;
+  settingsActiveTab.value = tab;
+  if (tab === "mcp" && !mcpServers.value.length && !mcpServersLoading.value) {
+    await fetchMcpServers();
+  }
+};
+
+const closeSettingsModal = () => {
+  settingsModalVisible.value = false;
+};
+
+const switchSettingsTab = async (tab: SettingsTab) => {
+  settingsActiveTab.value = tab;
+  if (tab === "mcp" && !mcpServers.value.length && !mcpServersLoading.value) {
+    await fetchMcpServers();
+  }
+};
+
+const summarizeMcpTools = (server: MCPServerItem): string => {
+  const toolNames = Array.isArray(server.tool_names)
+    ? server.tool_names.map((item) => String(item ?? "").trim()).filter(Boolean)
+    : [];
+  if (!toolNames.length) {
+    return "该服务未声明工具列表，请在 MCP 配置中补充 tools。";
+  }
+  const preview = toolNames.slice(0, 4).join("、");
+  if (toolNames.length <= 4) {
+    return `工具：${preview}`;
+  }
+  return `工具：${preview} 等 ${toolNames.length} 个`;
+};
+
 const refreshBrowserHitlStatus = async () => {
   const sessionId = browserHitlSessionId.value.trim();
   if (!sessionId) {
@@ -1981,6 +2203,7 @@ onMounted(async () => {
   window.addEventListener("keydown", onGlobalShortcutKeydown);
   currentUserId.value = DEFAULT_USER_ID;
   await fetchBrowserHitlConfig();
+  await fetchMcpServers();
   await createSession();
 });
 
@@ -2114,6 +2337,7 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
         last_error: String(row.last_error ?? ""),
         calls: rawCalls.map((rawCall, callIndex) => {
           const call = (rawCall ?? {}) as Record<string, unknown>;
+          const mcpMeta = toMcpCallMetaFromRow(call);
           return {
             call_id: String(
               call.call_id ??
@@ -2124,6 +2348,10 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
             tool_name: String(call.tool_name ?? ""),
             request: (call.request ?? {}) as Record<string, unknown>,
             response: (call.response ?? {}) as Record<string, unknown>,
+            tool_source: mcpMeta.tool_source,
+            tool_server_id: mcpMeta.tool_server_id,
+            risk_level: mcpMeta.risk_level,
+            hitl_required: mcpMeta.hitl_required,
           };
         }),
       };
@@ -2176,26 +2404,34 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       existing.method = "tool.call";
       existing.tool_name = String(payload.tool_name ?? existing.tool_name ?? "");
       existing.round_index = Number(payload.round_index ?? existing.round_index ?? 0);
-      existing.request = (payload.request ?? existing.request ?? {}) as Record<string, unknown>;
+      const requestPayload = (payload.request ?? existing.request ?? {}) as Record<string, unknown>;
+      existing.request = requestPayload;
+      const mcpMeta = resolveMcpCallMeta(payload, requestPayload, null, existing);
+      existing.tool_source = mcpMeta.tool_source;
+      existing.tool_server_id = mcpMeta.tool_server_id;
+      existing.risk_level = mcpMeta.risk_level;
+      existing.hitl_required = mcpMeta.hitl_required;
       const currentToolName = String(payload.tool_name ?? existing.tool_name ?? "");
       if (isBrowserHitlTool(currentToolName)) {
         ensureBrowserHitlVisible();
       }
       if (normalizeToolName(currentToolName) === TAVILY_SEARCH_TOOL_NAME) {
-        applyTavilySearchRequest((payload.request ?? existing.request ?? {}) as Record<string, unknown>);
+        applyTavilySearchRequest(requestPayload);
       } else if (isFilePanelTool(currentToolName)) {
-        applyFileWriteRequest((payload.request ?? existing.request ?? {}) as Record<string, unknown>);
+        applyFileWriteRequest(requestPayload);
       }
       return;
     }
     const requestedToolName = String(payload.tool_name ?? "");
+    const requestPayload = (payload.request ?? {}) as Record<string, unknown>;
+    const mcpMeta = resolveMcpCallMeta(payload, requestPayload, null, null);
     if (isBrowserHitlTool(requestedToolName)) {
       ensureBrowserHitlVisible();
     }
     if (normalizeToolName(requestedToolName) === TAVILY_SEARCH_TOOL_NAME) {
-      applyTavilySearchRequest((payload.request ?? {}) as Record<string, unknown>);
+      applyTavilySearchRequest(requestPayload);
     } else if (isFilePanelTool(requestedToolName)) {
-      applyFileWriteRequest((payload.request ?? {}) as Record<string, unknown>);
+      applyFileWriteRequest(requestPayload);
     }
     step.calls = [
       ...step.calls,
@@ -2204,8 +2440,12 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
         round_index: Number(payload.round_index ?? 0),
         method: "tool.call",
         tool_name: String(payload.tool_name ?? ""),
-        request: (payload.request ?? {}) as Record<string, unknown>,
+        request: requestPayload,
         response: {},
+        tool_source: mcpMeta.tool_source,
+        tool_server_id: mcpMeta.tool_server_id,
+        risk_level: mcpMeta.risk_level,
+        hitl_required: mcpMeta.hitl_required,
       },
     ];
     return;
@@ -2226,33 +2466,44 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
         isEmptyObject(item.response),
     );
     const target = matchedById ?? matchedByFallback;
+    const responseBody = (payload.response ?? {}) as Record<string, unknown>;
     const responsePayload = {
       success: payload.success ?? false,
       duration_ms: payload.duration_ms ?? 0,
-      response: payload.response ?? {},
+      response: responseBody,
     } as Record<string, unknown>;
     const toolName = String(payload.tool_name ?? "");
+    const mcpMeta = resolveMcpCallMeta(
+      payload,
+      (target?.request ?? null) as Record<string, unknown> | null,
+      responseBody,
+      target,
+    );
     if (normalizeToolName(toolName) === TAVILY_SEARCH_TOOL_NAME) {
       applyTavilySearchResponse(
         payload.success,
-        (payload.response ?? {}) as Record<string, unknown>,
+        responseBody,
         (target?.request ?? null) as Record<string, unknown> | null,
       );
     } else if (isFilePanelTool(toolName)) {
       applyFileWriteResponse(
         toolName,
         payload.success,
-        (payload.response ?? {}) as Record<string, unknown>,
+        responseBody,
         (target?.request ?? null) as Record<string, unknown> | null,
       );
     }
     applyBrowserHitlToolResponse(
       toolName,
-      (responsePayload.response ?? {}) as Record<string, unknown>,
+      responseBody,
     );
     if (target) {
       target.method = "tool.call";
       target.response = responsePayload;
+      target.tool_source = mcpMeta.tool_source;
+      target.tool_server_id = mcpMeta.tool_server_id;
+      target.risk_level = mcpMeta.risk_level;
+      target.hitl_required = mcpMeta.hitl_required;
       return;
     }
     step.calls = [
@@ -2264,6 +2515,10 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
         tool_name: String(payload.tool_name ?? ""),
         request: {},
         response: responsePayload,
+        tool_source: mcpMeta.tool_source,
+        tool_server_id: mcpMeta.tool_server_id,
+        risk_level: mcpMeta.risk_level,
+        hitl_required: mcpMeta.hitl_required,
       },
     ];
     return;
@@ -2840,6 +3095,13 @@ const continuePausedTask = async () => {
       taskTotal,
       taskListScrolling,
       taskSectionCollapsed,
+      mcpServers,
+      mcpServersLoading,
+      mcpServersError,
+      mcpServerCount,
+      settingsModalVisible,
+      settingsActiveTab,
+      settingsTabTitle,
       rightPanelMode,
       filePreviewPath,
       filePreviewStatus,
@@ -2874,6 +3136,9 @@ const continuePausedTask = async () => {
       formatTaskClock,
       taskPreviewText,
       formatJson,
+      isMcpCall,
+      formatRiskLabel,
+      summarizeMcpTools,
       formatTavilyScore,
       formatTavilyPublishedDate,
       inferFileKind,
@@ -2885,6 +3150,9 @@ const continuePausedTask = async () => {
       deleteTaskSession,
       onTaskListScroll,
       toggleTaskSection,
+      openSettingsModal,
+      closeSettingsModal,
+      switchSettingsTab,
       onSendButtonClick,
       continuePausedTask,
       openGeneratedFile,

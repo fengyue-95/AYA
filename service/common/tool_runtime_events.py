@@ -63,7 +63,12 @@ def bind_tool_event_context(
         _CTX.reset(token)
 
 
-def emit_tool_request(tool_name: str, request: dict[str, Any]) -> str:
+def emit_tool_request(
+    tool_name: str,
+    request: dict[str, Any],
+    *,
+    event_meta: dict[str, Any] | None = None,
+) -> str:
     """Emit nested tool.request event if context exists; returns call_id."""
     ctx = _CTX.get()
     if ctx is None:
@@ -78,6 +83,7 @@ def emit_tool_request(tool_name: str, request: dict[str, Any]) -> str:
                 "round_index": ctx.round_index,
                 "tool_name": str(tool_name or ""),
                 "request": dict(request or {}),
+                **dict(event_meta or {}),
             },
         )
     except Exception:
@@ -92,6 +98,7 @@ def emit_tool_response(
     success: bool,
     duration_ms: int,
     response: dict[str, Any],
+    event_meta: dict[str, Any] | None = None,
 ) -> None:
     """Emit nested tool.response event if context exists."""
     ctx = _CTX.get()
@@ -108,6 +115,7 @@ def emit_tool_response(
                 "success": bool(success),
                 "duration_ms": int(duration_ms),
                 "response": dict(response or {}),
+                **dict(event_meta or {}),
             },
         )
     except Exception:

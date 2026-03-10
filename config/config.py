@@ -1,10 +1,10 @@
-import json
 import threading
 import tomllib
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+from service.common.mcp_registry import load_mcp_registry as load_tool_mcp_registry
 
 
 def get_project_root() -> Path:
@@ -147,26 +147,19 @@ class MCPSettings(BaseModel):
 
     @classmethod
     def load_server_config(cls) -> Dict[str, MCPServerConfig]:
-        """Load MCP server configuration from JSON file"""
-        config_path = PROJECT_ROOT / "config" / "mcp.json"
-
+        """从 tool/mcp/*.json 读取 MCP 服务配置。"""
         try:
-            config_file = config_path if config_path.exists() else None
-            if not config_file:
-                return {}
-
-            with config_file.open() as f:
-                data = json.load(f)
-                servers = {}
-
-                for server_id, server_config in data.get("mcpServers", {}).items():
-                    servers[server_id] = MCPServerConfig(
-                        type=server_config["type"],
-                        url=server_config.get("url"),
-                        command=server_config.get("command"),
-                        args=server_config.get("args", []),
-                    )
-                return servers
+            # 统一复用 MCP 注册中心，避免出现多套配置源。
+            registry = load_tool_mcp_registry()
+            servers: dict[str, MCPServerConfig] = {}
+            for server_id, server in registry.items():
+                servers[server_id] = MCPServerConfig(
+                    type=server.transport,
+                    url=server.base_url,
+                    command=server.command,
+                    args=list(server.args or []),
+                )
+            return servers
         except Exception as e:
             raise ValueError(f"Failed to load MCP server config: {e}")
 

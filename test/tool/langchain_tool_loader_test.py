@@ -42,7 +42,7 @@ class LangChainToolLoaderTest(unittest.TestCase):
             self.assertEqual(result["stdio_mcp"]["transport"], "stdio")
             self.assertEqual(result["stdio_mcp"]["command"], "npx")
 
-    def test_build_mcp_server_config_http_to_sse(self) -> None:
+    def test_build_mcp_server_config_http_transport(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             config = {
                 "server_id": "sse_mcp",
@@ -54,7 +54,7 @@ class LangChainToolLoaderTest(unittest.TestCase):
 
             result = build_mcp_server_config(["sse_mcp"], mcp_dir=tmpdir)
             self.assertIn("sse_mcp", result)
-            self.assertEqual(result["sse_mcp"]["transport"], "sse")
+            self.assertEqual(result["sse_mcp"]["transport"], "http")
             self.assertEqual(result["sse_mcp"]["url"], "http://localhost:8888/sse")
 
     def test_build_langchain_toolset_local_only(self) -> None:

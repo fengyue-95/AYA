@@ -18,6 +18,12 @@ from langchain_core.tools import StructuredTool
 
 from service.common.async_portal import get_portal
 from service.common.langfuse_integration import log_tool_call
+from service.common.mcp_policy import (
+    MCPToolPolicy,
+    PolicyDecision,
+    evaluate_mcp_tool_policy,
+)
+from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
 
 def _coerce_tool_result_text(result: Any) -> str:
@@ -106,25 +112,124 @@ class MCPToolPool:
         portal = get_portal()
         return portal.call(self._call_async, tool, server_id, session_id, args)
 
+    @staticmethod
+    def _deny_by_policy(decision: PolicyDecision, policy: MCPToolPolicy) -> None:
+        """将策略拒绝转为统一异常，便于上层识别与审计。"""
+        raise PermissionError(
+            (
+                f"{decision.reason_code}: {decision.message}; "
+                f"server={policy.server_id} tool={policy.tool_name} "
+                f"risk={policy.risk_level} hitl_required={policy.hitl_required}"
+            )
+        )
+
     def wrap_tool(
         self,
         tool: Any,
         *,
         server_id: str,
         session_id: str | None = None,
+        policy: MCPToolPolicy | None = None,
     ) -> StructuredTool:
         """将 MCP Tool 包装为带池化能力的 StructuredTool。"""
         name = getattr(tool, "name", "mcp_tool")
         description = getattr(tool, "description", "") or ""
         args_schema = getattr(tool, "args_schema", None)
+        effective_policy = policy or MCPToolPolicy(server_id=server_id, tool_name=str(name))
+        mcp_meta = {
+            "tool_source": "mcp",
+            "tool_server_id": server_id,
+            "risk_level": str(effective_policy.risk_level or "low"),
+            "hitl_required": bool(effective_policy.hitl_required),
+        }
 
         def _sync_call(**kwargs: Any) -> Any:
-            raw = self.call(tool, server_id, session_id, kwargs)
-            return _coerce_tool_result_text(raw)
+            started = time.perf_counter()
+            call_id = emit_tool_request(
+                str(name),
+                {
+                    "tool_args": dict(kwargs or {}),
+                    "_tool_meta": dict(mcp_meta),
+                },
+                event_meta=mcp_meta,
+            )
+            try:
+                decision = evaluate_mcp_tool_policy(effective_policy)
+                if not decision.allowed:
+                    self._deny_by_policy(decision, effective_policy)
+                raw = self.call(tool, server_id, session_id, kwargs)
+                text = _coerce_tool_result_text(raw)
+                emit_tool_response(
+                    call_id=call_id,
+                    tool_name=str(name),
+                    success=True,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    response={
+                        "output": text,
+                        "_tool_meta": dict(mcp_meta),
+                    },
+                    event_meta=mcp_meta,
+                )
+                return text
+            except Exception as exc:
+                emit_tool_response(
+                    call_id=call_id,
+                    tool_name=str(name),
+                    success=False,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    response={
+                        "output": "",
+                        "error_type": exc.__class__.__name__,
+                        "error_message": str(exc),
+                        "_tool_meta": dict(mcp_meta),
+                    },
+                    event_meta=mcp_meta,
+                )
+                raise
 
         async def _async_call(**kwargs: Any) -> Any:
-            raw = await self._call_async(tool, server_id, session_id, kwargs)
-            return _coerce_tool_result_text(raw)
+            started = time.perf_counter()
+            call_id = emit_tool_request(
+                str(name),
+                {
+                    "tool_args": dict(kwargs or {}),
+                    "_tool_meta": dict(mcp_meta),
+                },
+                event_meta=mcp_meta,
+            )
+            try:
+                decision = evaluate_mcp_tool_policy(effective_policy)
+                if not decision.allowed:
+                    self._deny_by_policy(decision, effective_policy)
+                raw = await self._call_async(tool, server_id, session_id, kwargs)
+                text = _coerce_tool_result_text(raw)
+                emit_tool_response(
+                    call_id=call_id,
+                    tool_name=str(name),
+                    success=True,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    response={
+                        "output": text,
+                        "_tool_meta": dict(mcp_meta),
+                    },
+                    event_meta=mcp_meta,
+                )
+                return text
+            except Exception as exc:
+                emit_tool_response(
+                    call_id=call_id,
+                    tool_name=str(name),
+                    success=False,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    response={
+                        "output": "",
+                        "error_type": exc.__class__.__name__,
+                        "error_message": str(exc),
+                        "_tool_meta": dict(mcp_meta),
+                    },
+                    event_meta=mcp_meta,
+                )
+                raise
 
         wrapped = StructuredTool.from_function(
             func=_sync_call,
@@ -140,6 +245,8 @@ class MCPToolPool:
             wrapped.metadata = {}
         wrapped.metadata.setdefault("source", "mcp")
         wrapped.metadata.setdefault("server_id", server_id)
+        wrapped.metadata.setdefault("risk_level", effective_policy.risk_level)
+        wrapped.metadata.setdefault("hitl_required", effective_policy.hitl_required)
         return wrapped
 
 

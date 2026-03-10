@@ -1,10 +1,10 @@
 {
   "server_id": "12306",
-  "transport": "stdio",
-  "command": "uv",
-  "args": ["run", "python", "-m", "mcp_12306.cli"],
-  "cwd": "/Users/fengyue/PycharmProjects/remote_mcp_server/mcp-server-12306",
+  "name": "12306服务",
+  "description": "服务器提供一个简单的API接口，允许用户搜索12306的车票。",
+  "transport": "http",
+  "base_url": "${MCP_12306_BASE_URL}",
   "timeout": 15,
   "tools": [],
-  "comment": "12306 MCP（stdio），需在 cwd 目录下存在 mcp_12306.cli 模块。"
+  "comment": "12306 MCP（http）。推荐配合 docker-compose 中的 mcp_12306 服务使用。"
 }

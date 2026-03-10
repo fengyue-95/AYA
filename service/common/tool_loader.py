@@ -18,6 +18,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from service.common.mcp_registry import (
+    MCPServerConfig,
+    MCPToolConfig,
+    load_mcp_registry,
+    reset_mcp_registry_cache,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,33 +51,6 @@ class ToolSpec:
         }
 
 
-@dataclass(frozen=True)
-class MCPToolConfig:
-    """MCP 工具配置（来自 JSON）。"""
-
-    name: str
-    description: str
-    input_schema: dict[str, Any]
-    path: str | None = None
-    method: str = "POST"
-
-
-@dataclass(frozen=True)
-class MCPServerConfig:
-    """MCP 服务配置（来自 JSON）。"""
-
-    server_id: str
-    transport: str
-    base_url: str | None
-    headers: dict[str, str]
-    timeout: int
-    command: str | None
-    args: list[str]
-    env: dict[str, str]
-    cwd: str | None
-    tools: list[MCPToolConfig]
-
-
 # stdio 工具发现缓存：避免每次请求都重复拉起 MCP 进程
 _STDIO_TOOL_CACHE: dict[tuple[Any, ...], list[MCPToolConfig]] = {}
 _STDIO_TOOL_CACHE_LOCK = threading.Lock()
@@ -85,11 +64,6 @@ def _default_tool_root() -> Path:
 def _default_local_dir() -> Path:
     """本地工具目录。"""
     return _default_tool_root() / "local"
-
-
-def _default_mcp_dir() -> Path:
-    """MCP 服务配置目录。"""
-    return _default_tool_root() / "mcp"
 
 
 def _load_module_from_path(path: Path) -> Any:
@@ -164,69 +138,6 @@ def load_local_tool_registry(base_dir: str | None = None) -> dict[str, ToolSpec]
             if spec is None:
                 continue
             registry[spec.name] = spec
-    return registry
-
-
-@lru_cache(maxsize=1)
-def load_mcp_registry(base_dir: str | None = None) -> dict[str, MCPServerConfig]:
-    """扫描 MCP 配置并构建服务注册表。
-
-    支持两类 transport：
-    - http：必须提供 base_url
-    - stdio：必须提供 command
-    """
-    registry: dict[str, MCPServerConfig] = {}
-    mcp_dir = Path(base_dir) if base_dir else _default_mcp_dir()
-    if not mcp_dir.exists():
-        return registry
-
-    for item in mcp_dir.iterdir():
-        # 仅支持 JSON 配置
-        if item.suffix not in {".json"}:
-            continue
-        data = json.loads(item.read_text(encoding="utf-8"))
-        server_id = str(data.get("server_id") or item.stem)
-        transport = str(data.get("transport") or "http").strip().lower()
-        base_url = str(data.get("base_url") or "").strip() or None
-        command = str(data.get("command") or "").strip() or None
-        args = [str(arg) for arg in (data.get("args") or [])]
-        env = {str(k): str(v) for k, v in (data.get("env") or {}).items()}
-        cwd = str(data.get("cwd") or "").strip() or None
-        # 运行时校验：http 必须有 base_url；stdio 必须有 command
-        if transport == "http" and not base_url:
-            continue
-        if transport == "stdio" and not command:
-            continue
-        headers = {str(k): str(v) for k, v in (data.get("headers") or {}).items()}
-        timeout = int(data.get("timeout") or 15)
-        tools: list[MCPToolConfig] = []
-        for raw_tool in data.get("tools") or []:
-            if not isinstance(raw_tool, dict):
-                continue
-            name = raw_tool.get("name")
-            if not name:
-                continue
-            tools.append(
-                MCPToolConfig(
-                    name=str(name),
-                    description=str(raw_tool.get("description") or ""),
-                    input_schema=dict(raw_tool.get("input_schema") or {}),
-                    path=raw_tool.get("path"),
-                    method=str(raw_tool.get("method") or "POST"),
-                )
-            )
-        registry[server_id] = MCPServerConfig(
-            server_id=server_id,
-            transport=transport,
-            base_url=base_url,
-            headers=headers,
-            timeout=timeout,
-            command=command,
-            args=args,
-            env=env,
-            cwd=cwd,
-            tools=tools,
-        )
     return registry
 
 
@@ -487,6 +398,6 @@ def build_toolset(
 def reset_tool_caches() -> None:
     """清空缓存（测试或热加载时使用）。"""
     load_local_tool_registry.cache_clear()
-    load_mcp_registry.cache_clear()
+    reset_mcp_registry_cache()
     with _STDIO_TOOL_CACHE_LOCK:
         _STDIO_TOOL_CACHE.clear()

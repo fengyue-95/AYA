@@ -25,6 +25,7 @@ from pydantic import Field, create_model
 from langchain_core.tools import StructuredTool
 
 from service.common.mcp_async_pool import get_mcp_tool_pool
+from service.common.mcp_policy import MCPToolPolicy
 from service.common.tool_loader import MCPServerConfig, ToolSpec, load_local_tool_registry, load_mcp_registry
 from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
@@ -242,14 +243,9 @@ def _map_mcp_server(server: MCPServerConfig) -> dict[str, Any] | None:
     if server.transport in {"sse", "http"}:
         if not server.base_url:
             return None
-        if server.transport == "http":
-            # 旧配置兼容：HTTP 映射为 SSE
-            logger.warning(
-                "MCP transport=http 已映射为 sse: server_id=%s",
-                server.server_id,
-            )
         cfg: dict[str, Any] = {
-            "transport": "sse",
+            # `http` 对应 streamable-http，`sse` 对应传统 SSE。
+            "transport": server.transport,
             "url": server.base_url,
         }
         if server.headers:
@@ -337,7 +333,18 @@ def get_mcp_tools(
 
         wrapped_tools: list[Any] = []
         for tool in tools:
-            wrapped = pool.wrap_tool(tool, server_id=server_id, session_id=session_id)
+            policy = MCPToolPolicy(
+                server_id=server_id,
+                tool_name=str(getattr(tool, "name", "") or ""),
+                risk_level=str(server.risk_level or "low"),
+                hitl_required=bool(server.hitl_required),
+            )
+            wrapped = pool.wrap_tool(
+                tool,
+                server_id=server_id,
+                session_id=session_id,
+                policy=policy,
+            )
             wrapped_tools.append(wrapped)
         _store_cached_tools(cache_key, wrapped_tools)
         pooled_tools.extend(wrapped_tools)

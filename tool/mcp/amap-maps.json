@@ -4,9 +4,11 @@
   "command": "npx",
   "args": ["-y", "@amap/amap-maps-mcp-server"],
   "env": {
-    "AMAP_MAPS_API_KEY": "a59b7d12b4c4fed7e18fae2b835fd0ec"
+    "AMAP_MAPS_API_KEY": "${AMAP_MAPS_API_KEY}"
   },
   "timeout": 15,
   "tools": [],
-  "comment": "高德地图 MCP（stdio）。tools 为空时代表工具列表由服务端自描述。"
+  "comment": "高德地图 MCP（stdio）。tools 为空时代表工具列表由服务端自描述。",
+  "name":"高德地图",
+  "description": "高德地图是一个支持任何MCP协议客户端的服务器，允许用户轻松利用高德地图MCP服务器获取各种基于位置的服务。"
 }

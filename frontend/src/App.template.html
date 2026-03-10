@@ -78,6 +78,24 @@
         </div>
       </div>
 
+      <div class="sidebar-bottom-tools">
+        <button
+          type="button"
+          class="sidebar-tool-btn"
+          title="打开设置"
+          aria-label="打开设置"
+          @click="openSettingsModal('mcp')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 6h10M4 12h16M4 18h9" />
+            <circle cx="17" cy="6" r="2" />
+            <circle cx="9" cy="12" r="2" />
+            <circle cx="16" cy="18" r="2" />
+          </svg>
+          <span v-if="mcpServerCount > 0" class="sidebar-tool-badge">{{ mcpServerCount }}</span>
+        </button>
+      </div>
+
     </aside>
 
     <main class="main" :class="{ 'hitl-open': rightPanelVisible }">
@@ -295,6 +313,16 @@
                               <span>{{ call.method }}</span>
                               <span v-if="call.tool_name">工具: {{ call.tool_name }}</span>
                               <span>轮次: {{ call.round_index }}</span>
+                              <span v-if="isMcpCall(call)" class="call-badge mcp">MCP</span>
+                              <span v-if="call.tool_server_id" class="call-badge">{{ call.tool_server_id }}</span>
+                              <span
+                                v-if="call.risk_level"
+                                class="call-badge"
+                                :class="`risk-${call.risk_level}`"
+                              >
+                                {{ formatRiskLabel(call.risk_level) }}
+                              </span>
+                              <span v-if="call.hitl_required" class="call-badge hitl">HITL</span>
                             </div>
                             <div class="call-grid">
                               <div>
@@ -579,6 +607,105 @@
               下载全部文件（ZIP）
             </button>
           </div>
+        </div>
+      </div>
+
+      <div
+        v-if="settingsModalVisible"
+        class="settings-modal-overlay"
+        @click.self="closeSettingsModal"
+      >
+        <div class="settings-modal">
+          <aside class="settings-modal-side">
+            <div class="settings-modal-brand">AYA</div>
+            <button
+              type="button"
+              class="settings-nav-btn"
+              :class="{ active: settingsActiveTab === 'account' }"
+              @click="switchSettingsTab('account')"
+            >
+              账户
+            </button>
+            <button
+              type="button"
+              class="settings-nav-btn"
+              :class="{ active: settingsActiveTab === 'settings' }"
+              @click="switchSettingsTab('settings')"
+            >
+              设置
+            </button>
+            <button
+              type="button"
+              class="settings-nav-btn"
+              :class="{ active: settingsActiveTab === 'mcp' }"
+              @click="switchSettingsTab('mcp')"
+            >
+              MCP
+            </button>
+            <button
+              type="button"
+              class="settings-nav-btn"
+              :class="{ active: settingsActiveTab === 'skills' }"
+              @click="switchSettingsTab('skills')"
+            >
+              技能
+            </button>
+          </aside>
+
+          <section class="settings-modal-main">
+            <header class="settings-modal-head">
+              <h3>{{ settingsTabTitle }}</h3>
+              <button type="button" class="settings-modal-close" @click="closeSettingsModal">×</button>
+            </header>
+
+            <div class="settings-modal-body">
+              <template v-if="settingsActiveTab === 'mcp'">
+                <div class="settings-mcp-intro">
+                  <div class="settings-mcp-title">MCP 说明</div>
+                  <div>当前默认生效：系统已接入服务 + 你启用的自定义服务。</div>
+                </div>
+
+                <div v-if="mcpServersLoading" class="settings-placeholder">正在加载 MCP 服务...</div>
+                <div v-else-if="mcpServersError" class="settings-placeholder error">{{ mcpServersError }}</div>
+                <div v-else-if="!mcpServers.length" class="settings-placeholder">暂无已接入 MCP 服务</div>
+
+                <div v-else class="settings-mcp-grid">
+                  <div class="settings-mcp-card settings-mcp-card-add">
+                    <div class="settings-mcp-card-add-plus">+</div>
+                    <div class="settings-mcp-card-add-text">添加自定义 MCP 服务</div>
+                  </div>
+                  <article
+                    v-for="server in mcpServers"
+                    :key="`settings-${server.server_id}`"
+                    class="settings-mcp-card"
+                  >
+                    <div class="settings-mcp-card-head">
+                      <span class="settings-mcp-avatar">{{ (server.name || server.server_id).slice(0, 1).toUpperCase() }}</span>
+                      <div class="settings-mcp-head-main">
+                        <div class="settings-mcp-name">{{ server.name || server.server_id }}</div>
+                        <div class="settings-mcp-tags">
+                          <span class="call-badge mcp">{{ server.transport }}</span>
+                          <span
+                            v-if="server.risk_level"
+                            class="call-badge"
+                            :class="`risk-${server.risk_level}`"
+                          >
+                            {{ formatRiskLabel(server.risk_level) }}
+                          </span>
+                          <span v-if="server.hitl_required" class="call-badge hitl">HITL</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="settings-mcp-desc">{{ server.description || summarizeMcpTools(server) }}</div>
+                  </article>
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="settings-placeholder">该模块暂未开放，后续可扩展。</div>
+              </template>
+            </div>
+          </section>
         </div>
       </div>
 
