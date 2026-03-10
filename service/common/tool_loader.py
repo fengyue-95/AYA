@@ -191,6 +191,18 @@ def _build_mcp_handler(server: MCPServerConfig, tool: MCPToolConfig) -> Callable
     return _handler
 
 
+def build_mcp_tool_spec(server: MCPServerConfig, tool: MCPToolConfig) -> ToolSpec:
+    """将 MCP 工具声明转换为统一 ToolSpec。"""
+    return ToolSpec(
+        name=tool.name,
+        description=tool.description,
+        input_schema=tool.input_schema,
+        handler=_build_mcp_handler(server, tool),
+        source="mcp",
+        server_id=server.server_id,
+    )
+
+
 def _stdio_cache_key(server: MCPServerConfig) -> tuple[Any, ...]:
     """生成 stdio MCP 工具缓存 key（命令 + 参数 + 环境）。"""
     env_items = tuple(sorted((server.env or {}).items()))
@@ -381,16 +393,7 @@ def build_toolset(
             )
             continue
         for tool in resolved_tools:
-            tools.append(
-                ToolSpec(
-                    name=tool.name,
-                    description=tool.description,
-                    input_schema=tool.input_schema,
-                    handler=_build_mcp_handler(server, tool),
-                    source="mcp",
-                    server_id=server.server_id,
-                )
-            )
+            tools.append(build_mcp_tool_spec(server, tool))
 
     return tools
 

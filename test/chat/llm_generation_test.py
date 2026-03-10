@@ -4,6 +4,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from langchain_core.messages import AIMessage
+
 from service.chat import llm_generation
 
 
@@ -15,25 +17,11 @@ class LlmGenerationTest(unittest.TestCase):
         self.assertEqual(result, "")
 
     def test_generate_answer_with_client(self) -> None:
-        """有可用客户端时应返回模型输出文本。"""
-        class FakeMessage:
-            def __init__(self, content: str) -> None:
-                self.content = content
-
-        class FakeChoice:
-            def __init__(self, content: str) -> None:
-                self.message = FakeMessage(content)
-
-        class FakeResp:
-            def __init__(self, content: str) -> None:
-                self.choices = [FakeChoice(content)]
-
+        """有可用 LangChain chat model 时应返回模型输出文本。"""
         class FakeClient:
-            class chat:
-                class completions:
-                    @staticmethod
-                    def create(**_kwargs):
-                        return FakeResp("ok")
+            def invoke(self, messages, config=None):
+                _ = (messages, config)
+                return AIMessage(content="ok")
 
         with patch.object(
             llm_generation,

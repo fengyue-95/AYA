@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -16,6 +16,33 @@ if str(ROOT) not in sys.path:
 
 from service.chat import llm_generation
 from service.chat.llm_generation import generate_answer_with_tools
+
+
+class FakeBoundToolModel:
+    def __init__(self, responses=None, error_times: int = 0):
+        self._responses = list(responses or [])
+        self._error_times = error_times
+        self.bound_tools = None
+        self.calls: list[list[object]] = []
+
+    def bind_tools(self, tools):
+        self.bound_tools = list(tools)
+        return self
+
+    def invoke(self, messages, config=None):
+        _ = config
+        self.calls.append(list(messages))
+        if self._error_times > 0:
+            self._error_times -= 1
+            raise RuntimeError("transient llm error")
+        if not self._responses:
+            raise AssertionError("no fake response left")
+        next_item = self._responses.pop(0)
+        if isinstance(next_item, Exception):
+            raise next_item
+        if callable(next_item):
+            return next_item(list(messages))
+        return next_item
 
 
 class LLMGenerationTest(unittest.TestCase):
@@ -40,8 +67,7 @@ class LLMGenerationTest(unittest.TestCase):
             reply = generate_answer_with_tools("sys", "user", [])
             self.assertEqual(reply, "ok")
 
-    def test_generate_answer_with_tools_and_tool_available(self) -> None:
-        # 构造一个可调用工具
+    def test_generate_answer_with_tools_executes_tool_then_returns_final_answer(self) -> None:
         def echo(text: str) -> str:
             """echo"""
             return f"echo:{text}"
@@ -52,21 +78,136 @@ class LLMGenerationTest(unittest.TestCase):
             description="echo",
         )
 
-        # 模型直接返回最终回答（工具存在但不触发调用）
-        fake_llm = FakeMessagesListChatModel(responses=[AIMessage(content="done")])
+        def final_response(messages):
+            tool_messages = [item for item in messages if isinstance(item, ToolMessage)]
+            self.assertEqual(tool_messages[-1].content, "echo:hi")
+            self.assertEqual(tool_messages[-1].status, "success")
+            return AIMessage(content="done")
 
-        class FakeAgent:
-            def invoke(self, *_args, **_kwargs):
-                return {"messages": [AIMessage(content="done")]}
+        fake_llm = FakeBoundToolModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "echo", "args": {"text": "hi"}, "id": "call_1", "type": "tool_call"}],
+                ),
+                final_response,
+            ]
+        )
 
+        with patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build:
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            reply = generate_answer_with_tools("sys", "user", [tool])
+        self.assertEqual(reply, "done")
+        self.assertEqual([tool.name for tool in fake_llm.bound_tools], ["echo"])
+
+    def test_generate_answer_with_tools_retries_after_tool_error_feedback(self) -> None:
+        def flaky(text: str) -> str:
+            """flaky"""
+            if text == "bad":
+                raise ValueError("bad input")
+            return f"ok:{text}"
+
+        tool = StructuredTool.from_function(
+            func=flaky,
+            name="flaky",
+            description="flaky",
+        )
+
+        def retry_response(messages):
+            tool_messages = [item for item in messages if isinstance(item, ToolMessage)]
+            self.assertEqual(tool_messages[-1].status, "error")
+            self.assertIn("ValueError", tool_messages[-1].content)
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "flaky", "args": {"text": "good"}, "id": "call_2", "type": "tool_call"}],
+            )
+
+        def final_response(messages):
+            tool_messages = [item for item in messages if isinstance(item, ToolMessage)]
+            self.assertEqual(tool_messages[-1].status, "success")
+            self.assertEqual(tool_messages[-1].content, "ok:good")
+            return AIMessage(content="fixed")
+
+        fake_llm = FakeBoundToolModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "flaky", "args": {"text": "bad"}, "id": "call_1", "type": "tool_call"}],
+                ),
+                retry_response,
+                final_response,
+            ]
+        )
+
+        with patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build:
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            reply = generate_answer_with_tools("sys", "user", [tool], max_rounds=4)
+        self.assertEqual(reply, "fixed")
+
+    def test_generate_answer_with_tools_unknown_tool_name_feeds_back_error(self) -> None:
+        def final_response(messages):
+            tool_messages = [item for item in messages if isinstance(item, ToolMessage)]
+            self.assertEqual(tool_messages[-1].status, "error")
+            self.assertIn("not available", tool_messages[-1].content)
+            return AIMessage(content="fallback")
+
+        fake_llm = FakeBoundToolModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "missing_tool", "args": {"text": "hi"}, "id": "call_1", "type": "tool_call"}],
+                ),
+                final_response,
+            ]
+        )
+
+        with patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build:
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            reply = generate_answer_with_tools("sys", "user", [], max_rounds=3)
+        self.assertEqual(reply, "fallback")
+
+    def test_generate_answer_with_tools_invalid_tool_args_feeds_back_error(self) -> None:
+        def echo(text: str) -> str:
+            """echo"""
+            return f"echo:{text}"
+
+        tool = StructuredTool.from_function(
+            func=echo,
+            name="echo",
+            description="echo",
+        )
+
+        def final_response(messages):
+            tool_messages = [item for item in messages if isinstance(item, ToolMessage)]
+            self.assertEqual(tool_messages[-1].status, "error")
+            self.assertIn("ValidationError", tool_messages[-1].content)
+            return AIMessage(content="retry-done")
+
+        fake_llm = FakeBoundToolModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "echo", "args": {"wrong": "x"}, "id": "call_1", "type": "tool_call"}],
+                ),
+                final_response,
+            ]
+        )
+
+        with patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build:
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            reply = generate_answer_with_tools("sys", "user", [tool], max_rounds=3)
+        self.assertEqual(reply, "retry-done")
+
+    def test_generate_answer_with_tools_returns_empty_after_invoke_retry_exhaustion(self) -> None:
+        fake_llm = FakeBoundToolModel(error_times=3)
         with (
             patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build,
-            patch("service.chat.llm_generation.create_agent") as mock_agent,
+            patch.dict("os.environ", {"CHAT_LLM_INVOKE_MAX_RETRIES": "2"}, clear=False),
         ):
             mock_build.return_value = (fake_llm, "fake", 0.0, None)
-            mock_agent.return_value = FakeAgent()
-            reply = generate_answer_with_tools("sys", "user", [tool])
-            self.assertEqual(reply, "done")
+            reply = generate_answer_with_tools("sys", "user", [])
+        self.assertEqual(reply, "")
+        self.assertEqual(len(fake_llm.calls), 3)
 
     def test_polish_answer_forwards_to_summarizer(self) -> None:
         with patch("service.chat.llm_generation.summarize_answer_for_frontend") as mock_summary:

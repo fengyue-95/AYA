@@ -3,11 +3,11 @@
 职责：
 - 根据 prompt_templates.tools / prompt_templates.mcp_servers 生成 LangChain Tool 列表
 - 本地工具统一转换为 StructuredTool
-- MCP 工具通过 langchain-mcp-adapters 的 MultiServerMCPClient 拉取
+- MCP 工具优先读取静态 tools 配置；缺失时再通过 langchain-mcp-adapters 动态拉取
 
 注意：
 - 该模块仅负责“工具发现与封装”，不负责执行与业务编排
-- MCP 工具自描述拉取使用异步接口，外层提供同步封装
+- MCP 工具动态自描述拉取使用异步接口，外层提供同步封装
 """
 from __future__ import annotations
 
@@ -26,7 +26,13 @@ from langchain_core.tools import StructuredTool
 
 from service.common.mcp_async_pool import get_mcp_tool_pool
 from service.common.mcp_policy import MCPToolPolicy
-from service.common.tool_loader import MCPServerConfig, ToolSpec, load_local_tool_registry, load_mcp_registry
+from service.common.tool_loader import (
+    MCPServerConfig,
+    ToolSpec,
+    build_mcp_tool_spec,
+    load_local_tool_registry,
+    load_mcp_registry,
+)
 from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
 logger = logging.getLogger(__name__)
@@ -63,6 +69,22 @@ def _coerce_tool_result_text(result: Any) -> str:
 
 def _mcp_cache_key(server_id: str, server: MCPServerConfig) -> tuple[Any, ...]:
     """生成 MCP 工具缓存 key（服务配置变化后自动失效）。"""
+    try:
+        tool_signatures = tuple(
+            (
+                tool.name,
+                tool.description,
+                json.dumps(tool.input_schema or {}, ensure_ascii=False, sort_keys=True),
+                tool.path,
+                tool.method,
+            )
+            for tool in (server.tools or [])
+        )
+    except Exception:
+        tool_signatures = tuple(
+            (tool.name, tool.description, str(tool.input_schema), tool.path, tool.method)
+            for tool in (server.tools or [])
+        )
     return (
         server_id,
         server.transport,
@@ -71,6 +93,10 @@ def _mcp_cache_key(server_id: str, server: MCPServerConfig) -> tuple[Any, ...]:
         tuple(server.args or []),
         tuple(sorted((server.env or {}).items())),
         server.cwd,
+        server.timeout,
+        server.risk_level,
+        server.hitl_required,
+        tool_signatures,
     )
 
 @dataclass(frozen=True)
@@ -84,6 +110,11 @@ class LangChainToolBundle:
     def all_tools(self) -> list[Any]:
         """合并后的工具列表（本地 + MCP）。"""
         return [*self.local_tools, *self.mcp_tools]
+
+    @property
+    def all_tool_summaries(self) -> list[dict[str, Any]]:
+        """合并后的工具摘要（便于日志与调试）。"""
+        return summarize_langchain_tools(self.all_tools)
 
 
 def _unique_ids(ids: Sequence[str]) -> list[str]:
@@ -144,6 +175,91 @@ def _build_args_schema(name: str, schema: dict[str, Any]) -> type:
     return create_model(f"{name.title()}Args", **fields)
 
 
+def _args_schema_to_json_schema(args_schema: Any) -> dict[str, Any]:
+    """从 Pydantic args_schema 提取 JSON Schema。"""
+    if args_schema is None:
+        return {}
+    try:
+        if hasattr(args_schema, "model_json_schema"):
+            return dict(args_schema.model_json_schema())
+        if hasattr(args_schema, "schema"):
+            return dict(args_schema.schema())
+    except Exception:
+        return {}
+    return {}
+
+
+def _summarize_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """从 JSON Schema 中提取必填/可选参数摘要。"""
+    properties = schema.get("properties") or {}
+    required = list(schema.get("required") or [])
+    required_set = set(required)
+    optional = [name for name in properties.keys() if name not in required_set]
+    parameters: list[dict[str, Any]] = []
+    for name, prop_schema in properties.items():
+        if not isinstance(prop_schema, dict):
+            prop_schema = {}
+        raw_type = prop_schema.get("type")
+        if isinstance(raw_type, list):
+            type_name = "|".join(str(item) for item in raw_type)
+        else:
+            type_name = str(raw_type or "")
+        parameters.append(
+            {
+                "name": name,
+                "required": name in required_set,
+                "type": type_name,
+                "description": str(prop_schema.get("description") or ""),
+            }
+        )
+    return {
+        "input_schema": schema,
+        "required_params": required,
+        "optional_params": optional,
+        "parameters": parameters,
+    }
+
+
+def summarize_langchain_tool(tool: Any) -> dict[str, Any]:
+    """提取单个 LangChain Tool 的调试摘要。"""
+    metadata = getattr(tool, "metadata", None)
+    if isinstance(metadata, dict) and isinstance(metadata.get("tool_summary"), dict):
+        return dict(metadata["tool_summary"])
+
+    args_schema = getattr(tool, "args_schema", None)
+    schema = _args_schema_to_json_schema(args_schema)
+    summary = {
+        "name": str(getattr(tool, "name", "") or ""),
+        "description": str(getattr(tool, "description", "") or ""),
+    }
+    summary.update(_summarize_input_schema(schema))
+    return summary
+
+
+def summarize_langchain_tools(tools: Sequence[Any]) -> list[dict[str, Any]]:
+    """提取多个 LangChain Tool 的调试摘要。"""
+    return [summarize_langchain_tool(tool) for tool in tools or []]
+
+
+def _attach_tool_summary_metadata(tool: Any) -> Any:
+    """将工具摘要写入 metadata，便于后续日志直接读取。"""
+    summary = summarize_langchain_tool(tool)
+    metadata = getattr(tool, "metadata", None)
+    if metadata is None:
+        try:
+            tool.metadata = {}
+            metadata = tool.metadata
+        except Exception:
+            metadata = None
+    if isinstance(metadata, dict):
+        metadata.setdefault("tool_summary", summary)
+        metadata.setdefault("description", summary.get("description", ""))
+        metadata.setdefault("input_schema", summary.get("input_schema", {}))
+        metadata.setdefault("required_params", summary.get("required_params", []))
+        metadata.setdefault("optional_params", summary.get("optional_params", []))
+    return tool
+
+
 def _tool_spec_to_structured_tool(spec: ToolSpec) -> StructuredTool | None:
     """将 ToolSpec 转换为 LangChain StructuredTool。"""
     if spec.handler is None:
@@ -197,6 +313,31 @@ def _tool_spec_to_structured_tool(spec: ToolSpec) -> StructuredTool | None:
         return_direct=False,
     )
     # 附加元数据（便于日志与溯源）
+    if tool.metadata is None:
+        tool.metadata = {}
+    tool.metadata.setdefault("source", spec.source)
+    if spec.server_id:
+        tool.metadata.setdefault("server_id", spec.server_id)
+    return _attach_tool_summary_metadata(tool)
+
+
+def _tool_spec_to_raw_structured_tool(spec: ToolSpec) -> StructuredTool | None:
+    """将 ToolSpec 转成未包裹运行时事件的 StructuredTool。
+
+    这里专门给静态 MCP 工具使用。外层还会再套一层 MCPToolPool.wrap_tool，
+    因此不能复用本地工具那条带事件埋点的封装，避免重复记录请求/响应事件。
+    """
+    if spec.handler is None:
+        return None
+
+    args_schema = _build_args_schema(spec.name, spec.input_schema or {})
+    tool = StructuredTool.from_function(
+        func=spec.handler,
+        name=spec.name,
+        description=spec.description,
+        args_schema=args_schema,
+        return_direct=False,
+    )
     if tool.metadata is None:
         tool.metadata = {}
     tool.metadata.setdefault("source", spec.source)
@@ -292,6 +433,43 @@ def _store_cached_tools(cache_key: tuple[Any, ...], tools: list[Any]) -> None:
         _MCP_TOOL_CACHE[cache_key] = (time.time(), tools)
 
 
+def _wrap_mcp_tools(
+    tools: Sequence[Any],
+    *,
+    server: MCPServerConfig,
+    session_id: str | None,
+) -> list[Any]:
+    """统一为 MCP 工具补上策略、池化和摘要元数据。"""
+    pool = get_mcp_tool_pool()
+    wrapped_tools: list[Any] = []
+    for tool in tools:
+        policy = MCPToolPolicy(
+            server_id=server.server_id,
+            tool_name=str(getattr(tool, "name", "") or ""),
+            risk_level=str(server.risk_level or "low"),
+            hitl_required=bool(server.hitl_required),
+        )
+        wrapped = pool.wrap_tool(
+            tool,
+            server_id=server.server_id,
+            session_id=session_id,
+            policy=policy,
+        )
+        wrapped_tools.append(_attach_tool_summary_metadata(wrapped))
+    return wrapped_tools
+
+
+def _get_static_mcp_tools(server: MCPServerConfig, *, session_id: str | None) -> list[Any]:
+    """读取 JSON 中静态声明的 MCP 工具，不触发运行时发现。"""
+    raw_tools: list[Any] = []
+    for tool in server.tools or []:
+        spec = build_mcp_tool_spec(server, tool)
+        structured_tool = _tool_spec_to_raw_structured_tool(spec)
+        if structured_tool is not None:
+            raw_tools.append(structured_tool)
+    return _wrap_mcp_tools(raw_tools, server=server, session_id=session_id)
+
+
 def get_mcp_tools(
     server_ids: Sequence[str],
     *,
@@ -306,8 +484,6 @@ def get_mcp_tools(
     registry = load_mcp_registry(base_dir=mcp_dir)
     ttl_seconds = int(os.getenv("MCP_TOOL_CACHE_TTL", "300"))
     pooled_tools: list[Any] = []
-    pool = get_mcp_tool_pool()
-
     for server_id in ids:
         server = registry.get(server_id)
         if server is None:
@@ -318,34 +494,28 @@ def get_mcp_tools(
             pooled_tools.extend(cached)
             continue
 
-        config = build_mcp_server_config([server_id], mcp_dir=mcp_dir)
-        if not config:
-            continue
-
-        try:
-            tools = asyncio.run(_get_mcp_tools_async(config))
-        except RuntimeError as exc:
-            logger.warning("MCP 工具加载失败: %s", exc)
-            continue
-        except Exception as exc:
-            logger.warning("MCP 工具加载异常: %s", exc)
-            continue
-
-        wrapped_tools: list[Any] = []
-        for tool in tools:
-            policy = MCPToolPolicy(
-                server_id=server_id,
-                tool_name=str(getattr(tool, "name", "") or ""),
-                risk_level=str(server.risk_level or "low"),
-                hitl_required=bool(server.hitl_required),
+        if server.tools:
+            logger.info(
+                "MCP 静态工具加载: server_id=%s tool_count=%s",
+                server_id,
+                len(server.tools or []),
             )
-            wrapped = pool.wrap_tool(
-                tool,
-                server_id=server_id,
-                session_id=session_id,
-                policy=policy,
-            )
-            wrapped_tools.append(wrapped)
+            wrapped_tools = _get_static_mcp_tools(server, session_id=session_id)
+        else:
+            config = build_mcp_server_config([server_id], mcp_dir=mcp_dir)
+            if not config:
+                continue
+
+            try:
+                tools = asyncio.run(_get_mcp_tools_async(config))
+            except RuntimeError as exc:
+                logger.warning("MCP 工具加载失败: %s", exc)
+                continue
+            except Exception as exc:
+                logger.warning("MCP 工具加载异常: %s", exc)
+                continue
+
+            wrapped_tools = _wrap_mcp_tools(tools, server=server, session_id=session_id)
         _store_cached_tools(cache_key, wrapped_tools)
         pooled_tools.extend(wrapped_tools)
 
@@ -392,3 +562,9 @@ def build_langchain_toolset(
                 metadata.setdefault("source", "mcp")
 
     return LangChainToolBundle(local_tools=local_tools, mcp_tools=mcp_tools)
+
+
+def reset_langchain_tool_caches() -> None:
+    """清空 LangChain MCP 工具缓存（测试或热加载时使用）。"""
+    with _MCP_TOOL_CACHE_LOCK:
+        _MCP_TOOL_CACHE.clear()

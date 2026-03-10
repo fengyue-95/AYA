@@ -6,13 +6,15 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from service.common.langchain_tool_loader import (
     _tool_spec_to_structured_tool,
     build_langchain_toolset,
     build_mcp_server_config,
     get_mcp_tools,
+    reset_langchain_tool_caches,
+    summarize_langchain_tool,
 )
 from service.common.tool_loader import ToolSpec
 from service.common.tool_runtime_events import bind_tool_event_context
@@ -23,6 +25,7 @@ class LangChainToolLoaderTest(unittest.TestCase):
     def setUp(self) -> None:
         # 清空缓存，避免不同测试间互相污染
         reset_tool_caches()
+        reset_langchain_tool_caches()
 
     def test_build_mcp_server_config_stdio(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -62,6 +65,18 @@ class LangChainToolLoaderTest(unittest.TestCase):
         tool_names = {tool.name for tool in bundle.local_tools}
         self.assertIn("send_email", tool_names)
         self.assertEqual(len(bundle.mcp_tools), 0)
+        summary = summarize_langchain_tool(bundle.local_tools[0])
+        self.assertEqual(summary["name"], "send_email")
+        self.assertTrue(bool(summary["description"]))
+        self.assertIn("to", summary["required_params"])
+        self.assertIn("subject", summary["required_params"])
+        self.assertIn("content", summary["required_params"])
+        self.assertIn("cc", summary["optional_params"])
+        self.assertIn("attachment_paths", summary["optional_params"])
+        self.assertEqual(
+            bundle.local_tools[0].metadata.get("required_params"),
+            summary["required_params"],
+        )
 
     def test_get_mcp_tools_with_fake_client(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -94,6 +109,62 @@ class LangChainToolLoaderTest(unittest.TestCase):
                 tools = get_mcp_tools(["stdio_mcp"], mcp_dir=tmpdir)
                 self.assertEqual(len(tools), 1)
                 self.assertEqual(tools[0].name, "fake_tool")
+
+    def test_build_langchain_toolset_uses_static_mcp_tools_without_runtime_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = {
+                "server_id": "amap-maps",
+                "transport": "stdio",
+                "command": "npx",
+                "args": ["-y", "@amap/amap-maps-mcp-server"],
+                "tools": [
+                    {
+                        "name": "maps_geo",
+                        "description": "将详细的结构化地址转换为经纬度坐标。",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "address": {"type": "string", "description": "待解析的结构化地址信息"},
+                                "city": {"type": "string", "description": "指定查询的城市"},
+                            },
+                            "required": ["address"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "maps_weather",
+                        "description": "根据城市名称或者标准adcode查询指定城市的天气",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "city": {"type": "string", "description": "城市名称或者adcode"},
+                            },
+                            "required": ["city"],
+                            "additionalProperties": False,
+                        },
+                    },
+                ],
+            }
+            config_path = Path(tmpdir) / "amap-maps.json"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+            with patch(
+                "service.common.langchain_tool_loader._get_mcp_tools_async",
+                new=AsyncMock(side_effect=AssertionError("static tools should skip runtime discovery")),
+            ):
+                bundle = build_langchain_toolset([], ["amap-maps"], mcp_dir=tmpdir, session_id="sess-static")
+
+            self.assertEqual(len(bundle.mcp_tools), 2)
+            self.assertEqual({tool.name for tool in bundle.mcp_tools}, {"maps_geo", "maps_weather"})
+
+            geo_tool = next(tool for tool in bundle.mcp_tools if tool.name == "maps_geo")
+            summary = summarize_langchain_tool(geo_tool)
+            self.assertEqual(summary["name"], "maps_geo")
+            self.assertEqual(summary["description"], "将详细的结构化地址转换为经纬度坐标。")
+            self.assertIn("address", summary["required_params"])
+            self.assertIn("city", summary["optional_params"])
+            self.assertEqual(geo_tool.metadata.get("source"), "mcp")
+            self.assertEqual(geo_tool.metadata.get("server_id"), "amap-maps")
 
     def test_local_tool_emits_nested_runtime_events_when_context_bound(self) -> None:
         def fake_file_write(**kwargs):

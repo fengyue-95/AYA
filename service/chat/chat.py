@@ -40,7 +40,7 @@ from service.chat.store.ttl_config import (
 )
 from service.chat.store.slot_normalizer import dedupe_slot_names
 from service.common.embedding_provider import get_embedding
-from service.common.langchain_tool_loader import build_langchain_toolset
+from service.common.langchain_tool_loader import build_langchain_toolset, summarize_langchain_tools
 from service.storage.mysql_chat_service import (
     create_chat_message,
     ensure_chat_session as ensure_chat_session_row,
@@ -758,7 +758,7 @@ def _generate_with_manus_orchestration(
         return "", None
 
     goal = (orchestration_goal or "").strip() or "回答用户问题"
-    step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "2")))
+    step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "4")))
     try:
         step_runner = build_chat_step_runner(
             system_prompt=system_prompt,
@@ -896,6 +896,10 @@ def _handle_chat_impl(
         len(runtime_tools),
         len(tool_bundle.local_tools),
         len(tool_bundle.mcp_tools),
+    )
+    logger.info(
+        "runtime tool details: %s",
+        summarize_langchain_tools(runtime_tools),
     )
 
     # 3) 领域关键词（用于关键词拼接重写）
