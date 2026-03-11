@@ -1465,15 +1465,30 @@
 .greeting-step-toggle {
   border: none;
   background: transparent;
-  color: #4e6698;
-  font-size: 13px;
-  padding: 0;
+  color: #3e547c;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
   cursor: pointer;
-  text-decoration: underline;
+  text-decoration: none;
 }
 
 .greeting-step-toggle:hover {
   color: #2f4d86;
+}
+
+.greeting-step-toggle:focus-visible {
+  outline: 2px solid #8faee2;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.greeting-step-toggle-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .greeting-step-line {

@@ -95,7 +95,10 @@ def get_openai_client_class() -> type:
         return OpenAI
 
 
-def get_langchain_callback(session_id: str | None = None) -> Any | None:
+def get_langchain_callback(
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> Any | None:
     """获取 Langfuse LangChain 回调（用于 ChatOpenAI 等组件）。"""
     if not _langfuse_enabled():
         return None
@@ -104,12 +107,14 @@ def get_langchain_callback(session_id: str | None = None) -> Any | None:
         from langfuse.langchain import CallbackHandler  # type: ignore
         import inspect
 
-        # 优先向回调注入 session_id（若 SDK 支持）
+        # 优先向回调注入 session_id/user_id（若 SDK 支持）
         kwargs = {}
         try:
             signature = inspect.signature(CallbackHandler)
             if session_id and "session_id" in signature.parameters:
                 kwargs["session_id"] = session_id
+            if user_id is not None and "user_id" in signature.parameters:
+                kwargs["user_id"] = str(user_id).strip()
         except Exception:
             # 解析失败时保持空参数
             pass
@@ -118,6 +123,12 @@ def get_langchain_callback(session_id: str | None = None) -> Any | None:
         if session_id and hasattr(handler, "session_id"):
             try:
                 setattr(handler, "session_id", session_id)
+            except Exception:
+                pass
+        # 兜底：若回调实例暴露 user_id 属性，则显式赋值
+        if user_id is not None and hasattr(handler, "user_id"):
+            try:
+                setattr(handler, "user_id", str(user_id).strip())
             except Exception:
                 pass
         return handler
@@ -136,19 +147,32 @@ def build_langfuse_kwargs(client: Any, session_id: str | None) -> dict[str, Any]
     return {"session_id": session_id}
 
 
-def build_langchain_session_metadata(session_id: str | None) -> dict[str, str]:
+def build_langchain_session_metadata(
+    session_id: str | None,
+    user_id: str | int | None = None,
+) -> dict[str, str]:
     """构建 LangChain/Langfuse 通用会话元数据。"""
+    metadata: dict[str, str] = {}
     sid = str(session_id or "").strip()
-    if not sid:
-        return {}
-    # Langfuse v3: langfuse_session_id 会映射为顶层 session_id
-    # 同时保留 session_id 便于业务日志侧排查。
-    return {"langfuse_session_id": sid, "session_id": sid}
+    if sid:
+        # Langfuse v3: langfuse_session_id 会映射为顶层 session_id
+        # 同时保留 session_id 便于业务日志侧排查。
+        metadata["langfuse_session_id"] = sid
+        metadata["session_id"] = sid
+
+    uid = str(user_id or "").strip()
+    if uid:
+        # Langfuse v3: langfuse_user_id 会映射为顶层 user_id
+        # 同时保留 user_id 便于业务日志侧排查。
+        metadata["langfuse_user_id"] = uid
+        metadata["user_id"] = uid
+    return metadata
 
 
 def build_langchain_invoke_config(
     *,
     session_id: str | None = None,
+    user_id: str | int | None = None,
     callbacks: list[Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
@@ -156,7 +180,7 @@ def build_langchain_invoke_config(
     config: dict[str, Any] = {}
     if callbacks:
         config["callbacks"] = callbacks
-    metadata = build_langchain_session_metadata(session_id)
+    metadata = build_langchain_session_metadata(session_id, user_id=user_id)
     if isinstance(extra_metadata, dict) and extra_metadata:
         metadata.update(extra_metadata)
     if metadata:

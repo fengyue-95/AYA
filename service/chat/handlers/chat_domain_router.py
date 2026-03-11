@@ -174,6 +174,7 @@ def resolve_domain_for_chat(
             llm_domain_id = _llm_arbiter_domain(
                 normalized=normalized,
                 session_id=session_id,
+                user_id=user_id,
             )
             if llm_domain_id:
                 llm_reason = "llm_arbiter"
@@ -313,7 +314,11 @@ def _extract_domain_id(raw_text: str) -> str:
     return first_line.strip("`\"' ").strip()
 
 
-def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
+def _llm_arbiter_domain(
+    normalized: str,
+    session_id: str,
+    user_id: str | int | None = None,
+) -> str | None:
     """兜底策略：使用 LLM 在现有 domain 列表中做选择。"""
     if not normalized:
         return None
@@ -366,6 +371,7 @@ def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
         temperature=0.0,
         max_tokens=16,
         session_id=session_id,
+        user_id=user_id,
     )
     if llm is None:
         return None
@@ -377,7 +383,7 @@ def _llm_arbiter_domain(normalized: str, session_id: str) -> str | None:
         ]
     )
     chain = prompt | llm | StrOutputParser()
-    config = build_langchain_invoke_config(session_id=session_id)
+    config = build_langchain_invoke_config(session_id=session_id, user_id=user_id)
     content = chain.invoke({"user_prompt": user_prompt}, config=config) or ""
     candidate = _extract_domain_id(content)
     if candidate in domain_ids:

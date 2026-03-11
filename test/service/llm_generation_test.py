@@ -209,6 +209,29 @@ class LLMGenerationTest(unittest.TestCase):
         self.assertEqual(reply, "")
         self.assertEqual(len(fake_llm.calls), 3)
 
+    def test_generate_answer_with_tools_forwards_user_id_to_invoke_config(self) -> None:
+        fake_llm = FakeMessagesListChatModel(responses=[AIMessage(content="ok")])
+        with (
+            patch("service.chat.llm_generation._build_chat_client_from_env") as mock_build,
+            patch("service.chat.llm_generation.get_langchain_callback", return_value=None),
+            patch("service.chat.llm_generation.build_langchain_invoke_config") as mock_config,
+        ):
+            mock_build.return_value = (fake_llm, "fake", 0.0, None)
+            mock_config.return_value = {"metadata": {"langfuse_user_id": "19950617"}}
+            reply = generate_answer_with_tools(
+                "sys",
+                "user",
+                [],
+                session_id="sess-42",
+                user_id=19950617,
+            )
+        self.assertEqual(reply, "ok")
+        mock_config.assert_called_once_with(
+            session_id="sess-42",
+            user_id=19950617,
+            callbacks=None,
+        )
+
     def test_polish_answer_forwards_to_summarizer(self) -> None:
         with patch("service.chat.llm_generation.summarize_answer_for_frontend") as mock_summary:
             mock_summary.return_value = "整理后"
@@ -222,6 +245,20 @@ class LLMGenerationTest(unittest.TestCase):
             _ = llm_generation.polish_answer_for_frontend("原文", session_id="sess-777")
         mock_summary.assert_called_once_with(answer="原文", session_id="sess-777")
 
+    def test_polish_answer_forwards_user_id(self) -> None:
+        with patch("service.chat.llm_generation.summarize_answer_for_frontend") as mock_summary:
+            mock_summary.return_value = "ok"
+            _ = llm_generation.polish_answer_for_frontend(
+                "原文",
+                session_id="sess-777",
+                user_id=19950617,
+            )
+        mock_summary.assert_called_once_with(
+            answer="原文",
+            session_id="sess-777",
+            user_id=19950617,
+        )
+
     def test_build_reassurance_greeting_forwards_to_summarizer(self) -> None:
         with patch("service.chat.llm_generation.build_reassurance_greeting") as mock_build:
             mock_build.return_value = "已收到您的需求。"
@@ -234,6 +271,20 @@ class LLMGenerationTest(unittest.TestCase):
             mock_build.return_value = "ok"
             _ = llm_generation.build_reassurance_greeting_for_frontend("原始问题", session_id="sess-999")
         mock_build.assert_called_once_with(user_request="原始问题", session_id="sess-999")
+
+    def test_build_reassurance_greeting_forwards_user_id(self) -> None:
+        with patch("service.chat.llm_generation.build_reassurance_greeting") as mock_build:
+            mock_build.return_value = "ok"
+            _ = llm_generation.build_reassurance_greeting_for_frontend(
+                "原始问题",
+                session_id="sess-999",
+                user_id=19950617,
+            )
+        mock_build.assert_called_once_with(
+            user_request="原始问题",
+            session_id="sess-999",
+            user_id=19950617,
+        )
 
 
 if __name__ == "__main__":

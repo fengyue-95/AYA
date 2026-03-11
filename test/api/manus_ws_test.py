@@ -279,7 +279,7 @@ def test_stream_reassurance_greeting_emits_incremental_events(monkeypatch) -> No
     monkeypatch.setattr(
         manus_ws,
         "build_reassurance_greeting_for_frontend",
-        lambda user_request, session_id=None: f"已收到您的需求，正在处理：{user_request}",
+        lambda user_request, session_id=None, user_id=None: f"已收到您的需求，正在处理：{user_request}",
     )
     monkeypatch.setattr(manus_ws.asyncio, "sleep", _fast_sleep)
 

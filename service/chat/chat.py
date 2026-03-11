@@ -906,7 +906,7 @@ def _handle_chat_impl(
     domain_hint = _build_domain_hint(domain_id)
 
     # 4) 构建 LLM 重写器对象（若环境变量未配置则为 None）
-    rewriter = build_llm_rewriter_from_env(session_id=session_id)
+    rewriter = build_llm_rewriter_from_env(session_id=session_id, user_id=user_id)
 
     # 5) RAG 检索（查询压缩 + 领域知识 + 长期记忆）
     rewrite_result, domain_refs, memory_refs = retrieve_rag_context(
@@ -958,6 +958,7 @@ def _handle_chat_impl(
             messages=messages,
             standalone_query=rewrite_result.standalone_query,
             session_id=session_id,
+            user_id=user_id,
             force_new_intent=force_new_intent,
             runtime_context=TurnRuntimeContext(
                 last_run_status=runtime_state.last_run_status,
@@ -1016,9 +1017,15 @@ def _handle_chat_impl(
                     user_prompt,
                     runtime_tools,
                     session_id=session_id,
+                    user_id=user_id,
                 )
             else:
-                assistant_reply = generate_answer(system_prompt, user_prompt, session_id=session_id)
+                assistant_reply = generate_answer(
+                    system_prompt,
+                    user_prompt,
+                    session_id=session_id,
+                    user_id=user_id,
+                )
         else:
             failure_reason = ""
             if isinstance(manus_plan_payload, dict):
@@ -1028,7 +1035,11 @@ def _handle_chat_impl(
             else:
                 assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
 
-    assistant_reply = polish_answer_for_frontend(assistant_reply, session_id=session_id)
+    assistant_reply = polish_answer_for_frontend(
+        assistant_reply,
+        session_id=session_id,
+        user_id=user_id,
+    )
 
     next_turn_goal_base = _compute_next_turn_goal_base(
         turn_goal=turn_goal,

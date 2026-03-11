@@ -58,6 +58,7 @@ def _contains_pronoun(text: str) -> bool:
 
 def build_llm_rewriter_from_env(
     session_id: str | None = None,
+    user_id: str | int | None = None,
 ) -> Callable[[str, str], str] | None:
     """根据环境变量构建 LLM 重写器。
 
@@ -89,6 +90,7 @@ def build_llm_rewriter_from_env(
         temperature=0.2,
         max_tokens=64,
         session_id=session_id,
+        user_id=user_id,
     )
     if llm is None:
         return None
@@ -112,7 +114,7 @@ def build_llm_rewriter_from_env(
         )
         # Langfuse v3 需要使用 metadata.langfuse_session_id 才会落到顶层 session_id
         # 同时保留 session_id 作为业务侧调试字段。
-        config = build_langchain_invoke_config(session_id=session_id)
+        config = build_langchain_invoke_config(session_id=session_id, user_id=user_id)
         content = chain.invoke({"user_prompt": user_prompt}, config=config)
         return (content or "").strip()
 

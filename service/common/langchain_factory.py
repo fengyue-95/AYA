@@ -32,6 +32,7 @@ from service.common.langfuse_integration import get_langchain_callback
 
 def build_default_chat_llm(
     session_id: str | None = None,
+    user_id: str | int | None = None,
     callbacks: list[Any] | None = None,
 ) -> ChatOpenAI | None:
     """零参数默认 LLM 构建入口。
@@ -78,6 +79,7 @@ def build_default_chat_llm(
         temperature=temperature,
         max_tokens=max_tokens,
         session_id=session_id,
+        user_id=user_id,
         callbacks=callbacks,
     )
 
@@ -90,6 +92,7 @@ def build_chat_llm(
     temperature: float,
     max_tokens: int | None,
     session_id: str | None = None,
+    user_id: str | int | None = None,
     callbacks: list[Any] | None = None,
 ) -> ChatOpenAI | None:
     """构建 ChatOpenAI 模型实例。
@@ -102,7 +105,7 @@ def build_chat_llm(
 
     if callbacks is None:
         callbacks = []
-        callback = get_langchain_callback(session_id)
+        callback = get_langchain_callback(session_id=session_id, user_id=user_id)
         if callback is not None:
             callbacks.append(callback)
 
@@ -117,10 +120,20 @@ def build_chat_llm(
         kwargs["max_completion_tokens"] = max_tokens
     if callbacks:
         kwargs["callbacks"] = callbacks
-    if session_id:
+    if session_id or user_id is not None:
         # Langfuse v3 需要 metadata.langfuse_session_id 才会落到顶层 session_id
-        # 同时保留 session_id 作为业务侧调试字段。
-        kwargs["metadata"] = {"langfuse_session_id": session_id, "session_id": session_id}
+        # 同时保留 session_id/user_id 作为业务侧调试字段。
+        metadata: dict[str, Any] = {}
+        sid = str(session_id or "").strip()
+        if sid:
+            metadata["langfuse_session_id"] = sid
+            metadata["session_id"] = sid
+        uid = str(user_id or "").strip()
+        if uid:
+            metadata["langfuse_user_id"] = uid
+            metadata["user_id"] = uid
+        if metadata:
+            kwargs["metadata"] = metadata
 
     return ChatOpenAI(**kwargs)
 

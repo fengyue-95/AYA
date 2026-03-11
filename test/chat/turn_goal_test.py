@@ -232,6 +232,7 @@ def test_merge_goal_injects_langfuse_session_metadata(monkeypatch) -> None:
         messages=messages,
         standalone_query="帮我看下天气",
         session_id="sess-abc",
+        user_id=19950617,
         runtime_context=TurnRuntimeContext(
             last_run_status="completed",
             base_goal="旧目标",
@@ -243,3 +244,5 @@ def test_merge_goal_injects_langfuse_session_metadata(monkeypatch) -> None:
     metadata = fake_llm.last_config.get("metadata") or {}
     assert metadata.get("session_id") == "sess-abc"
     assert metadata.get("langfuse_session_id") == "sess-abc"
+    assert metadata.get("user_id") == "19950617"
+    assert metadata.get("langfuse_user_id") == "19950617"

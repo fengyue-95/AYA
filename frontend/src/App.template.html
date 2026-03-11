@@ -262,9 +262,25 @@
                       <button
                         type="button"
                         class="greeting-step-toggle"
+                        :aria-label="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? '收起操作' : '展开操作'"
+                        :title="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? '收起操作' : '展开操作'"
                         @click="toggleGreetingStepOps(currentPlanStep.step_id)"
                       >
-                        {{ isGreetingStepOpsExpanded(currentPlanStep.step_id) ? "收起操作" : "展开操作" }}
+                        <svg
+                          class="greeting-step-toggle-icon"
+                          viewBox="0 0 20 20"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                          aria-hidden="true"
+                        >
+                          <path
+                            :d="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? 'M5 12L10 7L15 12' : 'M5 8L10 13L15 8'"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
                       </button>
                     </div>
                     <div
@@ -305,7 +321,7 @@
                 </button>
 
                 <div v-if="planPanelExpanded && manusPlan?.steps?.length" class="task-progress-body">
-                <div v-if="!planBackfilledFromHistory" class="plan-panel-header">
+                <div class="plan-panel-header">
                     <div class="plan-title-wrap">
                       <div class="plan-title">任务进度</div>
                       <div class="plan-goal">{{ manusPlan.goal }}</div>

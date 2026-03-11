@@ -192,6 +192,7 @@ async def _stream_reassurance_greeting(record: RunRecord) -> None:
             build_reassurance_greeting_for_frontend,
             user_request,
             record.session_id,
+            record.user_id,
         )
     ).strip()
     if not greeting:

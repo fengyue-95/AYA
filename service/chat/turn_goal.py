@@ -164,6 +164,7 @@ def _decide_supplement_mode_with_llm(
     latest_user: str,
     base_goal: str,
     session_id: str | None,
+    user_id: str | int | None = None,
 ) -> tuple[str, str]:
     """使用 LLM 判定 supplement 的二级模式。"""
     use_llm = os.getenv("CHAT_SUPPLEMENT_MODE_USE_LLM", "1").strip().lower() in {
@@ -194,7 +195,7 @@ def _decide_supplement_mode_with_llm(
         f"用户本轮输入: {latest_user}"
     )
     try:
-        response = _invoke_llm_with_session_config(llm, prompt, session_id)
+        response = _invoke_llm_with_session_config(llm, prompt, session_id, user_id=user_id)
         payload = _extract_json(str(getattr(response, "content", "") or ""))
     except Exception:
         payload = None
@@ -303,9 +304,17 @@ def _build_llm(session_id: str | None) -> Any | None:
     return build_default_chat_llm(session_id=session_id)
 
 
-def _invoke_llm_with_session_config(llm: Any, prompt: str, session_id: str | None) -> Any:
+def _invoke_llm_with_session_config(
+    llm: Any,
+    prompt: str,
+    session_id: str | None,
+    user_id: str | int | None = None,
+) -> Any:
     """调用 llm.invoke，并注入统一 session metadata。"""
-    invoke_config = build_langchain_invoke_config(session_id=session_id)
+    invoke_kwargs: dict[str, Any] = {"session_id": session_id}
+    if user_id is not None:
+        invoke_kwargs["user_id"] = user_id
+    invoke_config = build_langchain_invoke_config(**invoke_kwargs)
     if invoke_config is None:
         return llm.invoke(prompt)
     try:
@@ -357,6 +366,7 @@ def merge_orchestration_goal(
     messages: Sequence[Any],
     standalone_query: str,
     session_id: str | None = None,
+    user_id: str | int | None = None,
     force_new_intent: bool = False,
     runtime_context: TurnRuntimeContext | None = None,
 ) -> TurnGoalResult:
@@ -473,7 +483,7 @@ def merge_orchestration_goal(
     )
 
     try:
-        response = _invoke_llm_with_session_config(llm, prompt, session_id)
+        response = _invoke_llm_with_session_config(llm, prompt, session_id, user_id=user_id)
     except Exception:
         fallback = _merge_with_fallback(messages, standalone_query)
         if fallback.turn_type == "supplement" and not supplement_decision_allowed:
@@ -536,6 +546,7 @@ def merge_orchestration_goal(
                     latest_user=sup,
                     base_goal=base_goal,
                     session_id=session_id,
+                    user_id=user_id,
                 )
             else:
                 supplement_mode, mode_reason = _heuristic_supplement_mode(sup)

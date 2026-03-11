@@ -535,6 +535,51 @@ const buildFallbackGreeting = (userRequest: string): string => {
   return `已收到您的请求，正在处理：${cleaned}`;
 };
 
+const ensureHistoryGreetingMessage = (
+  historyMessages: ChatMessage[],
+  runId: string = "",
+): ChatMessage[] => {
+  if (!historyMessages.length) {
+    return historyMessages;
+  }
+  const normalizedRunId = String(runId ?? "").trim();
+  const hasGreeting = historyMessages.some((msg) => {
+    if (msg.role !== "assistant" || msg.message_kind !== "greeting") {
+      return false;
+    }
+    if (!normalizedRunId) {
+      return true;
+    }
+    return String(msg.run_id ?? "").trim() === normalizedRunId;
+  });
+  if (hasGreeting) {
+    return historyMessages;
+  }
+
+  const latestUserIndex = [...historyMessages]
+    .map((msg, idx) => ({ msg, idx }))
+    .reverse()
+    .find((item) => item.msg.role === "user")?.idx;
+  const latestUserContent =
+    latestUserIndex === undefined ? "" : String(historyMessages[latestUserIndex]?.content ?? "");
+  const greeting: ChatMessage = {
+    role: "assistant",
+    content: buildFallbackGreeting(latestUserContent),
+    message_kind: "greeting",
+    stream_completed: true,
+    run_id: normalizedRunId || undefined,
+  };
+
+  if (latestUserIndex === undefined) {
+    return [greeting, ...historyMessages];
+  }
+  return [
+    ...historyMessages.slice(0, latestUserIndex + 1),
+    greeting,
+    ...historyMessages.slice(latestUserIndex + 1),
+  ];
+};
+
 const currentPlanStep = computed<ManusPlanStep | null>(() => {
   const steps = manusPlan.value?.steps ?? [];
   return (
@@ -2321,7 +2366,7 @@ const loadSessionMessages = async (sessionId: string) => {
       data.latest_plan && typeof data.latest_plan === "object" && !Array.isArray(data.latest_plan)
         ? (data.latest_plan as Record<string, unknown>)
         : null;
-    messages.value = history
+    let normalizedMessages = history
       .filter((item) => String(item.content ?? "").trim())
       .map((item) => {
         const role = String(item.role ?? "").toLowerCase();
@@ -2335,6 +2380,9 @@ const loadSessionMessages = async (sessionId: string) => {
         };
       });
     if (latestPlanRaw) {
+      const latestPlanTaskId = String(latestPlanRaw.task_id ?? latestPlanRaw.run_id ?? "").trim();
+      normalizedMessages = ensureHistoryGreetingMessage(normalizedMessages, latestPlanTaskId);
+      messages.value = normalizedMessages;
       const normalizedPlan = normalizePlanFromPayload(latestPlanRaw);
       manusPlan.value = normalizedPlan;
       planBackfilledFromHistory.value = true;
@@ -2344,6 +2392,7 @@ const loadSessionMessages = async (sessionId: string) => {
       });
       expandedSteps.value = nextExpanded;
     } else {
+      messages.value = normalizedMessages;
       manusPlan.value = null;
       planBackfilledFromHistory.value = false;
       expandedSteps.value = {};
@@ -2718,21 +2767,6 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 
   if (envelope.type === "run.accepted") {
-    const runId = String(envelope.run_id ?? "").trim();
-    const hasGreeting = messages.value.some(
-      (msg) =>
-        msg.role === "assistant"
-        && msg.message_kind === "greeting"
-        && String(msg.run_id ?? "").trim() === runId,
-    );
-    if (!hasGreeting) {
-      const latestUser = [...messages.value]
-        .reverse()
-        .find((item) => item.role === "user");
-      upsertGreetingAssistantMessage(runId, buildFallbackGreeting(String(latestUser?.content ?? "")), {
-        completed: false,
-      });
-    }
     return;
   }
 

@@ -32,6 +32,7 @@ _DEFAULT_LLM_INVOKE_RETRIES = 2
 
 def _build_chat_client_from_env(
     session_id: str | None = None,
+    user_id: str | int | None = None,
     callbacks: list[Any] | None = None,
 ) -> Tuple[Any, str, float, int | None] | None:
     """从环境变量构建 LLM 客户端。
@@ -45,7 +46,13 @@ def _build_chat_client_from_env(
     # 最大输出长度（不配置则交给模型默认）
     max_tokens_env = os.getenv("CHAT_MAX_TOKENS", "").strip()
     max_tokens = int(max_tokens_env) if max_tokens_env else None
-    llm = build_default_chat_llm(session_id=session_id, callbacks=callbacks)
+    llm_kwargs: dict[str, Any] = {
+        "session_id": session_id,
+        "callbacks": callbacks,
+    }
+    if user_id is not None:
+        llm_kwargs["user_id"] = user_id
+    llm = build_default_chat_llm(**llm_kwargs)
     if llm is None:
         return None
     model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "unknown")
@@ -322,20 +329,36 @@ def _execute_tool_call(
     )
 
 
-def polish_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
+def polish_answer_for_frontend(
+    answer: str,
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> str:
     """前端回答润色：委托给 llm/frontend_answer_summarizer.py。"""
-    return summarize_answer_for_frontend(answer=answer, session_id=session_id)
+    kwargs: dict[str, Any] = {"answer": answer, "session_id": session_id}
+    if user_id is not None:
+        kwargs["user_id"] = user_id
+    return summarize_answer_for_frontend(**kwargs)
 
 
 def build_reassurance_greeting_for_frontend(
     user_request: str,
     session_id: str | None = None,
+    user_id: str | int | None = None,
 ) -> str:
     """前端首条确认反馈：委托给 llm/frontend_answer_summarizer.py。"""
-    return build_reassurance_greeting(user_request=user_request, session_id=session_id)
+    kwargs: dict[str, Any] = {"user_request": user_request, "session_id": session_id}
+    if user_id is not None:
+        kwargs["user_id"] = user_id
+    return build_reassurance_greeting(**kwargs)
 
 
-def generate_answer(system_prompt: str, user_prompt: str, session_id: str | None = None) -> str:
+def generate_answer(
+    system_prompt: str,
+    user_prompt: str,
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> str:
     """调用 LLM 生成最终回答。
 
     若未配置 API Key，则返回空字符串。
@@ -345,6 +368,7 @@ def generate_answer(system_prompt: str, user_prompt: str, session_id: str | None
         user_prompt=user_prompt,
         tool_specs=[],
         session_id=session_id,
+        user_id=user_id,
     )
 
 
@@ -353,6 +377,7 @@ def generate_answer_with_tools(
     user_prompt: str,
     tool_specs: list[Any],
     session_id: str | None = None,
+    user_id: str | int | None = None,
     max_rounds: int | None = None,
 ) -> str:
     """带工具的显式 LLM 调用循环（支持多轮 tool call）。
@@ -363,8 +388,9 @@ def generate_answer_with_tools(
     3) 返回最终自然语言回复
     """
     logger.info(
-        "generate_answer_with_tools: enter session_id=%s system_prompt=%s user_prompt=%s tool_specs=%s max_rounds=%r",
+        "generate_answer_with_tools: enter session_id=%s user_id=%s system_prompt=%s user_prompt=%s tool_specs=%s max_rounds=%r",
         session_id or "",
+        str(user_id or ""),
         system_prompt,
         user_prompt,
         _log_repr(summarize_langchain_tools(tool_specs or [])),
@@ -372,12 +398,21 @@ def generate_answer_with_tools(
     )
 
     # 统一复用回调，避免 Langfuse 重复埋点
-    callback = get_langchain_callback(session_id)
+    callback_kwargs: dict[str, Any] = {"session_id": session_id}
+    if user_id is not None:
+        callback_kwargs["user_id"] = user_id
+    callback = get_langchain_callback(**callback_kwargs)
     logger.info("generate_answer_with_tools: callback=%s", _log_repr(callback))
     callbacks = [callback] if callback is not None else None
     logger.info("generate_answer_with_tools: callbacks=%s", _log_repr(callbacks))
 
-    config = _build_chat_client_from_env(session_id=session_id, callbacks=callbacks)
+    llm_kwargs: dict[str, Any] = {
+        "session_id": session_id,
+        "callbacks": callbacks,
+    }
+    if user_id is not None:
+        llm_kwargs["user_id"] = user_id
+    config = _build_chat_client_from_env(**llm_kwargs)
     logger.info("generate_answer_with_tools: config=%s", _log_repr(config))
     if config is None:
         logger.warning("generate_answer_with_tools: config is None, return empty string")
@@ -391,10 +426,13 @@ def generate_answer_with_tools(
     )
 
     # 将回调与 session_id 传入每轮模型调用链路（Langfuse 需要 session_id 字段）
-    invoke_config = build_langchain_invoke_config(
-        session_id=session_id,
-        callbacks=callbacks,
-    )
+    invoke_kwargs: dict[str, Any] = {
+        "session_id": session_id,
+        "callbacks": callbacks,
+    }
+    if user_id is not None:
+        invoke_kwargs["user_id"] = user_id
+    invoke_config = build_langchain_invoke_config(**invoke_kwargs)
     logger.info("generate_answer_with_tools: invoke_config=%s", _log_repr(invoke_config))
 
     model = llm.bind_tools(tool_specs or []) if tool_specs else llm

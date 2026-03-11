@@ -88,8 +88,16 @@ def _read_required_int_env(name: str, minimum: int = 1) -> int:
     return parsed
 
 
-def _invoke_llm_with_session_config(llm: Any, prompt: Any, session_id: str | None) -> Any:
-    invoke_config = build_langchain_invoke_config(session_id=session_id)
+def _invoke_llm_with_session_config(
+    llm: Any,
+    prompt: Any,
+    session_id: str | None,
+    user_id: str | int | None = None,
+) -> Any:
+    invoke_kwargs: dict[str, Any] = {"session_id": session_id}
+    if user_id is not None:
+        invoke_kwargs["user_id"] = user_id
+    invoke_config = build_langchain_invoke_config(**invoke_kwargs)
     if invoke_config is None:
         return llm.invoke(prompt)
     try:
@@ -98,14 +106,17 @@ def _invoke_llm_with_session_config(llm: Any, prompt: Any, session_id: str | Non
         return llm.invoke(prompt)
 
 
-def _build_small_model(session_id: str | None = None) -> Any:
+def _build_small_model(
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> Any:
     model = _read_required_str_env("CHAT_POLISH_SMALL_MODEL")
     base_url = _read_required_str_env("CHAT_POLISH_SMALL_BASE_URL")
     api_key = _read_required_str_env("CHAT_POLISH_SMALL_API_KEY")
     temperature = _read_required_float_env("CHAT_POLISH_SMALL_TEMPERATURE")
     max_tokens = _read_required_int_env("CHAT_POLISH_SMALL_MAX_TOKENS", minimum=32)
 
-    callback = get_langchain_callback(session_id)
+    callback = get_langchain_callback(session_id=session_id, user_id=user_id)
     callbacks = [callback] if callback is not None else None
     llm = build_chat_llm(
         model=model,
@@ -114,6 +125,7 @@ def _build_small_model(session_id: str | None = None) -> Any:
         temperature=temperature,
         max_tokens=max_tokens,
         session_id=session_id,
+        user_id=user_id,
         callbacks=callbacks,
     )
     if llm is None:
@@ -123,7 +135,7 @@ def _build_small_model(session_id: str | None = None) -> Any:
 
 def _build_frontend_summary_messages(raw_limited: str) -> list[Any]:
     return [
-        SystemMessage(
+        HumanMessage(
             content=(
                 "你是前端回答总结器。\n"
                 "硬性要求：\n"
@@ -131,14 +143,18 @@ def _build_frontend_summary_messages(raw_limited: str) -> list[Any]:
                 "2. 不要使用Markdown格式；\n"
                 "3. 结构清晰，可分段或列表；\n"
                 "4. 语言简洁，直接输出最终文本；\n"
-                "5. 最多输出300个字。"
+                "5. 最多输出500个字。"
+                f"原始内容：\n{raw_limited}"
             )
-        ),
-        HumanMessage(content=f"原始内容：\n{raw_limited}"),
+        )
     ]
 
 
-def summarize_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
+def summarize_answer_for_frontend(
+    answer: str,
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> str:
     """调用小模型整理前端展示文本。"""
     raw = (answer or "").strip()
     if not raw:
@@ -151,9 +167,9 @@ def summarize_answer_for_frontend(answer: str, session_id: str | None = None) ->
     max_chars = int(max_chars_raw) if max_chars_raw else 8000
     raw_limited = raw[: max(200, max_chars)]
 
-    llm = _build_small_model(session_id=session_id)
+    llm = _build_small_model(session_id=session_id, user_id=user_id)
     messages = _build_frontend_summary_messages(raw_limited)
-    message = _invoke_llm_with_session_config(llm, messages, session_id)
+    message = _invoke_llm_with_session_config(llm, messages, session_id, user_id=user_id)
     polished = _extract_ai_content(message)
     if not polished:
         raise RuntimeError("前端回答总结器返回空结果")
@@ -169,22 +185,26 @@ def _build_reassurance_fallback(user_request: str) -> str:
 
 def _build_reassurance_messages(raw_limited: str) -> list[Any]:
     return [
-        SystemMessage(
+        HumanMessage(
             content=(
-                "你是任务确认反馈润色器。\n"
+                "你是收到用户任务后返回给用户确认收到的话术润色器。请使用贴心的语气返回\n"
                 "硬性要求：\n"
-                "1. 不偏离主题，不新增事实，不承诺未完成的结果；\n"
+                "1. 不偏离主题，不新增事实，不承诺未完成的结果，不要用你已有的知识回答\n"
                 "2. 明确表达已收到需求并正在处理；\n"
-                "3. 只输出一句中文，不使用 Markdown、引号、标题或解释；\n"
+                "3. 只输出一句纯中文，不使用 Markdown、引号、标题或解释；也不要包含任何英文\n"
                 "4. 保留核心任务，省略冗长细节；\n"
                 "5. 控制在 30 到 60 个字。"
+                f"用户提问：{raw_limited}"
             )
-        ),
-        HumanMessage(content=f"用户需求：\n{raw_limited}"),
+        )
     ]
 
 
-def build_reassurance_greeting(user_request: str, session_id: str | None = None) -> str:
+def build_reassurance_greeting(
+    user_request: str,
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> str:
     """生成首条确认反馈，失败时回退到稳定模板。"""
     raw = _single_line_text(user_request)
     fallback = _build_reassurance_fallback(raw)
@@ -198,9 +218,9 @@ def build_reassurance_greeting(user_request: str, session_id: str | None = None)
         max_chars_raw = str(os.getenv("CHAT_POLISH_MAX_INPUT_CHARS", "8000") or "").strip()
         max_chars = int(max_chars_raw) if max_chars_raw else 8000
         raw_limited = raw[: max(200, max_chars)]
-        llm = _build_small_model(session_id=session_id)
+        llm = _build_small_model(session_id=session_id, user_id=user_id)
         messages = _build_reassurance_messages(raw_limited)
-        message = _invoke_llm_with_session_config(llm, messages, session_id)
+        message = _invoke_llm_with_session_config(llm, messages, session_id, user_id=user_id)
         polished = _single_line_text(_extract_ai_content(message)).strip("“”\"' ")
         if not polished:
             return fallback
