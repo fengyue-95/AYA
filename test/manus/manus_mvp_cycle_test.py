@@ -97,11 +97,13 @@ def test_planner_outputs_steps_only_and_executor_defaults_to_llm() -> None:
     planner = Planner(plan_generator=fake_generator)
     plan = planner.create_plan("启动浏览器任务", available_tools=[FakeTool()])
     assert len(plan.steps) == 1
+    assert plan.steps[0].execution_mode == "decide_once"
 
     executor = StepExecutor(step_runner=lambda _a, _s: ExecutionResult(success=True, output="ok"))
     action = executor.build_action(plan.steps[0])
     assert action.tool == "llm"
     assert action.tool_args == {}
+    assert action.execution_mode == "decide_once"
 
 
 def test_planner_max_steps_from_env(monkeypatch) -> None:
@@ -217,6 +219,33 @@ def test_cycle_plan_payload_contains_call_details() -> None:
     assert "response" in first_call
 
 
+def test_cycle_stores_step_artifacts_and_payload() -> None:
+    def runner(_action, _state):
+        return ExecutionResult(
+            success=True,
+            output="结构化摘要",
+            metadata={
+                "step_completion_source": "tool_output",
+                "step_artifact": {
+                    "tool_name": "query-tickets",
+                    "clean_text": "结构化摘要",
+                    "screenshot_url": "https://example.com/shot.png",
+                },
+            },
+        )
+
+    state = run_manus_cycle(
+        goal="生成结构化摘要",
+        step_runner=runner,
+        config=OrchestrationConfig(max_rounds=3),
+    )
+
+    assert state.step_artifacts["s1"]["tool_name"] == "query-tickets"
+    payload = build_cycle_plan_payload(state)
+    assert payload["step_artifacts"]["s1"]["screenshot_url"] == "https://example.com/shot.png"
+    assert payload["steps"][0]["artifact"]["tool_name"] == "query-tickets"
+
+
 def test_executor_build_action_resolves_args_from_previous_results() -> None:
     step1 = PlanStep(
         step_id="s1",
@@ -315,6 +344,63 @@ def test_runtime_resolver_only_fills_unresolved_args(monkeypatch) -> None:
     assert resolved.tool_args["car_type"] == "快车"
     # to 已是确定值，不应被 LLM 覆盖
     assert resolved.tool_args["to"] == "杭州"
+
+
+def test_runtime_resolver_prefers_step_artifacts(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResolverLLM:
+        def invoke(self, _prompt: str):
+            return SimpleNamespace(content='{"resource":"已引用 artifact"}')
+
+    def fake_build_llm():
+        return FakeResolverLLM()
+
+    def fake_resolve_by_llm(self, *, step, previous_results, unresolved_keys):
+        _ = (step, unresolved_keys)
+        captured["previous_results"] = previous_results
+        return {"resource": "已引用 artifact"}
+
+    import manus.tool_arg_resolver as resolver_module
+
+    monkeypatch.setattr(resolver_module, "_build_llm", fake_build_llm)
+    monkeypatch.setattr(RuntimeToolArgResolver, "_resolve_by_llm", fake_resolve_by_llm)
+
+    step1 = PlanStep(
+        step_id="s1",
+        objective="浏览页面",
+        completion_criteria="拿到页面摘要",
+        tool_name="browser_session_start",
+        status=StepStatus.DONE,
+        result_summary="页面已打开",
+    )
+    step2 = PlanStep(
+        step_id="s2",
+        objective="读取截图链接",
+        completion_criteria="拿到截图 URL",
+        tool_name="extract_resource",
+        tool_args={"resource": "上一步结果"},
+        status=StepStatus.PENDING,
+    )
+    state = CycleState(
+        goal="读取截图",
+        plan=Plan(goal="读取截图", steps=[step1, step2]),
+        outputs={"s1": "页面已打开"},
+        step_artifacts={
+            "s1": {
+                "tool_name": "browser-session-start",
+                "clean_text": "页面主要内容",
+                "screenshot_url": "https://example.com/s1.png",
+            }
+        },
+    )
+
+    resolved = RuntimeToolArgResolver(enabled=True).resolve(step2, state)
+
+    assert resolved.tool_args["resource"] == "已引用 artifact"
+    previous_results = captured["previous_results"]
+    assert isinstance(previous_results, list) and previous_results
+    assert "screenshot_url" in str(previous_results[0]["artifact"])
 
 
 def test_replan_injects_substeps_from_create_plan() -> None:

@@ -5,7 +5,7 @@ import os
 import uvicorn
 
 APP_HOST = os.getenv("AYA_APP_HOST", "0.0.0.0")
-APP_PORT = int(os.getenv("AYA_APP_PORT", "8000"))
+APP_PORT = int(os.getenv("AYA_APP_PORT", "18000"))
 
 
 def main() -> None:

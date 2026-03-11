@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import pathlib
+import sys
 from types import SimpleNamespace
 
-from manus.contracts import Action, CycleState, Plan, PlanStep, StepStatus
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from manus.contracts import Action, CycleState, Plan, PlanStep, StepDecision, StepStatus
 from manus.llm_client import build_chat_step_runner
 
 
@@ -65,16 +71,16 @@ def test_build_chat_step_runner_filters_tools_by_action_tool(monkeypatch) -> Non
     assert '"from_station": "南京"' in result.output
 
 
-def test_build_chat_step_runner_keeps_all_tools_for_llm_action(monkeypatch) -> None:
+def test_build_chat_step_runner_keeps_all_tools_for_llm_decision(monkeypatch) -> None:
     captured: dict[str, list[str]] = {}
 
-    def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
-        captured["tool_names"] = [str(getattr(item, "name", "")) for item in tool_specs]
-        return "ok"
+    def fake_decide_step(**kwargs):
+        captured["tool_names"] = [str(getattr(item, "name", "")) for item in kwargs["tool_specs"]]
+        return StepDecision(kind="final_answer", final_answer="ok")
 
-    import service.chat.llm_generation as llm_generation
+    import manus.llm_client as llm_client_module
 
-    monkeypatch.setattr(llm_generation, "generate_answer_with_tools", fake_generate_answer_with_tools)
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
 
     tools = [
         SimpleNamespace(name="query-tickets", description=""),
@@ -97,6 +103,7 @@ def test_build_chat_step_runner_keeps_all_tools_for_llm_action(monkeypatch) -> N
     result = runner(action, _build_state())
     assert result.success is True
     assert captured["tool_names"] == ["query-tickets", "maps_geo"]
+    assert result.metadata.get("step_completion_source") == "final_answer"
 
 
 def test_build_chat_step_runner_applies_tool_summary(monkeypatch) -> None:
@@ -137,3 +144,120 @@ def test_build_chat_step_runner_applies_tool_summary(monkeypatch) -> None:
     assert result.success is True
     assert result.output == "总结后的工具输出"
     assert result.metadata.get("tool_output_summary_applied") is True
+
+
+def test_build_chat_step_runner_decide_once_tool_call(monkeypatch) -> None:
+    def fake_decide_step(**_kwargs):
+        return StepDecision(
+            kind="tool_call",
+            tool_name="query-tickets",
+            tool_args={"from_station": "南京", "to_station": "杭州", "train_date": "2026-03-01"},
+            assumptions=["使用默认成人票"],
+        )
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class FakeTicketTool:
+        name = "query-tickets"
+        description = ""
+
+        def invoke(self, args):
+            return {"success": True, "args": args, "trains": [{"train_no": "G1"}]}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[FakeTicketTool()],
+        session_id="s-test",
+    )
+    action = Action(step_id="s1", instruction="查票", tool="llm", tool_args={})
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.metadata.get("step_completion_source") == "tool_output"
+    artifact = result.metadata.get("step_artifact") or {}
+    assert artifact.get("tool_name") == "query-tickets"
+    assert artifact.get("assumptions") == ["使用默认成人票"]
+
+
+def test_build_chat_step_runner_bounded_react_completes(monkeypatch) -> None:
+    decisions = iter(
+        [
+            StepDecision(kind="tool_call", tool_name="query-tickets", tool_args={"from_station": "南京"}),
+            StepDecision(kind="final_answer", final_answer="已完成收敛"),
+        ]
+    )
+
+    def fake_decide_step(**_kwargs):
+        return next(decisions)
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class FakeTicketTool:
+        name = "query-tickets"
+        description = ""
+
+        def invoke(self, args):
+            return {"success": True, "args": args, "trains": [{"train_no": "G1"}]}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[FakeTicketTool()],
+        session_id="s-test",
+    )
+    action = Action(
+        step_id="s1",
+        instruction="查票并汇总",
+        tool="llm",
+        tool_args={},
+        execution_mode="bounded_react",
+        max_internal_rounds=3,
+    )
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.output == "已完成收敛"
+    assert result.metadata.get("step_completion_source") == "bounded_react"
+
+
+def test_build_chat_step_runner_bounded_react_exhausts(monkeypatch) -> None:
+    def fake_decide_step(**_kwargs):
+        return StepDecision(kind="tool_call", tool_name="query-tickets", tool_args={"from_station": "南京"})
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class FakeTicketTool:
+        name = "query-tickets"
+        description = ""
+
+        def invoke(self, args):
+            return {"success": True, "args": args, "trains": [{"train_no": "G1"}]}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[FakeTicketTool()],
+        session_id="s-test",
+    )
+    action = Action(
+        step_id="s1",
+        instruction="查票并汇总",
+        tool="llm",
+        tool_args={},
+        execution_mode="bounded_react",
+        max_internal_rounds=2,
+    )
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.metadata.get("bounded_react_exhausted") is True

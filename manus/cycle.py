@@ -25,6 +25,8 @@ from manus.contracts import (
     ReplanRecord,
     StepCallRecord,
     StepStatus,
+    normalize_execution_mode,
+    normalize_internal_rounds,
 )
 from manus.corrector import StepCorrector
 from manus.dag import dag_cycle_error, normalize_dependencies, ready_steps
@@ -115,6 +117,66 @@ def _derive_reuse_summary(step: PlanStep, *, max_len: int = 2400) -> str:
     return ""
 
 
+def _coerce_resume_step_artifacts(snapshot: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    payload = snapshot if isinstance(snapshot, dict) else {}
+    artifacts: dict[str, dict[str, Any]] = {}
+    top_level = payload.get("step_artifacts")
+    if isinstance(top_level, dict):
+        for step_id, item in top_level.items():
+            if isinstance(item, dict):
+                artifacts[str(step_id)] = dict(item)
+
+    rows = payload.get("steps")
+    if isinstance(rows, list):
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            step_id = str(item.get("step_id") or "").strip()
+            if not step_id:
+                continue
+            artifact = item.get("artifact")
+            if isinstance(artifact, dict):
+                artifacts[step_id] = dict(artifact)
+    return artifacts
+
+
+def _build_prompt_safe_artifact_view(
+    artifact: dict[str, Any] | None,
+    *,
+    text_limit: int = 2000,
+    list_limit: int = 5,
+) -> dict[str, Any]:
+    payload = artifact if isinstance(artifact, dict) else {}
+    if not payload:
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in {"raw_output", "html", "screenshot_base64"}:
+            continue
+        if isinstance(value, str):
+            out[key] = value if len(value) <= text_limit else f"{value[:text_limit]}..."
+            continue
+        if isinstance(value, list):
+            trimmed = value[:list_limit]
+            out[key] = trimmed
+            continue
+        if isinstance(value, dict):
+            nested: dict[str, Any] = {}
+            for nested_key, nested_value in value.items():
+                if isinstance(nested_value, str):
+                    nested[nested_key] = (
+                        nested_value
+                        if len(nested_value) <= text_limit
+                        else f"{nested_value[:text_limit]}..."
+                    )
+                else:
+                    nested[nested_key] = nested_value
+            out[key] = nested
+            continue
+        out[key] = value
+    return out
+
+
 def _build_plan_from_resume_snapshot(goal: str, snapshot: dict[str, Any] | None) -> Plan | None:
     payload = snapshot if isinstance(snapshot, dict) else {}
     rows = payload.get("steps")
@@ -153,7 +215,11 @@ def _build_plan_from_resume_snapshot(goal: str, snapshot: dict[str, Any] | None)
                 objective=objective,
                 completion_criteria=completion_criteria,
                 depends_on=depends_on,
+                tool_name=str(item.get("tool_name") or item.get("tool") or "llm").strip() or "llm",
+                tool_args=dict(item.get("tool_args") or {}) if isinstance(item.get("tool_args"), dict) else {},
                 status=_normalize_resume_step_status(item.get("status")),
+                execution_mode=str(item.get("execution_mode") or "").strip() or "decide_once",
+                max_internal_rounds=_safe_int(item.get("max_internal_rounds"), default=1, minimum=1),
                 retry_count=max(0, int(item.get("retry_count") or 0)),
                 fallback_count=max(0, int(item.get("fallback_count") or 0)),
                 result_summary=result_summary,
@@ -279,6 +345,7 @@ class ManusCycle:
             completed_steps=state.completed_steps,
             replan_count=state.replan_count,
             outputs=dict(state.outputs),
+            step_artifacts=dict(state.step_artifacts),
             action_fingerprints=list(state.action_fingerprints),
             action_result_cache=dict(state.action_result_cache),
             replan_history=list(state.replan_history),
@@ -318,6 +385,7 @@ class ManusCycle:
         """使用 LangGraph 并行执行当前 ready 步骤。"""
         if not steps:
             return {}
+        # 单步骤执行，DEFAULT_PARALLEL_EXECUTION_ENABLED并行开关
         if len(steps) == 1 or StateGraph is None or not self._config.parallel_execution_enabled:
             payloads: dict[str, dict[str, Any]] = {}
             for step in steps:
@@ -446,6 +514,8 @@ class ManusCycle:
                     depends_on=injected_depends,
                     tool_name=step.tool_name,
                     tool_args=dict(step.tool_args or {}),
+                    execution_mode=step.execution_mode,
+                    max_internal_rounds=step.max_internal_rounds,
                     status=StepStatus.PENDING,
                 )
             )
@@ -464,6 +534,11 @@ class ManusCycle:
         failed_step.result_summary = ""
         failed_step.tool_name = "llm"
         failed_step.tool_args = {}
+        failed_step.execution_mode = normalize_execution_mode(failed_step.tool_name, "")
+        failed_step.max_internal_rounds = normalize_internal_rounds(
+            failed_step.execution_mode,
+            1,
+        )
         failed_step.depends_on = [injected_steps[-1].step_id] if injected_steps else list(original_parent_deps)
 
         state.outputs.pop(failed_step.step_id, None)
@@ -534,6 +609,19 @@ class ManusCycle:
         """
         for file_info in list(generated_files or []):
             self._append_generated_file(state, file_info)
+
+        artifact = result.metadata.get("step_artifact")
+        if isinstance(artifact, dict):
+            merged_artifact = dict(artifact)
+        else:
+            merged_artifact = {}
+        if generated_files:
+            # 生成文件只挂到 artifact/state 上，不再回灌进 prompt 历史。
+            # 后续步骤通过状态引用这些文件，避免上下文继续膨胀。
+            merged_artifact["generated_files"] = list(generated_files)
+            merged_artifact.setdefault("raw_ref", list(generated_files)[0].get("relative_path") or list(generated_files)[0].get("path"))
+        if merged_artifact:
+            state.step_artifacts[step.step_id] = merged_artifact
 
         step.call_history.append(
             StepCallRecord(
@@ -648,6 +736,8 @@ class ManusCycle:
                 step.objective = decision.updated_action.instruction
                 step.tool_name = decision.updated_action.tool or step.tool_name
                 step.tool_args = dict(decision.updated_action.tool_args or step.tool_args)
+                step.execution_mode = decision.updated_action.execution_mode
+                step.max_internal_rounds = decision.updated_action.max_internal_rounds
             self._emit(
                 "step.updated",
                 {
@@ -703,6 +793,7 @@ class ManusCycle:
         - 每轮都会写 trace/call_history，方便前端展示和排障
         - 所有退出路径都归一为 CycleStatus
         """
+        #恢复快照中的任务
         plan = _build_plan_from_resume_snapshot(goal, resume_plan_snapshot)
         if plan is None:
             plan = self._planner.create_plan(
@@ -710,6 +801,7 @@ class ManusCycle:
                 available_tools=available_tools,
                 session_id=self._session_id,
             )
+        #CycleState 代表外层循环，CycleState.plan 代表内层循环，goal是用户原始目标
         state = CycleState(
             goal=goal,
             plan=plan,
@@ -722,8 +814,13 @@ class ManusCycle:
             parent_task_id=str(parent_task_id or "").strip(),
             attempt_no=max(1, int(attempt_no or 1)),
         )
+        #恢复运行时回填步骤产物
+        state.step_artifacts.update(_coerce_resume_step_artifacts(resume_plan_snapshot))
+        #构建任务的依赖关系
         normalize_dependencies(state.plan.steps)
+        #DAG 无环检测
         cycle_error = dag_cycle_error(state.plan.steps)
+        #DAG存在环结构
         if cycle_error:
             state.status = CycleStatus.FAILED
             state.failure_reason = cycle_error
@@ -742,6 +839,11 @@ class ManusCycle:
             state.outputs[step.step_id] = reuse_summary
             if not step.result_summary.strip():
                 step.result_summary = reuse_summary
+            if step.step_id not in state.step_artifacts:
+                state.step_artifacts[step.step_id] = {
+                    "tool_name": step.tool_name,
+                    "clean_text": reuse_summary,
+                }
         self._recompute_completed_steps(state)
         self._emit("plan.created", build_cycle_plan_payload(state))
 
@@ -919,11 +1021,16 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
                 "objective": step.objective,
                 "completion_criteria": step.completion_criteria,
                 "depends_on": list(step.depends_on),
+                "tool_name": step.tool_name,
+                "tool_args": dict(step.tool_args or {}),
                 "status": step.status.value,
+                "execution_mode": step.execution_mode,
+                "max_internal_rounds": step.max_internal_rounds,
                 "retry_count": step.retry_count,
                 "fallback_count": step.fallback_count,
                 "result_summary": _trim_text(step.result_summary),
                 "last_error": _trim_text(step.last_error),
+                "artifact": _build_prompt_safe_artifact_view(state.step_artifacts.get(step.step_id)),
                 "calls": calls,
             }
         )
@@ -954,6 +1061,10 @@ def build_cycle_plan_payload(state: CycleState) -> dict:
         "failure_reason": _trim_text(state.failure_reason),
         "final_answer": _trim_text(state.final_answer),
         "generated_files": list(state.generated_files),
+        "step_artifacts": {
+            step_id: _build_prompt_safe_artifact_view(artifact)
+            for step_id, artifact in state.step_artifacts.items()
+        },
         "steps": steps,
     }
 

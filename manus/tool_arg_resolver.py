@@ -71,16 +71,49 @@ def _collect_previous_results(
         if step.status != StepStatus.DONE:
             continue
         summary = (state.outputs.get(step.step_id) or step.result_summary or "").strip()
-        if not summary:
+        artifact = state.step_artifacts.get(step.step_id)
+        # artifact 是首选依赖面，因为里面是结构化字段；
+        # outputs/result_summary 只保留为兼容旧步骤的文本兜底。
+        artifact_view = _artifact_prompt_view(artifact)
+        if not summary and not artifact_view:
             continue
-        items.append(
-            {
-                "step_id": step.step_id,
-                "objective": step.objective,
-                "result_summary": summary[:2000],
-            }
-        )
+        row: dict[str, str] = {
+            "step_id": step.step_id,
+            "objective": step.objective,
+            "result_summary": summary[:2000],
+        }
+        if artifact_view:
+            row["artifact"] = json.dumps(artifact_view, ensure_ascii=False)
+        items.append(row)
     return items[-max_items:]
+
+
+def _artifact_prompt_view(artifact: Any) -> dict[str, Any]:
+    payload = artifact if isinstance(artifact, dict) else {}
+    if not payload:
+        return {}
+    out: dict[str, Any] = {}
+    for key in (
+        "tool_name",
+        "clean_text",
+        "screenshot_url",
+        "raw_ref",
+        "browser_session_id",
+        "browser_session_status",
+        "assumptions",
+        "generated_files",
+        "url",
+    ):
+        value = payload.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            out[key] = value[:2000]
+        elif isinstance(value, list):
+            out[key] = value[:3]
+        else:
+            out[key] = value
+    return out
 
 
 def _build_llm() -> Any | None:

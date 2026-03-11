@@ -5,14 +5,14 @@ import os
 from dataclasses import dataclass
 
 
-DEFAULT_MAX_ROUNDS = 50
-DEFAULT_MAX_STEP_RETRIES = 1
-DEFAULT_MAX_FALLBACKS_PER_STEP = 1
-DEFAULT_MAX_REPLANS = 10
-DEFAULT_LOOP_WINDOW = 3
-DEFAULT_DRIFT_REVIEW_INTERVAL = 4
-DEFAULT_PARALLEL_EXECUTION_ENABLED = True
-DEFAULT_PARALLEL_MAX_WORKERS = 4
+DEFAULT_MAX_ROUNDS = 50  # 主循环最大轮次，超过后停止执行
+DEFAULT_MAX_STEP_RETRIES = 1  # 单个步骤的最大重试次数
+DEFAULT_MAX_FALLBACKS_PER_STEP = 1  # 单个步骤允许触发的最大兜底次数
+DEFAULT_MAX_REPLANS = 10  # 运行过程中允许的最大重规划次数
+DEFAULT_LOOP_WINDOW = 3  # 重复动作检测窗口大小（最近 N 次行为）
+DEFAULT_DRIFT_REVIEW_INTERVAL = 4  # 每隔多少轮执行一次目标漂移复核
+DEFAULT_PARALLEL_EXECUTION_ENABLED = True  # 是否开启 ready 步骤并行执行
+DEFAULT_PARALLEL_MAX_WORKERS = 4  # 并行执行时的最大并发 worker 数
 
 
 def _get_required_env_int(name: str, minimum: int) -> int:

@@ -126,6 +126,13 @@ class StepEvaluator:
             reason = result.error_message or "execution failed"
             return EvaluationOutcome(passed=False, reason=reason, failure_kind="explicit")
 
+        if bool(result.metadata.get("bounded_react_exhausted")):
+            return EvaluationOutcome(
+                passed=False,
+                reason="bounded react exhausted before satisfying completion criteria",
+                failure_kind="implicit_unmet_criteria",
+            )
+
         output = (result.output or "").strip()
         if not output:
             return EvaluationOutcome(

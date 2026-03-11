@@ -1,6 +1,7 @@
 """Database configuration and session management."""
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import contextmanager
 from functools import lru_cache
@@ -21,10 +22,44 @@ class Base(DeclarativeBase):
     """SQLAlchemy declarative base."""
 
 
+logger = logging.getLogger(__name__)
+
+
+def _is_running_in_container() -> bool:
+    """判断当前进程是否运行在容器内。"""
+    if Path("/.dockerenv").exists():
+        return True
+    cgroup_path = Path("/proc/1/cgroup")
+    if cgroup_path.exists():
+        try:
+            text = cgroup_path.read_text(encoding="utf-8", errors="ignore")
+            return "docker" in text or "kubepods" in text
+        except OSError:
+            return False
+    return False
+
+
+def _resolve_mysql_host(raw_host: str) -> str:
+    """归一化 MySQL 主机。
+
+    说明：
+    - `host.docker.internal` 主要用于“容器访问宿主机”；
+    - 本机（非容器）直接调试时该地址在部分环境会出现能连端口但查询断连（2013）；
+    - 因此在非容器场景自动回退到 `127.0.0.1`，降低 PyCharm 本地调试踩坑概率。
+    """
+    host = str(raw_host or "").strip() or "127.0.0.1"
+    if host == "host.docker.internal" and not _is_running_in_container():
+        logger.warning(
+            "MYSQL_HOST=host.docker.internal detected outside container; fallback to 127.0.0.1 for local debug stability"
+        )
+        return "127.0.0.1"
+    return host
+
+
 def _build_mysql_dsn() -> str:
     user = os.getenv("MYSQL_USER", "root")
     password = os.getenv("MYSQL_PASSWORD", "19950617")
-    host = os.getenv("MYSQL_HOST", "192.168.1.25")
+    host = _resolve_mysql_host(os.getenv("MYSQL_HOST", "127.0.0.1"))
     port = os.getenv("MYSQL_PORT", "3306")
     database = os.getenv("MYSQL_DB", "aya")
     charset = os.getenv("MYSQL_CHARSET", "utf8mb4")

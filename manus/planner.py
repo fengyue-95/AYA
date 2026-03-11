@@ -170,6 +170,11 @@ class Planner:
                 continue
             completion = str(item.get("completion_criteria") or "").strip() or f"完成：{objective}"
             raw_step_id = str(item.get("step_id") or item.get("id") or f"s{idx}").strip() or f"s{idx}"
+            tool_name = str(item.get("tool_name") or item.get("tool") or "llm").strip() or "llm"
+            raw_tool_args = item.get("tool_args")
+            tool_args = dict(raw_tool_args) if isinstance(raw_tool_args, dict) else {}
+            execution_mode = str(item.get("execution_mode") or "").strip()
+            max_internal_rounds = item.get("max_internal_rounds")
             candidate_step_id = raw_step_id
             if candidate_step_id in seen_ids:
                 suffix = 2
@@ -184,6 +189,10 @@ class Planner:
                     step_id=candidate_step_id,
                     objective=objective,
                     completion_criteria=completion,
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    execution_mode=execution_mode or "decide_once",
+                    max_internal_rounds=max_internal_rounds or 1,
                     status=StepStatus.PENDING,
                 )
             )
@@ -242,58 +251,6 @@ class Planner:
         build_linear_dependencies(steps)
         return steps
 
-    @staticmethod
-    def _is_web_build_and_run_goal(goal: str) -> bool:
-        text = str(goal or "").strip()
-        if not text:
-            return False
-        lower = text.lower()
-        has_web = any(token in lower for token in ("html", "web", "网页", ".html"))
-        has_run = any(token in lower for token in ("运行", "run", "打开", "open", "浏览器", "browser", "本地", "localhost"))
-        has_build = any(token in lower for token in ("写", "实现", "开发", "制作", "build", "create", "code", "游戏", "game"))
-        return has_web and has_run and has_build
-
-    # def _enforce_web_build_run_multistep(
-    #     self,
-    #     goal: str,
-    #     steps: list[PlanStep],
-    # ) -> list[PlanStep]:
-    #     """强制“网页开发并本地运行”任务至少拆为多步，避免一步写文件即结束。"""
-    #     if not _bool_env("MANUS_ENFORCE_WEB_BUILD_RUN_MULTISTEP", True):
-    #         return steps
-    #     if not self._is_web_build_and_run_goal(goal):
-    #         return steps
-    #     if len(steps) >= 3:
-    #         return steps
-    #
-    #     template: list[PlanStep] = [
-    #         PlanStep(
-    #             step_id="s1",
-    #             objective="生成可直接运行的单文件 HTML 游戏代码（含 CSS/JS）",
-    #             completion_criteria="输出完整 HTML 源码，包含核心交互逻辑",
-    #             status=StepStatus.PENDING,
-    #         ),
-    #         PlanStep(
-    #             step_id="s2",
-    #             objective="将生成的 HTML 代码写入 index.html",
-    #             completion_criteria="index.html 文件创建成功且内容非空",
-    #             status=StepStatus.PENDING,
-    #         ),
-    #         PlanStep(
-    #             step_id="s3",
-    #             objective="启动本地静态服务以提供 index.html",
-    #             completion_criteria="本地服务启动成功并可访问",
-    #             status=StepStatus.PENDING,
-    #         ),
-    #         PlanStep(
-    #             step_id="s4",
-    #             objective="在本地浏览器打开并验证游戏可运行",
-    #             completion_criteria="页面可打开且至少完成一次关键交互验证",
-    #             status=StepStatus.PENDING,
-    #         ),
-    #     ]
-    #     # 尊重 max_steps 上限。
-    #     return template[: self._max_steps]
 
     def create_plan(
         self,
@@ -328,10 +285,6 @@ class Planner:
             steps = self._steps_from_payload(normalized, payload)
         else:
             steps = self._fallback_steps(normalized)
-        # steps = self._enforce_web_build_run_multistep(
-        #     goal=normalized,
-        #     steps=steps,
-        # )
         return Plan(goal=normalized, steps=steps)
 
     def replan(self, plan: Plan, failed_step_id: str, reason: str) -> Plan:

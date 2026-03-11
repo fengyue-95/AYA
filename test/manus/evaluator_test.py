@@ -60,3 +60,18 @@ def test_evaluator_uses_llm_judge_when_available(monkeypatch) -> None:
 
     assert outcome.passed is True
     assert outcome.failure_kind is None
+
+
+def test_evaluator_marks_bounded_react_exhausted_as_unmet_criteria(monkeypatch) -> None:
+    monkeypatch.setenv("MANUS_EVAL_LLM_CRITERIA_ENABLED", "0")
+    state, step, action, config = _build_test_context()
+    result = ExecutionResult(
+        success=True,
+        output="still searching",
+        metadata={"bounded_react_exhausted": True},
+    )
+
+    outcome = StepEvaluator().evaluate(state, step, action, result, config)
+
+    assert outcome.passed is False
+    assert outcome.failure_kind == "implicit_unmet_criteria"

@@ -35,7 +35,10 @@ def _build_action_fingerprint(action: Action) -> str:
     指纹用于循环检测：
     - 相同 tool + instruction + tool_args 会得到相同指纹
     """
-    payload = f"{action.tool}:{action.instruction.strip().lower()}:{action.tool_args}"
+    payload = (
+        f"{action.tool}:{action.instruction.strip().lower()}:{action.tool_args}:"
+        f"{action.execution_mode}:{action.max_internal_rounds}"
+    )
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
 
@@ -126,6 +129,8 @@ class StepExecutor:
             instruction=step.objective,
             tool=step.tool_name or "llm",
             tool_args=tool_args,
+            execution_mode=step.execution_mode,
+            max_internal_rounds=step.max_internal_rounds,
             metadata=metadata,
         )
 
@@ -136,11 +141,14 @@ class StepExecutor:
         - 即使 runner 抛异常，也不会中断主循环
         - metadata 一定带有耗时和动作上下文字段
         """
+        # 1) 预计算执行上下文（耗时起点、调用 ID、动作指纹、缓存开关）。
         started = time.perf_counter()
         call_id = f"{action.step_id}-{time.time_ns()}"
         action_fingerprint = _build_action_fingerprint(action)
         cache_enabled = _bool_env("MANUS_ACTION_CACHE_ENABLED", True)
         cache_failures = _bool_env("MANUS_ACTION_CACHE_INCLUDE_FAILURES", True)
+
+        # 2) 发送 tool.request 事件，供上层 UI/日志实时展示本次调用。
         self._emit(
             "tool.request",
             {
@@ -154,6 +162,8 @@ class StepExecutor:
                 },
             },
         )
+
+        # 3) 命中缓存则直接返回缓存结果（并补齐本次请求的诊断字段）。
         cached = state.action_result_cache.get(action_fingerprint) if cache_enabled else None
         if cached is not None:
             duration_ms = int((time.perf_counter() - started) * 1000)
@@ -192,6 +202,8 @@ class StepExecutor:
             )
             return result
 
+        # 4) 未命中缓存：调用注入的 _step_runner 执行动作。
+        #    bind_tool_event_context 用于把工具内部事件与 generated_files 回流到当前 state。
         try:
             with bind_tool_event_context(
                 emitter=self._emit,
@@ -210,6 +222,7 @@ class StepExecutor:
                 text = str(raw or "")
                 result = ExecutionResult(success=bool(text.strip()), output=text)
         except Exception as exc:
+            # 5) runner 异常统一收敛为失败结果，避免异常打断编排主循环。
             result = ExecutionResult(
                 success=False,
                 error_type=exc.__class__.__name__,
@@ -228,6 +241,7 @@ class StepExecutor:
             result.metadata.setdefault(key, value)
         result.metadata["cache_hit"] = False
 
+        # 7) 按配置回写缓存（默认成功/失败都可缓存，可通过环境变量关闭失败缓存）。
         should_cache = bool(result.success) or cache_failures
         if cache_enabled and should_cache:
             state.action_result_cache[action_fingerprint] = ExecutionResult(
@@ -238,6 +252,7 @@ class StepExecutor:
                 metadata=dict(result.metadata or {}),
             )
 
+        # 8) 发送 tool.response 事件并返回标准化结果。
         self._emit(
             "tool.response",
             {
