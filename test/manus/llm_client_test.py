@@ -261,3 +261,104 @@ def test_build_chat_step_runner_bounded_react_exhausts(monkeypatch) -> None:
 
     assert result.success is True
     assert result.metadata.get("bounded_react_exhausted") is True
+
+
+def test_build_chat_step_runner_bounded_react_feeds_method_hook_failure_to_llm(monkeypatch) -> None:
+    seen_observations: list[list[dict[str, object]]] = []
+    call_index = {"value": 0}
+
+    def fake_decide_step(**kwargs):
+        call_index["value"] += 1
+        current = [dict(item) for item in list(kwargs.get("observations") or [])]
+        seen_observations.append(current)
+        if call_index["value"] == 1:
+            return StepDecision(
+                kind="tool_call",
+                tool_name="browser-session-start",
+                tool_args={"task": "打开并检查页面"},
+            )
+        return StepDecision(kind="final_answer", final_answer="根据失败反馈已完成修复")
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class BrowserStartTool:
+        name = "browser-session-start"
+        description = ""
+
+        def invoke(self, args):
+            _ = args
+            return {"session_id": "s-1", "status": "running"}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[BrowserStartTool()],
+        session_id="s-test",
+    )
+    action = Action(
+        step_id="s1",
+        instruction="通过浏览器完成任务",
+        tool="llm",
+        tool_args={},
+        execution_mode="bounded_react",
+        max_internal_rounds=2,
+    )
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.output == "根据失败反馈已完成修复"
+    assert len(seen_observations) >= 2
+    feedback = seen_observations[1][0].get("method_hook_feedback")
+    assert isinstance(feedback, dict)
+    assert feedback.get("phase") == "post"
+    assert feedback.get("method_name") == "browser-session-start"
+
+
+def test_build_chat_step_runner_decide_once_repair_round_from_method_hook_failure(monkeypatch) -> None:
+    seen_observations: list[list[dict[str, object]]] = []
+    call_index = {"value": 0}
+
+    def fake_decide_step(**kwargs):
+        call_index["value"] += 1
+        current = [dict(item) for item in list(kwargs.get("observations") or [])]
+        seen_observations.append(current)
+        if call_index["value"] == 1:
+            return StepDecision(
+                kind="tool_call",
+                tool_name="browser-session-start",
+                tool_args={"task": "打开并检查页面"},
+            )
+        return StepDecision(kind="final_answer", final_answer="修复轮完成")
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class BrowserStartTool:
+        name = "browser-session-start"
+        description = ""
+
+        def invoke(self, args):
+            _ = args
+            return {"session_id": "s-2", "status": "running"}
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[BrowserStartTool()],
+        session_id="s-test",
+    )
+    action = Action(step_id="s1", instruction="执行浏览器步骤", tool="llm", tool_args={})
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.output == "修复轮完成"
+    assert call_index["value"] == 2
+    assert len(seen_observations) >= 2
+    feedback = seen_observations[1][0].get("method_hook_feedback")
+    assert isinstance(feedback, dict)
+    assert feedback.get("phase") == "post"

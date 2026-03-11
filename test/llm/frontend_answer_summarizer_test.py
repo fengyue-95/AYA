@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -36,8 +36,11 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
                 summarizer.summarize_answer_for_frontend("原文")
 
     def test_small_model_invoke_success(self) -> None:
+        captured: dict[str, object] = {}
+
         class FakeLLM:
-            def invoke(self, _prompt: str, config=None):
+            def invoke(self, _prompt, config=None):
+                captured["prompt"] = _prompt
                 _ = config
                 return AIMessage(content="段落1\n\n- 条目A\n- 条目B")
 
@@ -56,6 +59,13 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
             output = summarizer.summarize_answer_for_frontend("原文", session_id="sess-1")
         self.assertIn("条目A", output)
         mock_build.assert_called_once()
+        prompt = captured.get("prompt")
+        self.assertIsInstance(prompt, list)
+        self.assertEqual(len(prompt), 2)
+        self.assertIsInstance(prompt[0], SystemMessage)
+        self.assertIsInstance(prompt[1], HumanMessage)
+        self.assertIn("你是前端回答总结器", prompt[0].content)
+        self.assertIn("原始内容：\n原文", prompt[1].content)
 
     def test_build_reassurance_greeting_falls_back_when_disabled(self) -> None:
         with patch.dict("os.environ", {"CHAT_POLISH_ENABLED": "0"}):
@@ -64,8 +74,11 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         self.assertIn("生成一个关于医疗 AI 的白皮书", output)
 
     def test_build_reassurance_greeting_uses_small_model_when_available(self) -> None:
+        captured: dict[str, object] = {}
+
         class FakeLLM:
-            def invoke(self, _prompt: str, config=None):
+            def invoke(self, _prompt, config=None):
+                captured["prompt"] = _prompt
                 _ = config
                 return AIMessage(content="已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")
 
@@ -84,6 +97,13 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
             output = summarizer.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书", session_id="sess-2")
         self.assertEqual(output, "已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")
         mock_build.assert_called_once()
+        prompt = captured.get("prompt")
+        self.assertIsInstance(prompt, list)
+        self.assertEqual(len(prompt), 2)
+        self.assertIsInstance(prompt[0], SystemMessage)
+        self.assertIsInstance(prompt[1], HumanMessage)
+        self.assertIn("你是任务确认反馈润色器", prompt[0].content)
+        self.assertIn("用户需求：\n生成一个关于医疗 AI 的白皮书", prompt[1].content)
 
 
 if __name__ == "__main__":

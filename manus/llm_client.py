@@ -8,6 +8,10 @@ import time
 from typing import Any
 
 from manus.contracts import Action, CycleState, ExecutionResult, StepDecision
+from manus.tool_method_hooks import (
+    build_method_hook_failure_observation,
+    execute_tool_with_method_hooks,
+)
 from manus.tool_output_summarizer import ToolOutputSummarizer
 from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
@@ -551,17 +555,28 @@ def _execute_named_tool(
             error_message=f"tool not found for requested tool={requested_tool_name}",
         )
 
-    # 2) 执行工具调用。这里统一捕获异常，避免异常穿透到编排主循环。
-    try:
-        raw = _invoke_tool_direct(selected_tool, dict(requested_tool_args or {}))
-        selected_name = _normalize_tool_name(getattr(selected_tool, "name", requested_tool_name))
-
-    except Exception as exc:
-        return ExecutionResult(
-            success=False,
-            error_type=exc.__class__.__name__,
-            error_message=str(exc),
-        )
+    selected_name = _normalize_tool_name(getattr(selected_tool, "name", requested_tool_name))
+    raw, hook_error = execute_tool_with_method_hooks(
+        method_name=selected_name or requested_tool_name,
+        tool_specs=tool_specs,
+        requested_tool_args=dict(requested_tool_args or {}),
+        normalize_tool_name=_normalize_tool_name,
+        invoke_tool=lambda args: _invoke_tool_direct(selected_tool, args),
+        wait_browser_result_until_terminal=lambda start_output, rows: _invoke_browser_result_until_terminal(
+            start_output=start_output,
+            tool_specs=rows,
+        ),
+        coerce_mapping=_coerce_mapping,
+        extract_browser_status=_extract_browser_status,
+        extract_browser_session_id=_extract_browser_session_id,
+        build_browser_error_result=lambda snapshot, status, browser_session_id: _build_browser_error_result(
+            snapshot=snapshot,
+            status=status,
+            browser_session_id=browser_session_id,
+        ),
+    )
+    if hook_error is not None:
+        return hook_error
 
     # 4) 将工具原始输出序列化为文本，并做空输出拦截。
     content = _serialize_tool_output_raw(raw).strip()
@@ -688,8 +703,15 @@ def _run_bounded_react(
             observations=observations,
         )
 
-        # 工具失败直接返回，不在本函数内做重试，由外层重试/重规划策略兜底。
         if not tool_result.success:
+            hook_observation = build_method_hook_failure_observation(
+                tool_result=tool_result,
+                round_index=round_index,
+                fallback_tool_name=decision.tool_name,
+            )
+            if hook_observation is not None:
+                observations.append(hook_observation)
+                continue
             return tool_result
 
         # 记录最近一轮工具输出，供后续 observation 与兜底返回使用。
@@ -818,7 +840,7 @@ def build_chat_step_runner(
                 },
             )
         # decide_once 的另一个分支：模型返回 tool_call，则执行该工具并回传结果。
-        return _execute_named_tool(
+        first_result = _execute_named_tool(
             tool_specs=tool_specs,
             requested_tool_name=decision.tool_name,
             requested_tool_args=decision.tool_args,
@@ -826,6 +848,54 @@ def build_chat_step_runner(
             summarizer=summarizer,
             completion_source="tool_output",
             assumptions=decision.assumptions,
+        )
+        if first_result.success:
+            return first_result
+
+        hook_observation = build_method_hook_failure_observation(
+            tool_result=first_result,
+            round_index=1,
+            fallback_tool_name=decision.tool_name,
+        )
+        if hook_observation is None:
+            return first_result
+
+        repair_decision = _decide_step(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            action=single_round_action,
+            state=state,
+            tool_specs=tool_specs,
+            session_id=session_id,
+            observations=[hook_observation],
+            round_index=2,
+        )
+        if repair_decision is None:
+            return first_result
+        if repair_decision.kind == "final_answer":
+            repaired = repair_decision.final_answer.strip()
+            return ExecutionResult(
+                success=True,
+                output=repaired,
+                metadata={
+                    "step_completion_source": "final_answer",
+                    "step_artifact": _build_final_artifact(
+                        text=repaired,
+                        assumptions=repair_decision.assumptions,
+                        completion_source="final_answer",
+                        observations=[hook_observation],
+                    ),
+                },
+            )
+        return _execute_named_tool(
+            tool_specs=tool_specs,
+            requested_tool_name=repair_decision.tool_name,
+            requested_tool_args=repair_decision.tool_args,
+            instruction=action.instruction,
+            summarizer=summarizer,
+            completion_source="tool_output",
+            assumptions=repair_decision.assumptions,
+            observations=[hook_observation],
         )
 
     return _runner

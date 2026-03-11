@@ -5,7 +5,7 @@ import os
 import re
 from typing import Any
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from service.common.langchain_factory import build_chat_llm
 from service.common.langfuse_integration import (
@@ -88,7 +88,7 @@ def _read_required_int_env(name: str, minimum: int = 1) -> int:
     return parsed
 
 
-def _invoke_llm_with_session_config(llm: Any, prompt: str, session_id: str | None) -> Any:
+def _invoke_llm_with_session_config(llm: Any, prompt: Any, session_id: str | None) -> Any:
     invoke_config = build_langchain_invoke_config(session_id=session_id)
     if invoke_config is None:
         return llm.invoke(prompt)
@@ -121,6 +121,23 @@ def _build_small_model(session_id: str | None = None) -> Any:
     return llm
 
 
+def _build_frontend_summary_messages(raw_limited: str) -> list[Any]:
+    return [
+        SystemMessage(
+            content=(
+                "你是前端回答总结器。\n"
+                "硬性要求：\n"
+                "1. 保留原意，不新增事实，要有归纳，不要重复输出；\n"
+                "2. 不要使用Markdown格式；\n"
+                "3. 结构清晰，可分段或列表；\n"
+                "4. 语言简洁，直接输出最终文本；\n"
+                "5. 最多输出300个字。"
+            )
+        ),
+        HumanMessage(content=f"原始内容：\n{raw_limited}"),
+    ]
+
+
 def summarize_answer_for_frontend(answer: str, session_id: str | None = None) -> str:
     """调用小模型整理前端展示文本。"""
     raw = (answer or "").strip()
@@ -135,17 +152,8 @@ def summarize_answer_for_frontend(answer: str, session_id: str | None = None) ->
     raw_limited = raw[: max(200, max_chars)]
 
     llm = _build_small_model(session_id=session_id)
-    prompt = (
-        "你是前端回答总结器。请把下面内容整理为更易读的聊天展示文本。\n"
-        "硬性要求：\n"
-        "1. 保留原意，不新增事实，要有归纳，不要重复输出；\n"
-        "2. 不要使用Markdown格式；\n"
-        "3. 结构清晰，可分段或列表；\n"
-        "4. 语言简洁，直接输出最终文本。\n"
-        "5. 最多输出300个字。\n\n"
-        f"原始内容：\n{raw_limited}"
-    )
-    message = _invoke_llm_with_session_config(llm, prompt, session_id)
+    messages = _build_frontend_summary_messages(raw_limited)
+    message = _invoke_llm_with_session_config(llm, messages, session_id)
     polished = _extract_ai_content(message)
     if not polished:
         raise RuntimeError("前端回答总结器返回空结果")
@@ -157,6 +165,23 @@ def _build_reassurance_fallback(user_request: str) -> str:
     if topic:
         return f"已收到您的需求，正在开始处理：{topic}"
     return "已收到您的需求，正在开始处理。"
+
+
+def _build_reassurance_messages(raw_limited: str) -> list[Any]:
+    return [
+        SystemMessage(
+            content=(
+                "你是任务确认反馈润色器。\n"
+                "硬性要求：\n"
+                "1. 不偏离主题，不新增事实，不承诺未完成的结果；\n"
+                "2. 明确表达已收到需求并正在处理；\n"
+                "3. 只输出一句中文，不使用 Markdown、引号、标题或解释；\n"
+                "4. 保留核心任务，省略冗长细节；\n"
+                "5. 控制在 30 到 60 个字。"
+            )
+        ),
+        HumanMessage(content=f"用户需求：\n{raw_limited}"),
+    ]
 
 
 def build_reassurance_greeting(user_request: str, session_id: str | None = None) -> str:
@@ -174,17 +199,8 @@ def build_reassurance_greeting(user_request: str, session_id: str | None = None)
         max_chars = int(max_chars_raw) if max_chars_raw else 8000
         raw_limited = raw[: max(200, max_chars)]
         llm = _build_small_model(session_id=session_id)
-        prompt = (
-            "你是任务确认反馈润色器。请根据用户需求生成一句任务开始前展示给用户的确认反馈。\n"
-            "硬性要求：\n"
-            "1. 不偏离主题，不新增事实，不承诺未完成的结果；\n"
-            "2. 明确表达已收到需求并正在处理；\n"
-            "3. 只输出一句中文，不使用 Markdown、引号、标题或解释；\n"
-            "4. 保留核心任务，省略冗长细节；\n"
-            "5. 控制在 30 到 60 个字。\n\n"
-            f"用户需求：\n{raw_limited}"
-        )
-        message = _invoke_llm_with_session_config(llm, prompt, session_id)
+        messages = _build_reassurance_messages(raw_limited)
+        message = _invoke_llm_with_session_config(llm, messages, session_id)
         polished = _single_line_text(_extract_ai_content(message)).strip("“”\"' ")
         if not polished:
             return fallback
