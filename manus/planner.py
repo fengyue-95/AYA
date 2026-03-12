@@ -3,7 +3,6 @@
 职责：
 1. 把用户目标拆成可执行步骤（PlanStep）
 2. 控制步骤数量与基础质量（objective/completion_criteria）
-3. 在失败后按最小影响原则做 replan
 """
 from __future__ import annotations
 
@@ -336,31 +335,3 @@ class Planner:
         else:
             steps = self._fallback_steps(normalized)
         return Plan(goal=normalized, steps=steps)
-
-    def replan(self, plan: Plan, failed_step_id: str, reason: str) -> Plan:
-        """仅重写失败步骤及其后续步骤；已完成步骤保持不变。
-
-        设计目标：
-        - 最大化保留已完成工作，避免“全盘推倒重来”
-        - 对失败链路进行最小化重置
-        """
-        seen_failed = False
-        for step in plan.steps:
-            if step.step_id == failed_step_id:
-                seen_failed = True
-                if step.status != StepStatus.DONE:
-                    detail = reason.strip() or "上一步失败"
-                    step.objective = f"{step.objective}（修正：{detail}）"
-                    step.status = StepStatus.PENDING
-                    step.last_error = detail
-                    step.retry_count = 0
-                    step.fallback_count = 0
-                continue
-
-            if seen_failed and step.status != StepStatus.DONE:
-                # 失败步骤之后的未完成步骤全部回退等待重做。
-                step.status = StepStatus.PENDING
-                step.last_error = ""
-                step.retry_count = 0
-                step.fallback_count = 0
-        return plan

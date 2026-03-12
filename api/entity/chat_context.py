@@ -46,8 +46,6 @@ class ManusPlanStepContext(BaseModel):
     tool_name: str = Field(default="llm", description="建议工具名")
     tool_args: dict = Field(default_factory=dict, description="建议工具入参")
     status: str = Field(description="步骤状态")
-    retry_count: int = Field(default=0, description="重试次数")
-    fallback_count: int = Field(default=0, description="降级次数")
     result_summary: str = Field(default="", description="结果摘要")
     last_error: str = Field(default="", description="最后一次错误")
     calls: list[ManusCallContext] = Field(default_factory=list, description="步骤调用明细")
@@ -55,14 +53,6 @@ class ManusPlanStepContext(BaseModel):
 
 class ManusPlanContext(BaseModel):
     """manus 计划与执行态。"""
-
-    class ReplanItem(BaseModel):
-        """一次重规划映射。"""
-
-        round_index: int = Field(default=0, description="发生重规划时的轮次")
-        reason: str = Field(default="", description="触发重规划的原因")
-        replaced_step_id: str = Field(default="", description="被替换的原步骤 ID")
-        new_step_ids: list[str] = Field(default_factory=list, description="新注入步骤 ID 列表")
 
     goal: str = Field(description="任务目标")
     task_id: str = Field(default="", description="任务运行 ID（run_id）")
@@ -74,10 +64,8 @@ class ManusPlanContext(BaseModel):
     attempt_no: int = Field(default=1, description="任务链尝试次数")
     round_index: int = Field(description="当前循环轮次")
     completed_steps: int = Field(description="已完成步骤数")
-    replan_count: int = Field(description="重规划次数")
     awaiting_slots: list[str] = Field(default_factory=list, description="当前待补充槽位")
     clarification_questions: list[dict] = Field(default_factory=list, description="待补充问题列表")
-    replan_history: list[ReplanItem] = Field(default_factory=list, description="重规划映射历史")
     failure_reason: str = Field(default="", description="失败原因")
     final_answer: str = Field(default="", description="最终答案")
     steps: list[ManusPlanStepContext] = Field(default_factory=list, description="步骤列表")

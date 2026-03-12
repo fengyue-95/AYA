@@ -1,8 +1,8 @@
 """Tests for PromptTemplatesDAO."""
 from __future__ import annotations
 
-from dao.agent_domains_dao import AgentDomainsDAO
-from dao.prompt_templates_dao import PromptTemplatesDAO
+from service.storage.mysql_dao.agent_domains_dao import AgentDomainsDAO
+from service.storage.mysql_dao.prompt_templates_dao import PromptTemplatesDAO
 from test.mysql.mysql_test_base import MySQLDaoTestCase
 
 

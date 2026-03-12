@@ -105,7 +105,7 @@ def test_build_chat_step_runner_keeps_all_tools_for_llm_decision(monkeypatch) ->
     result = runner(action, _build_state())
     assert result.success is True
     assert captured["tool_names"] == ["query-tickets", "maps_geo"]
-    assert result.metadata.get("step_completion_source") == "final_answer"
+    assert result.metadata.get("step_completion_source") == "bounded_react"
 
 
 def test_decide_step_uses_system_and_human_messages(monkeypatch) -> None:
@@ -195,14 +195,21 @@ def test_build_chat_step_runner_applies_tool_summary(monkeypatch) -> None:
     assert result.metadata.get("tool_output_summary_applied") is True
 
 
-def test_build_chat_step_runner_decide_once_tool_call(monkeypatch) -> None:
+def test_build_chat_step_runner_decide_once_requires_final_answer_after_tool_call(monkeypatch) -> None:
+    decisions = iter(
+        [
+            StepDecision(
+                kind="tool_call",
+                tool_name="query-tickets",
+                tool_args={"from_station": "南京", "to_station": "杭州", "train_date": "2026-03-01"},
+                assumptions=["使用默认成人票"],
+            ),
+            StepDecision(kind="final_answer", final_answer="查票完成"),
+        ]
+    )
+
     def fake_decide_step(**_kwargs):
-        return StepDecision(
-            kind="tool_call",
-            tool_name="query-tickets",
-            tool_args={"from_station": "南京", "to_station": "杭州", "train_date": "2026-03-01"},
-            assumptions=["使用默认成人票"],
-        )
+        return next(decisions)
 
     import manus.llm_client as llm_client_module
 
@@ -226,10 +233,10 @@ def test_build_chat_step_runner_decide_once_tool_call(monkeypatch) -> None:
     result = runner(action, _build_state())
 
     assert result.success is True
-    assert result.metadata.get("step_completion_source") == "tool_output"
+    assert result.output == "查票完成"
+    assert result.metadata.get("step_completion_source") == "bounded_react"
     artifact = result.metadata.get("step_artifact") or {}
-    assert artifact.get("tool_name") == "query-tickets"
-    assert artifact.get("assumptions") == ["使用默认成人票"]
+    assert artifact.get("tool_name") == "llm"
 
 
 def test_build_chat_step_runner_decide_once_ask_user_returns_control_signal(monkeypatch) -> None:
@@ -359,7 +366,8 @@ def test_build_chat_step_runner_bounded_react_exhausts(monkeypatch) -> None:
 
     result = runner(action, _build_state())
 
-    assert result.success is True
+    assert result.success is False
+    assert result.error_type == "BoundedReactExhausted"
     assert result.metadata.get("bounded_react_exhausted") is True
 
 

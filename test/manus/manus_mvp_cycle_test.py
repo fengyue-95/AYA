@@ -31,52 +31,36 @@ def test_mvp_cycle_completes_on_success() -> None:
     assert state.completed_steps >= 1
 
 
-def test_mvp_cycle_retries_explicit_error_then_succeeds() -> None:
-    calls = {"count": 0}
-
+def test_mvp_cycle_aborts_on_first_failure() -> None:
     def runner(_action, _state):
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return ExecutionResult(
-                success=False,
-                error_type="RuntimeError",
-                error_message="mock failure",
-            )
-        return ExecutionResult(success=True, output="recovered")
+        return ExecutionResult(
+            success=False,
+            error_type="RuntimeError",
+            error_message="mock failure",
+        )
 
     state = run_manus_cycle(
         goal="输出恢复结果",
         step_runner=runner,
-        config=OrchestrationConfig(max_rounds=4, max_step_retries=1),
+        config=OrchestrationConfig(max_rounds=4),
     )
-    assert state.status == CycleStatus.COMPLETED
-    assert calls["count"] == 2
-    assert state.plan.steps[0].retry_count == 1
+    assert state.status == CycleStatus.ABORTED
+    assert state.failure_reason == "mock failure"
+    assert state.plan.steps[0].status == StepStatus.FAILED
 
 
-def test_mvp_cycle_handles_empty_success_with_fallback() -> None:
-    calls = {"count": 0}
-
-    def runner(action, _state):
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return ExecutionResult(success=True, output="")
-        assert "改变策略" in action.instruction
-        return ExecutionResult(success=True, output="fallback output")
+def test_mvp_cycle_accepts_empty_success_without_fallback() -> None:
+    def runner(_action, _state):
+        return ExecutionResult(success=True, output="")
 
     state = run_manus_cycle(
         goal="输出非空结果",
         step_runner=runner,
-        config=OrchestrationConfig(
-            max_rounds=4,
-            max_step_retries=0,
-            max_fallbacks_per_step=1,
-            max_replans=0,
-        ),
+        config=OrchestrationConfig(max_rounds=4),
     )
     assert state.status == CycleStatus.COMPLETED
-    assert state.final_answer == "fallback output"
-    assert state.plan.steps[0].fallback_count == 1
+    assert state.plan.steps[0].status == StepStatus.DONE
+    assert state.plan.steps[0].result_summary == ""
 
 
 def test_planner_outputs_steps_only_and_executor_defaults_to_llm() -> None:
@@ -161,11 +145,9 @@ def test_planner_enforces_multistep_for_web_build_and_local_run_goal() -> None:
         available_tools=[FileWriteTool(), BashBackgroundTool(), BrowserTool()],
     )
 
-    assert len(plan.steps) == 4
-    assert plan.steps[0].objective
-    assert plan.steps[1].objective
-    assert plan.steps[2].objective
-    assert plan.steps[3].objective
+    assert len(plan.steps) == 1
+    assert plan.steps[0].objective == "用html写一个俄罗斯方块小游戏，并在本地浏览器中运行这个小游戏"
+    assert plan.steps[0].depends_on == []
 
 
 def test_planner_generate_plan_by_llm_does_not_inject_tool_specs(monkeypatch) -> None:
@@ -458,25 +440,8 @@ def test_runtime_resolver_prefers_step_artifacts(monkeypatch) -> None:
     assert "screenshot_url" in str(previous_results[0]["artifact"])
 
 
-def test_replan_injects_substeps_from_create_plan() -> None:
-    def fake_generator(goal: str, _tools: list[dict[str, str]]):
-        if "失败步骤目标" in goal:
-            return {
-                "steps": [
-                    {
-                        "objective": "子步骤A：补采集可验证结果",
-                        "completion_criteria": "拿到A结果",
-                        "tool": "llm",
-                        "tool_args": {},
-                    },
-                    {
-                        "objective": "子步骤B：汇总并输出",
-                        "completion_criteria": "拿到B结果",
-                        "tool": "llm",
-                        "tool_args": {},
-                    },
-                ]
-            }
+def test_cycle_aborts_without_replan_on_failed_step() -> None:
+    def fake_generator(_goal: str, _tools: list[dict[str, str]]):
         return {
             "steps": [
                 {
@@ -486,7 +451,7 @@ def test_replan_injects_substeps_from_create_plan() -> None:
                     "tool_args": {},
                 },
                 {
-                    "objective": "后续步骤：应在重规划后继续执行",
+                    "objective": "后续步骤：不应继续执行",
                     "completion_criteria": "后续步骤完成",
                     "tool": "llm",
                     "tool_args": {},
@@ -501,7 +466,7 @@ def test_replan_injects_substeps_from_create_plan() -> None:
             return ExecutionResult(
                 success=False,
                 error_type="MockFailed",
-                error_message="need replan",
+                error_message="need abort",
             )
         return ExecutionResult(success=True, output=f"ok: {action.instruction}")
 
@@ -510,34 +475,18 @@ def test_replan_injects_substeps_from_create_plan() -> None:
     cycle = ManusCycle(
         planner=planner,
         executor=StepExecutor(step_runner=runner),
-        config=OrchestrationConfig(
-            max_rounds=8,
-            max_step_retries=0,
-            max_fallbacks_per_step=0,
-            max_replans=1,
-        ),
+        config=OrchestrationConfig(max_rounds=8),
         event_sink=lambda event_type, payload: emitted_events.append((event_type, payload)),
     )
-    state = cycle.run(goal="验证 replan 注入", available_tools=None)
+    state = cycle.run(goal="验证失败即中止", available_tools=None)
 
-    assert state.status == CycleStatus.COMPLETED
-    assert state.replan_count == 1
-    objectives = [step.objective for step in state.plan.steps]
-    assert objectives == [
-        "子步骤A：补采集可验证结果",
-        "子步骤B：汇总并输出",
-        "基于子步骤结果复核并完成：原始步骤：先执行会失败",
-        "后续步骤：应在重规划后继续执行",
-    ]
-    assert all(step.status.value == "done" for step in state.plan.steps)
+    assert state.status == CycleStatus.ABORTED
+    assert state.failure_reason == "need abort"
+    assert [step.status.value for step in state.plan.steps] == ["failed", "pending"]
     payload = build_cycle_plan_payload(state)
-    assert payload["replan_history"]
-    latest_mapping = payload["replan_history"][-1]
-    assert latest_mapping["replaced_step_id"] == "s1"
-    assert latest_mapping["new_step_ids"][:2] == ["s1.rp1.1", "s1.rp1.2"]
-    assert latest_mapping["new_step_ids"][-1] == "s1"
-    replan_events = [item for item in emitted_events if item[0] == "replan.applied"]
-    assert replan_events
+    assert "failure_reason" in payload
+    assert "replan_history" not in payload
+    assert all(item[0] != "replan.applied" for item in emitted_events)
 
 
 def test_resume_snapshot_rehydrates_done_step_output_from_calls() -> None:
@@ -581,7 +530,7 @@ def test_resume_snapshot_rehydrates_done_step_output_from_calls() -> None:
     state = run_manus_cycle(
         goal="继续测试计算器",
         step_runner=runner,
-        config=OrchestrationConfig(max_rounds=3, drift_review_interval=0),
+        config=OrchestrationConfig(max_rounds=3),
         resume_plan_snapshot=snapshot,
     )
 

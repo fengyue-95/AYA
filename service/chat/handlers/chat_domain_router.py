@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
+from service.common.input_normalizer import SmartInputNormalizer
 from service.common.langchain_factory import build_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
 from service.common.embedding_provider import get_embedding
@@ -31,8 +32,6 @@ from service.storage.redis_session_service import (
     set_global_cache_hash,
 )
 from service.storage.vector_service import search_global_domain_match
-from tool.InputNormalizer import SmartInputNormalizer
-
 
 class MessageLike(Protocol):
     role: str

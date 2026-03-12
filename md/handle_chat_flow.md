@@ -461,7 +461,6 @@ E --> F["结束"]
 - `memory_store.append_message`：
   `/Users/fengyue/PycharmProjects/AYA/service/chat/store/memory_store.py:23`
 - `ChatSessionsDAO.ensure_session`：
-  `/Users/fengyue/PycharmProjects/AYA/dao/chat_dao.py:91`
+  `/Users/fengyue/PycharmProjects/AYA/service/storage/mysql_dao/chat_dao.py:91`
 - `ChatMessagesDAO.create`：
-  `/Users/fengyue/PycharmProjects/AYA/dao/chat_dao.py:131`
-
+  `/Users/fengyue/PycharmProjects/AYA/service/storage/mysql_dao/chat_dao.py:131`

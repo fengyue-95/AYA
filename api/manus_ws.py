@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from api.entity.chat_message import ChatMessage
 from api.entity.manus_event_schema import RunState, RunStatus
-from api.manus_run_store import (
+from service.storage.redis_run_event_service import (
     load_run_events_after,
     load_run_meta,
     persist_run_event,
@@ -298,14 +298,12 @@ def _canonical_type_and_payload(
                 "steps": list(data.get("steps") or []),
                 "round_index": int(data.get("round_index") or 0),
                 "completed_steps": int(data.get("completed_steps") or 0),
-                "replan_count": int(data.get("replan_count") or 0),
                 "failure_reason": str(data.get("failure_reason") or ""),
                 "final_answer": str(data.get("final_answer") or ""),
                 "awaiting_slots": list(data.get("awaiting_slots") or []),
                 "clarification_questions": _to_jsonable_question_rows(
                     data.get("clarification_questions")
                 ),
-                "replan_history": list(data.get("replan_history") or []),
             },
         )
     if event_type == "step.started":
@@ -357,16 +355,6 @@ def _canonical_type_and_payload(
                 "status": str(data.get("status") or "pending"),
                 "result_summary": str(data.get("result_summary") or ""),
                 "error": str(data.get("error") or ""),
-            },
-        )
-    if event_type == "replan.applied":
-        return (
-            "REPLAN_APPLIED",
-            {
-                "replaced_step_id": str(data.get("replaced_step_id") or ""),
-                "new_step_ids": list(data.get("new_step_ids") or []),
-                "reason": str(data.get("reason") or ""),
-                "round_index": data.get("round_index"),
             },
         )
     if event_type == "clarification.requested":
@@ -517,7 +505,6 @@ async def _publish_event(run_id: str, event_type: str, payload: dict[str, Any]) 
         "plan.created",
         "step.started",
         "step.updated",
-        "replan.applied",
         "run.paused",
         "run.completed",
         "run.error",

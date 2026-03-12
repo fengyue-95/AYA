@@ -8,7 +8,8 @@ This document explains how to seed the domain knowledge dataset into Qdrant.
 
 ## Env
 - `QDRANT_URL` (required)
-- `QDRANT_COLLECTION` (default: `domain_knowledge`)
+- `QDRANT_DOMAIN_COLLECTION` (default: `domain_knowledge`)
+- `QDRANT_COLLECTION` (legacy fallback alias)
 - `QDRANT_DISTANCE` (default: `Cosine`)
 - `QDRANT_VECTOR_NAME` (optional, named vector)
 
@@ -18,7 +19,7 @@ Embedding provider (Ollama only):
 
 ## Run
 ```bash
-python /Users/fengyue/PycharmProjects/AYA/tool/seed_domain_knowledge.py
+python /Users/fengyue/PycharmProjects/AYA/scripts/seed_domain_knowledge.py
 ```
 
 Options:

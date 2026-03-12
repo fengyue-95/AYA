@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
 from api.entity.chat_message import ChatAttachment
-from dao.db import dispose_engine
 from service.storage.mysql_chat_service import (
     count_user_sessions,
     get_session_by_id,
@@ -19,6 +18,7 @@ from service.storage.mysql_chat_service import (
     list_user_sessions,
     soft_delete_session,
 )
+from service.storage.mysql_dao.db import dispose_engine
 from service.task_steps import get_latest_task_plan_by_session, get_task_plan_by_session_task
 
 router = APIRouter()

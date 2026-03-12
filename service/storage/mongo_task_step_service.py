@@ -15,7 +15,7 @@
   base_goal, is_resumable, run_status, last_seq, created_at, updated_at
 - step 级字段：
   step_id, step_order, step_name, task_name, objective, completion_criteria,
-  task_status, result_summary, retry_count, fallback_count, last_error, calls
+  task_status, result_summary, last_error, calls
 
 一致性策略：
 - 用 last_seq 做门控，低序号事件不会覆盖高序号快照；
@@ -125,8 +125,6 @@ def upsert_task_step_rows(
                 or "pending"
             )
             completion_criteria = str(step.get("completion_criteria") or "").strip()
-            retry_count = _safe_int(step.get("retry_count"), default=0, minimum=0)
-            fallback_count = _safe_int(step.get("fallback_count"), default=0, minimum=0)
             last_error = str(step.get("last_error") or "").strip()
             calls = step.get("calls")
             calls_rows = [dict(item) for item in list(calls or []) if isinstance(item, dict)]
@@ -198,16 +196,6 @@ def upsert_task_step_rows(
                         },
                         "result_summary": {
                             "$cond": [should_apply_expr, result_summary, "$result_summary"]
-                        },
-                        "retry_count": {
-                            "$cond": [should_apply_expr, retry_count, {"$ifNull": ["$retry_count", 0]}]
-                        },
-                        "fallback_count": {
-                            "$cond": [
-                                should_apply_expr,
-                                fallback_count,
-                                {"$ifNull": ["$fallback_count", 0]},
-                            ]
                         },
                         "last_error": {"$cond": [should_apply_expr, last_error, "$last_error"]},
                         "calls": {"$cond": [should_apply_expr, calls_rows, {"$ifNull": ["$calls", []]}]},
@@ -332,7 +320,7 @@ def get_task_step_rows(session_id: str, task_id: str) -> list[dict[str, Any]]:
 
     返回字段：
     - step_id, step_order, step_name, objective, completion_criteria,
-      task_status, result_summary, retry_count, fallback_count, last_error, calls, run_status
+      task_status, result_summary, last_error, calls, run_status
     """
     sid = str(session_id or "").strip()
     tid = str(task_id or "").strip()
@@ -354,8 +342,6 @@ def get_task_step_rows(session_id: str, task_id: str) -> list[dict[str, Any]]:
                     "completion_criteria": 1,
                     "task_status": 1,
                     "result_summary": 1,
-                    "retry_count": 1,
-                    "fallback_count": 1,
                     "last_error": 1,
                     "calls": 1,
                     "run_status": 1,

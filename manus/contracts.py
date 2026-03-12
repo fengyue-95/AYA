@@ -1,7 +1,7 @@
 """manus orchestration contracts.
 
 MVP 目标：
-- 提供 planner / executor / evaluator / corrector / cycle 的统一数据结构
+- 提供 planner / executor / cycle 的统一数据结构
 - 明确状态机状态，避免模块间隐式耦合
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ class StepStatus(str, Enum):
     - PENDING：等待调度
     - ACTIVE：当前正在执行
     - DONE：执行通过并完成
-    - FAILED：本轮失败（可能被后续纠错重置回 pending）
+    - FAILED：步骤执行失败
     - SKIPPED：被上层策略主动跳过
     """
 
@@ -82,23 +82,13 @@ class CycleStatus(str, Enum):
     ABORTED = "aborted"
 
 
-class CorrectionStrategy(str, Enum):
-    """纠错升级策略（按优先级逐步升级）。"""
-
-    NONE = "none"
-    RETRY = "retry"
-    FALLBACK = "fallback"
-    REPLAN = "replan"
-    ABORT = "abort"
-
-
 @dataclass
 class PlanStep:
     """单个可执行步骤。
 
     字段约束：
     - step_id：步骤唯一标识（如 s1/s2）
-    - objective：步骤目标，尽量保持“单一步骤做一件事”
+    - objective：步骤目标，尽量保持“单个语义子目标”
     - completion_criteria：判定步骤是否完成的最小标准
     - depends_on：当前步骤依赖的前置步骤 step_id 列表（用于 DAG 调度）
     - tool_name/tool_args：执行层动作快照（planner 阶段默认 llm + {}）
@@ -114,8 +104,6 @@ class PlanStep:
     status: StepStatus = StepStatus.PENDING
     execution_mode: ExecutionMode = _DEFAULT_LLM_EXECUTION_MODE
     max_internal_rounds: int = 1
-    retry_count: int = 0
-    fallback_count: int = 0
     result_summary: str = ""
     last_error: str = ""
     call_history: list["StepCallRecord"] = field(default_factory=list)
@@ -142,7 +130,7 @@ class Action:
 
     约定：
     - Action 是 Step 在某一轮被调度时的“执行快照”
-    - 可与 PlanStep 解耦，便于在 fallback/replan 时局部覆盖
+    - 可与 PlanStep 解耦，便于执行期动态补齐参数或元数据
     """
 
     step_id: str
@@ -189,24 +177,6 @@ class StepDecision:
 
 
 @dataclass
-class EvaluationOutcome:
-    """评估器输出（判断是否通过 + 失败类型）。"""
-
-    passed: bool
-    reason: str = ""
-    failure_kind: str | None = None
-
-
-@dataclass
-class CorrectionDecision:
-    """纠错器输出（下一步策略决策）。"""
-
-    strategy: CorrectionStrategy
-    reason: str = ""
-    updated_action: Action | None = None
-
-
-@dataclass
 class CycleTrace:
     """循环轨迹事件（轻量文本日志）。"""
 
@@ -231,22 +201,12 @@ class StepCallRecord:
 
 
 @dataclass
-class ReplanRecord:
-    """一次重规划映射记录。"""
-
-    round_index: int
-    reason: str
-    replaced_step_id: str
-    new_step_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
 class CycleState:
     """主循环共享状态。
 
     说明：
     - 这是 orchestration 的单一事实来源（single source of truth）
-    - planner/executor/evaluator/corrector 都围绕该状态读写
+    - planner/executor/cycle 都围绕该状态读写
     """
 
     goal: str  # 当前运行要达成的目标（本轮任务目标）
@@ -256,12 +216,9 @@ class CycleState:
     current_step_id: str | None = None  # 当前正在执行的步骤 ID
     round_index: int = 0  # 主循环轮次计数
     completed_steps: int = 0  # 已完成步骤数量
-    replan_count: int = 0  # 已触发重规划次数
     outputs: dict[str, str] = field(default_factory=dict)  # 每个步骤的文本输出（step_id -> summary）
     step_artifacts: dict[str, dict[str, Any]] = field(default_factory=dict)  # 每步产物（结构化中间结果）
-    action_fingerprints: list[str] = field(default_factory=list)  # 动作指纹历史（用于去重/检测重复尝试）
     action_result_cache: dict[str, ExecutionResult] = field(default_factory=dict)  # 动作结果缓存（fingerprint -> result）
-    replan_history: list[ReplanRecord] = field(default_factory=list)  # 重规划映射历史记录
     awaiting_slots: list[str] = field(default_factory=list)  # 当前等待用户确认的槽位列表
     clarification_questions: list[dict[str, Any]] = field(default_factory=list)  # 需要用户澄清的问题列表
     trace: list[CycleTrace] = field(default_factory=list)  # 步骤级执行轨迹（用于观测与调试）

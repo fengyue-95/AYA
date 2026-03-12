@@ -29,8 +29,6 @@ from api.entity.manus_event_schema import (
     PersistEventEffect,
     PersistSnapshotEffect,
     ReduceResult,
-    ReplanAppliedEvent,
-    ReplanHistoryItem,
     RunAcceptedEvent,
     RunPausedEvent,
     RunCancelledEvent,
@@ -96,7 +94,6 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
         CanonicalEventType.TOOL_REQUESTED: RunStatus.RUNNING,
         CanonicalEventType.TOOL_RESPONDED: RunStatus.RUNNING,
         CanonicalEventType.STEP_UPDATED: RunStatus.RUNNING,
-        CanonicalEventType.REPLAN_APPLIED: RunStatus.RUNNING,
         CanonicalEventType.CLARIFICATION_REQUESTED: RunStatus.WAITING_USER,
         CanonicalEventType.ASSISTANT_FINAL: RunStatus.RUNNING,
         CanonicalEventType.RUN_PAUSED: RunStatus.PAUSED,
@@ -138,12 +135,11 @@ RUN_TRANSITIONS: dict[RunStatus, dict[CanonicalEventType, RunStatus]] = {
 # 语义说明：
 # - pending -> active：调度器选中并开始执行；
 # - active -> done/failed/skipped/pending：执行后进入对应状态；
-# - failed -> pending：允许重试该步骤；
-# - done/skipped：默认是稳定终态（本实现仅允许幂等写回自身）。
+# - failed/done/skipped：默认是稳定终态（仅允许幂等写回自身）。
 STEP_STATUS_TRANSITIONS: dict[StepStatus, set[StepStatus]] = {
     StepStatus.PENDING: {StepStatus.ACTIVE},
     StepStatus.ACTIVE: {StepStatus.PENDING, StepStatus.DONE, StepStatus.FAILED, StepStatus.SKIPPED},
-    StepStatus.FAILED: {StepStatus.PENDING, StepStatus.FAILED},
+    StepStatus.FAILED: {StepStatus.FAILED},
     StepStatus.DONE: {StepStatus.DONE},
     StepStatus.SKIPPED: {StepStatus.SKIPPED},
 }
@@ -233,7 +229,6 @@ def _new_state_from_event(event: CanonicalEvent) -> RunState:
         final_answer="",
         awaiting_slots=[],
         clarification_questions=[],
-        replan_history=[],
         steps={},
         created_at=ts,
         updated_at=ts,
@@ -292,7 +287,7 @@ def _apply_plan_created(state: RunState, event: PlanCreatedEvent) -> None:
 
     采用“全量快照覆盖”策略：
     - 当前步骤索引会被完整替换；
-    - 计数、待补槽位、追问列表、replan 历史同步刷新。
+    - 计数、待补槽位、追问列表同步刷新。
     """
     payload = event.payload
     state.can_continue = False
@@ -312,8 +307,6 @@ def _apply_plan_created(state: RunState, event: PlanCreatedEvent) -> None:
             tool_name=item.tool_name,
             tool_args=dict(item.tool_args or {}),
             status=step_status,
-            retry_count=int(item.retry_count or 0),
-            fallback_count=int(item.fallback_count or 0),
             result_summary=str(item.result_summary or ""),
             last_error=str(item.last_error or ""),
             calls={},
@@ -327,11 +320,6 @@ def _apply_plan_created(state: RunState, event: PlanCreatedEvent) -> None:
     state.clarification_questions = [
         ClarificationQuestion.model_validate(row)
         for row in list(payload.clarification_questions or [])
-        if isinstance(row, dict)
-    ]
-    state.replan_history = [
-        ReplanHistoryItem.model_validate(row)
-        for row in list(payload.replan_history or [])
         if isinstance(row, dict)
     ]
 
@@ -433,18 +421,6 @@ def _apply_step_updated(state: RunState, event: StepUpdatedEvent) -> str | None:
     return None
 
 
-def _apply_replan_applied(state: RunState, event: ReplanAppliedEvent) -> None:
-    """记录 replan 映射历史，便于审计“旧步骤 -> 新步骤”关系。"""
-    state.replan_history.append(
-        ReplanHistoryItem(
-            round_index=int(event.payload.round_index or 0),
-            reason=event.payload.reason,
-            replaced_step_id=event.payload.replaced_step_id,
-            new_step_ids=list(event.payload.new_step_ids or []),
-        )
-    )
-
-
 def _apply_clarification_requested(state: RunState, event: ClarificationRequestedEvent) -> None:
     """进入澄清补充阶段，等待用户提供缺失信息。"""
     state.awaiting_slots = _dedupe_ordered(list(event.payload.missing_slots or []))
@@ -531,7 +507,6 @@ def _apply_user_new_intent(state: RunState) -> None:
     state.final_answer = ""
     state.awaiting_slots = []
     state.clarification_questions = []
-    state.replan_history = []
     state.steps = {}
     state.goal = ""
     state.base_goal = ""
@@ -609,8 +584,6 @@ def reduce_canonical_event(state: RunState | None, event: CanonicalEvent) -> Red
         reason = _apply_step_updated(current, event)
         if reason:
             return _reject(current, event, reason)
-    elif isinstance(event, ReplanAppliedEvent):
-        _apply_replan_applied(current, event)
     elif isinstance(event, ClarificationRequestedEvent):
         _apply_clarification_requested(current, event)
     elif isinstance(event, AssistantFinalEvent):

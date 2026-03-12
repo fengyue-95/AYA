@@ -90,18 +90,9 @@ type ManusPlanStep = {
   objective: string;
   completion_criteria: string;
   status: string;
-  retry_count: number;
-  fallback_count: number;
   result_summary: string;
   last_error: string;
   calls: ManusCall[];
-};
-
-type ManusReplanItem = {
-  round_index: number;
-  reason: string;
-  replaced_step_id: string;
-  new_step_ids: string[];
 };
 
 type ManusPlan = {
@@ -115,8 +106,6 @@ type ManusPlan = {
   attempt_no?: number;
   round_index: number;
   completed_steps: number;
-  replan_count: number;
-  replan_history: ManusReplanItem[];
   failure_reason: string;
   final_answer: string;
   steps: ManusPlanStep[];
@@ -601,25 +590,6 @@ const progressIcon = computed(() => {
   }
   return "◷";
 });
-const latestReplan = computed<ManusReplanItem | null>(() => {
-  const rows = manusPlan.value?.replan_history ?? [];
-  if (!rows.length) {
-    return null;
-  }
-  return rows[rows.length - 1];
-});
-const latestReplanText = computed(() => {
-  if (!latestReplan.value) {
-    return "";
-  }
-  const replaced = latestReplan.value.replaced_step_id || "-";
-  const next = latestReplan.value.new_step_ids?.join(", ") || "-";
-  const reason = (latestReplan.value.reason || "").trim();
-  return reason
-    ? `重规划映射：${replaced} -> ${next}（原因：${reason}）`
-    : `重规划映射：${replaced} -> ${next}`;
-});
-
 const getPlanRunId = (plan: ManusPlan | null | undefined): string =>
   String(plan?.task_id ?? "").trim();
 
@@ -628,8 +598,6 @@ const createEmptyManusPlan = (goal = ""): ManusPlan => ({
   status: "running",
   round_index: 0,
   completed_steps: 0,
-  replan_count: 0,
-  replan_history: [],
   failure_reason: "",
   final_answer: "",
   steps: [],
@@ -3335,8 +3303,6 @@ const upsertStep = (plan: ManusPlan, stepId: string): ManusPlanStep => {
       objective: stepId,
       completion_criteria: "",
       status: "pending",
-      retry_count: 0,
-      fallback_count: 0,
       result_summary: "",
       last_error: "",
       calls: [],
@@ -3368,20 +3334,6 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
     attempt_no: Number(payload.attempt_no ?? 1),
     round_index: Number(payload.round_index ?? 0),
     completed_steps: Number(payload.completed_steps ?? 0),
-    replan_count: Number(payload.replan_count ?? 0),
-    replan_history: (Array.isArray(payload.replan_history) ? payload.replan_history : []).map(
-      (raw) => {
-        const row = (raw ?? {}) as Record<string, unknown>;
-        return {
-          round_index: Number(row.round_index ?? 0),
-          reason: String(row.reason ?? ""),
-          replaced_step_id: String(row.replaced_step_id ?? ""),
-          new_step_ids: Array.isArray(row.new_step_ids)
-            ? row.new_step_ids.map((item) => String(item ?? "")).filter(Boolean)
-            : [],
-        };
-      },
-    ),
     failure_reason: String(payload.failure_reason ?? ""),
     final_answer: String(payload.final_answer ?? ""),
     steps: rawSteps.map((raw, idx) => {
@@ -3392,8 +3344,6 @@ const normalizePlanFromPayload = (payload: Record<string, unknown>): ManusPlan =
         objective: String(row.objective ?? ""),
         completion_criteria: String(row.completion_criteria ?? ""),
         status: String(row.status ?? "pending"),
-        retry_count: Number(row.retry_count ?? 0),
-        fallback_count: Number(row.fallback_count ?? 0),
         result_summary: String(row.result_summary ?? ""),
         last_error: String(row.last_error ?? ""),
         calls: rawCalls.map((rawCall, callIndex) => {
@@ -3668,28 +3618,6 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       step.last_error = String(payload.error ?? "");
     }
     recomputePlanCounters(plan);
-    return;
-  }
-
-  if (envelope.type === "replan.applied") {
-    const plan = ensurePlanForRun(runId);
-    manusPlan.value = plan;
-    const replacedStepId = String(payload.replaced_step_id ?? "");
-    const reason = String(payload.reason ?? "");
-    const roundIndex = Number(payload.round_index ?? plan.round_index ?? 0);
-    const newStepIds = Array.isArray(payload.new_step_ids)
-      ? payload.new_step_ids.map((item) => String(item ?? "")).filter(Boolean)
-      : [];
-    const history = Array.isArray(plan.replan_history) ? plan.replan_history : [];
-    plan.replan_history = [
-      ...history,
-      {
-        round_index: roundIndex,
-        reason,
-        replaced_step_id: replacedStepId,
-        new_step_ids: newStepIds,
-      },
-    ];
     return;
   }
 
@@ -4258,7 +4186,6 @@ const continuePausedTask = async () => {
       progressTotal,
       progressHeadline,
       progressIcon,
-      latestReplanText,
       greetingPlanStepsForMessage,
       inlinePlanRunIdForMessage,
       stepOperationItems,

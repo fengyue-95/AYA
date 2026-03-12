@@ -626,7 +626,7 @@ def _execute_named_tool(
     - 执行工具调用（包含浏览器启动工具的轮询收敛特例）；
     - 将原始输出序列化为文本并做空结果校验；
     - 对长输出做摘要压缩，构建可回灌的 step_artifact；
-    - 返回统一成功/失败结构，供上层 evaluator/corrector 使用。
+    - 返回统一成功/失败结构，供上层 cycle 直接收口。
     """
     # 1) 归一化工具名并查找可调用工具实例。
     normalized_name = _normalize_tool_name(requested_tool_name)
@@ -756,13 +756,13 @@ def _run_bounded_react(
 
     返回语义：
     - 若任意轮拿到 `final_answer`，立即成功返回；
-    - 若轮次耗尽仍无 final_answer，返回最后一次工具输出并标记 exhausted。
+    - 若轮次耗尽仍无 final_answer，返回显式失败，避免把工具输出误判为步骤完成。
     """
     # observations: 供后续轮次决策参考的“轻量历史”。
     # 每项仅保留轮次、工具名、摘要和裁剪后的 artifact 视图。
     observations: list[dict[str, Any]] = []
     # last_output/last_artifact: 记录最近一次成功工具调用的结果，
-    # 用于“轮次耗尽但未给 final_answer”时构造兜底输出。
+    # 仅用于在失败时向上层暴露最近 observation，便于排障。
     last_output = ""
     last_artifact: dict[str, Any] = {}
 
@@ -781,7 +781,7 @@ def _run_bounded_react(
             round_index=round_index,
         )
 
-        # 决策解析失败：属于协议层错误，直接失败返回，交由上层 corrector 处理。
+        # 决策解析失败：属于协议层错误，直接失败返回。
         if decision is None:
             return ExecutionResult(
                 success=False,
@@ -851,7 +851,7 @@ def _run_bounded_react(
         )
 
     # 走到这里说明达到轮次上限，仍未得到 final_answer。
-    # 这里返回“最后一次有效工具输出”，并在 metadata 标记 exhausted，便于上层识别。
+    # 根据新的执行语义，这种情况必须视为步骤失败，而不是拿最近工具输出冒充完成结果。
     exhausted_artifact = dict(last_artifact)
     if last_output and "clean_text" not in exhausted_artifact:
         exhausted_artifact["clean_text"] = last_output
@@ -861,8 +861,10 @@ def _run_bounded_react(
     # 若工具未提供 tool_name，兜底设为 llm，保证 artifact 结构稳定。
     exhausted_artifact.setdefault("tool_name", "llm")
     return ExecutionResult(
-        success=True,
-        output=last_output or "bounded react exhausted without final answer",
+        success=False,
+        error_type="BoundedReactExhausted",
+        error_message="bounded react exhausted before final answer",
+        output="",
         metadata={
             "bounded_react_exhausted": True,
             "bounded_react_rounds": action.max_internal_rounds,
@@ -915,105 +917,25 @@ def build_chat_step_runner(
             )
 
         # 分支 3：默认 decide_once 模式。
-        # 在该模式下，模型只做一次决策：要么直接产出 final_answer，要么返回一次 tool_call。
+        # 这里仍然要求“只有 final_answer 才算步骤完成”，
+        # 因此需要在单步内部至少再给模型一次机会，根据工具 observation 收敛到 final_answer。
         single_round_action = Action(
             step_id=action.step_id,
             instruction=action.instruction,
             tool=action.tool,
             tool_args=dict(action.tool_args or {}),
-            execution_mode=action.execution_mode,
-            max_internal_rounds=max(1, min(action.max_internal_rounds, max_rounds)),
+            execution_mode="bounded_react",
+            max_internal_rounds=max(2, min(max_rounds, max(int(action.max_internal_rounds or 1), 2))),
             metadata=dict(action.metadata or {}),
         )
-        # decide_once 是默认白盒模式：模型只允许做一次二选一决策，
-        # 要么直接给 final_answer，要么给出一个 tool_call。
-        decision = _decide_step(
+        return _run_bounded_react(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             action=single_round_action,
             state=state,
             tool_specs=tool_specs,
             session_id=session_id,
-            observations=None,
-            round_index=1,
-        )
-        if decision is None:
-            return ExecutionResult(
-                success=False,
-                error_type="InvalidStepDecision",
-                error_message="llm failed to emit a valid step decision",
-            )
-        if decision.kind == "final_answer":
-            final_text = decision.final_answer.strip()
-            return ExecutionResult(
-                success=True,
-                output=final_text,
-                metadata={
-                    "step_completion_source": "final_answer",
-                    "step_artifact": _build_final_artifact(
-                        text=final_text,
-                        assumptions=decision.assumptions,
-                        completion_source="final_answer",
-                    ),
-                },
-            )
-        # decide_once 的另一个分支：模型返回 tool_call，则执行该工具并回传结果。
-        first_result = _execute_named_tool(
-            tool_specs=tool_specs,
-            requested_tool_name=decision.tool_name,
-            requested_tool_args=decision.tool_args,
-            instruction=action.instruction,
             summarizer=summarizer,
-            completion_source="tool_output",
-            assumptions=decision.assumptions,
-        )
-        if first_result.success:
-            return first_result
-
-        hook_observation = build_method_hook_failure_observation(
-            tool_result=first_result,
-            round_index=1,
-            fallback_tool_name=decision.tool_name,
-        )
-        if hook_observation is None:
-            return first_result
-
-        repair_decision = _decide_step(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            action=single_round_action,
-            state=state,
-            tool_specs=tool_specs,
-            session_id=session_id,
-            observations=[hook_observation],
-            round_index=2,
-        )
-        if repair_decision is None:
-            return first_result
-        if repair_decision.kind == "final_answer":
-            repaired = repair_decision.final_answer.strip()
-            return ExecutionResult(
-                success=True,
-                output=repaired,
-                metadata={
-                    "step_completion_source": "final_answer",
-                    "step_artifact": _build_final_artifact(
-                        text=repaired,
-                        assumptions=repair_decision.assumptions,
-                        completion_source="final_answer",
-                        observations=[hook_observation],
-                    ),
-                },
-            )
-        return _execute_named_tool(
-            tool_specs=tool_specs,
-            requested_tool_name=repair_decision.tool_name,
-            requested_tool_args=repair_decision.tool_args,
-            instruction=action.instruction,
-            summarizer=summarizer,
-            completion_source="tool_output",
-            assumptions=repair_decision.assumptions,
-            observations=[hook_observation],
         )
 
     return _runner

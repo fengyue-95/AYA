@@ -229,7 +229,7 @@ class StepExecutor:
                 error_message=str(exc),
             )
 
-        # 统一补齐诊断字段，供 evaluator/corrector/trace 使用。
+        # 统一补齐诊断字段，供 cycle/trace/缓存层使用。
         duration_ms = int((time.perf_counter() - started) * 1000)
         result.metadata.setdefault("duration_ms", duration_ms)
         result.metadata.setdefault("step_id", action.step_id)

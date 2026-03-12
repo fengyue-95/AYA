@@ -1,7 +1,7 @@
 """Tests for AgentDomainsDAO."""
 from __future__ import annotations
 
-from dao.agent_domains_dao import AgentDomainsDAO
+from service.storage.mysql_dao.agent_domains_dao import AgentDomainsDAO
 from test.mysql.mysql_test_base import MySQLDaoTestCase
 
 

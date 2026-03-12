@@ -345,7 +345,7 @@ flowchart TD
 1. 问题表现：
    - 偶发 `OperationalError(2013): Lost connection to MySQL server during query`
 2. 已做改造：
-   - `dao/db.py` 增加引擎释放 `dispose_engine()`
+   - `service/storage/mysql_dao/db.py` 增加引擎释放 `dispose_engine()`
    - `api/message.py`、`api/session.py` 对 2006/2013 断连错误做一次重试 + 连接池释放自愈
    - 启动顺序调整：确保 `.env` 在 DB 引擎初始化前加载，避免使用默认错误地址
 3. 连接参数补强：

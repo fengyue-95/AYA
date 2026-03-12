@@ -35,7 +35,6 @@ class CanonicalEventType(str, Enum):
     TOOL_REQUESTED = "TOOL_REQUESTED"
     TOOL_RESPONDED = "TOOL_RESPONDED"
     STEP_UPDATED = "STEP_UPDATED"
-    REPLAN_APPLIED = "REPLAN_APPLIED"
     CLARIFICATION_REQUESTED = "CLARIFICATION_REQUESTED"
     ASSISTANT_FINAL = "ASSISTANT_FINAL"
     RUN_PAUSED = "RUN_PAUSED"
@@ -130,8 +129,6 @@ class PlanStepSnapshot(ModelBase):
     tool_name: str = Field(default="llm", description="建议工具名")
     tool_args: dict[str, Any] = Field(default_factory=dict, description="建议工具入参")
     status: str = Field(default="pending", description="步骤状态字符串（兼容旧字段）")
-    retry_count: int = Field(default=0, description="重试次数")
-    fallback_count: int = Field(default=0, description="降级次数")
     result_summary: str = Field(default="", description="结果摘要")
     last_error: str = Field(default="", description="最后错误")
     calls: list[dict[str, Any]] = Field(default_factory=list, description="调用轨迹（原始结构）")
@@ -142,7 +139,7 @@ class StepCallState(ModelBase):
 
     call_id: str = Field(description="单次调用唯一 ID")
     round_index: int = Field(default=0, description="发生调用的主循环轮次")
-    method: str = Field(default="", description="调用方法名（如 tool.call / evaluator.evaluate）")
+    method: str = Field(default="", description="调用方法名（如 tool.call / executor.execute）")
     tool_name: str = Field(default="", description="工具名称")
     request: dict[str, Any] = Field(default_factory=dict, description="请求参数")
     response: dict[str, Any] = Field(default_factory=dict, description="响应结果")
@@ -159,20 +156,9 @@ class StepState(ModelBase):
     tool_name: str = Field(default="llm", description="当前执行工具")
     tool_args: dict[str, Any] = Field(default_factory=dict, description="当前执行入参")
     status: StepStatus = Field(default=StepStatus.PENDING, description="步骤状态机状态")
-    retry_count: int = Field(default=0, description="重试计数")
-    fallback_count: int = Field(default=0, description="降级计数")
     result_summary: str = Field(default="", description="步骤产出摘要")
     last_error: str = Field(default="", description="最近失败原因")
     calls: dict[str, StepCallState] = Field(default_factory=dict, description="调用明细索引（call_id -> call）")
-
-
-class ReplanHistoryItem(ModelBase):
-    """重规划映射记录。"""
-
-    round_index: int = Field(default=0, description="触发重规划时的轮次")
-    reason: str = Field(default="", description="重规划原因")
-    replaced_step_id: str = Field(default="", description="被替换步骤 ID")
-    new_step_ids: list[str] = Field(default_factory=list, description="注入的新步骤 ID 列表")
 
 
 class RunState(ModelBase):
@@ -201,7 +187,6 @@ class RunState(ModelBase):
     final_answer: str = Field(default="", description="最终回答")
     awaiting_slots: list[str] = Field(default_factory=list, description="待用户补充槽位")
     clarification_questions: list[ClarificationQuestion] = Field(default_factory=list, description="待追问问题")
-    replan_history: list[ReplanHistoryItem] = Field(default_factory=list, description="重规划历史")
     steps: dict[str, StepState] = Field(default_factory=dict, description="步骤状态索引")
     created_at: datetime = Field(description="状态创建时间")
     updated_at: datetime = Field(description="状态更新时间")
@@ -231,12 +216,10 @@ class PlanCreatedPayload(ModelBase):
     steps: list[PlanStepSnapshot] = Field(default_factory=list)
     round_index: int = Field(default=0, description="当前轮次")
     completed_steps: int = Field(default=0, description="已完成步骤")
-    replan_count: int = Field(default=0, description="重规划次数")
     failure_reason: str = Field(default="", description="失败原因")
     final_answer: str = Field(default="", description="最终答案")
     awaiting_slots: list[str] = Field(default_factory=list, description="待补槽位")
     clarification_questions: list[dict[str, Any]] = Field(default_factory=list, description="追问列表")
-    replan_history: list[dict[str, Any]] = Field(default_factory=list, description="重规划历史")
 
 
 class StepStartedPayload(ModelBase):
@@ -276,15 +259,6 @@ class StepUpdatedPayload(ModelBase):
     status: str = Field(description="目标状态")
     result_summary: str = Field(default="", description="结果摘要")
     error: str = Field(default="", description="错误信息")
-
-
-class ReplanAppliedPayload(ModelBase):
-    """重规划应用事件。"""
-
-    replaced_step_id: str = Field(description="被替换步骤")
-    new_step_ids: list[str] = Field(default_factory=list, description="新步骤列表")
-    reason: str = Field(description="触发原因")
-    round_index: int | None = Field(default=None, description="轮次")
 
 
 class ClarificationRequestedPayload(ModelBase):
@@ -422,13 +396,6 @@ class StepUpdatedEvent(EventBase):
     payload: StepUpdatedPayload
 
 
-class ReplanAppliedEvent(EventBase):
-    """事件：重规划已生效。"""
-
-    type: Literal["REPLAN_APPLIED"]
-    payload: ReplanAppliedPayload
-
-
 class ClarificationRequestedEvent(EventBase):
     """事件：需要用户补充信息。"""
 
@@ -500,7 +467,6 @@ CanonicalEvent = Annotated[
         ToolRequestedEvent,
         ToolRespondedEvent,
         StepUpdatedEvent,
-        ReplanAppliedEvent,
         ClarificationRequestedEvent,
         AssistantFinalEvent,
         RunPausedEvent,

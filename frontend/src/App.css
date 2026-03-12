@@ -1185,18 +1185,6 @@
   color: #555;
 }
 
-.plan-replan-hint {
-  font-size: 12px;
-  color: #6a6a6a;
-  padding: 4px 8px;
-  border-radius: 8px;
-  background: rgba(22, 22, 22, 0.04);
-  max-width: 96ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .plan-progress-total {
   font-size: 14px;
   color: #777;

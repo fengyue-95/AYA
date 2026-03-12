@@ -78,8 +78,6 @@ def _normalize_steps(raw_steps: Any) -> list[dict[str, Any]]:
                 "task_status": _status_text(item.get("status"), default="pending"),
                 "completion_criteria": str(item.get("completion_criteria") or "").strip(),
                 "result_summary": str(item.get("result_summary") or "").strip(),
-                "retry_count": _safe_int(item.get("retry_count"), default=0, minimum=0),
-                "fallback_count": _safe_int(item.get("fallback_count"), default=0, minimum=0),
                 "last_error": str(item.get("last_error") or "").strip(),
                 "calls": _normalize_calls(item.get("calls")),
             }

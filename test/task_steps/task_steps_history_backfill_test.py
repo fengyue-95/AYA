@@ -11,7 +11,7 @@ from service.task_steps.query_service import _build_plan_payload
 from service.task_steps.sync_service import _normalize_steps
 
 
-def test_normalize_steps_keeps_calls_and_retry_fields() -> None:
+def test_normalize_steps_keeps_calls_and_errors() -> None:
     raw_steps = {
         "s1": {
             "step_id": "s1",
@@ -19,8 +19,6 @@ def test_normalize_steps_keeps_calls_and_retry_fields() -> None:
             "status": "done",
             "completion_criteria": "done",
             "result_summary": "ok",
-            "retry_count": 2,
-            "fallback_count": 1,
             "last_error": "none",
             "calls": {
                 "c2": {
@@ -47,8 +45,6 @@ def test_normalize_steps_keeps_calls_and_retry_fields() -> None:
 
     assert len(rows) == 1
     step = rows[0]
-    assert step["retry_count"] == 2
-    assert step["fallback_count"] == 1
     assert step["last_error"] == "none"
     assert [item["call_id"] for item in step["calls"]] == ["c1", "c2"]
 
@@ -61,8 +57,6 @@ def test_build_plan_payload_includes_call_details() -> None:
             "completion_criteria": "done",
             "task_status": "done",
             "result_summary": "ok",
-            "retry_count": 1,
-            "fallback_count": 0,
             "last_error": "",
             "run_status": "paused",
             "calls": [
@@ -94,6 +88,5 @@ def test_build_plan_payload_includes_call_details() -> None:
     assert payload["can_continue"] is True
     assert payload["resume_from_task_id"] == "parent-1"
     assert payload["attempt_no"] == 2
-    assert payload["steps"][0]["retry_count"] == 1
     assert payload["steps"][0]["calls"][0]["call_id"] == "c1"
     assert payload["steps"][0]["calls"][0]["tool_name"] == "file_write"

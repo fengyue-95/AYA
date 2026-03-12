@@ -339,7 +339,6 @@ def _build_assistant_thinking_payload(manus_plan_payload: dict | None) -> str:
         "status": _normalize_text_no_newline(str(manus_plan_payload.get("status", "") or "")),
         "round_index": manus_plan_payload.get("round_index", 0),
         "completed_steps": manus_plan_payload.get("completed_steps", 0),
-        "replan_count": manus_plan_payload.get("replan_count", 0),
         "failure_reason": _normalize_text_no_newline(
             str(manus_plan_payload.get("failure_reason", "") or "")
         ),

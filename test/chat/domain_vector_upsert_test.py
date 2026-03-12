@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from dotenv import load_dotenv
 from sqlalchemy import select
 
-from dao.agent_domains_dao import AgentDomain
+from service.storage.mysql_dao.agent_domains_dao import AgentDomain
 from service.common.embedding_provider import get_embedding
 from test.mysql.mysql_test_base import MySQLDaoTestCase
 
