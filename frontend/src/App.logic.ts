@@ -5,6 +5,9 @@ export default defineComponent({
   setup() {
 
 const taskInput = ref("");
+const attachmentInputRef = ref<HTMLInputElement | null>(null);
+const pendingAttachments = ref<PendingAttachmentItem[]>([]);
+const composerAttachmentError = ref("");
 const currentSessionId = ref<string | null>(null);
 const currentUserId = ref<number | null>(null);
 const creatingSession = ref(false);
@@ -17,11 +20,45 @@ const DEFAULT_USER_ID = 19950617;
 type ChatMessage = {
   role: "system" | "user" | "assistant";
   content: string;
+  parts?: ChatMessagePart[];
+  attachments?: ChatAttachmentItem[];
   generated_files?: GeneratedFileItem[];
   elapsed_seconds?: number;
   message_kind?: "greeting" | "final_streaming";
   run_id?: string;
   stream_completed?: boolean;
+};
+
+type ChatMessagePart = {
+  type: "text" | "image_attachment" | "document_attachment";
+  text?: string;
+  attachment_id?: string;
+  name?: string;
+  mime_type?: string;
+  kind?: "image" | "document";
+};
+
+type ChatAttachmentItem = {
+  attachment_id: string;
+  session_id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  kind: "image" | "document";
+  relative_path: string;
+  download_url: string;
+  extraction_status?: "supported" | "unsupported";
+  source?: string | null;
+};
+
+type PendingAttachmentItem = {
+  client_id: string;
+  name: string;
+  source: "picker" | "paste";
+  file?: File;
+  attachment?: ChatAttachmentItem;
+  status: "pending" | "uploading" | "uploaded" | "failed";
+  error?: string;
 };
 
 type GeneratedFileItem = {
@@ -144,6 +181,7 @@ type SessionMessageItem = {
   role: string;
   content: string;
   run_id?: string | null;
+  attachments?: ChatAttachmentItem[];
   generated_files?: GeneratedFileItem[];
   created_at?: string | null;
 };
@@ -191,6 +229,24 @@ const BROWSER_HITL_AUTO_CLOSE_DELAY_MS = 600;
 const FILE_PANEL_TOOLS = new Set(["file_write", "file_read"]);
 const TAVILY_SEARCH_TOOL_NAME = "tavily_search";
 const FILE_PREVIEW_UNSUPPORTED_MESSAGE = "暂不支持该格式预览/查看，请下载查看";
+const MAX_CHAT_ATTACHMENTS = 6;
+const CHAT_ATTACHMENT_ACCEPT = [
+  "image/*",
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".csv",
+].join(",");
 
 // 右侧文本编辑器只对白名单文本格式开放，其他格式统一走下载查看。
 const TEXT_PREVIEW_EXTENSIONS = new Set([
@@ -443,6 +499,9 @@ const taskFilesModalLoading = ref(false);
 const taskFilesModalError = ref("");
 const taskFilesModalSessionId = ref("");
 const taskFilesModalFiles = ref<GeneratedFileItem[]>([]);
+const imagePreviewVisible = ref(false);
+const imagePreviewUrl = ref("");
+const imagePreviewTitle = ref("");
 const planBackfilledFromHistory = ref(false);
 
 let thinkingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1538,7 +1597,28 @@ const closeTaskFilesModal = () => {
   taskFilesModalSessionId.value = "";
 };
 
+const openImagePreview = (url: string, title = "") => {
+  const nextUrl = String(url ?? "").trim();
+  if (!nextUrl) {
+    return;
+  }
+  imagePreviewUrl.value = nextUrl;
+  imagePreviewTitle.value = String(title ?? "").trim();
+  imagePreviewVisible.value = true;
+};
+
+const closeImagePreview = () => {
+  imagePreviewVisible.value = false;
+  imagePreviewUrl.value = "";
+  imagePreviewTitle.value = "";
+};
+
 const openGeneratedFile = async (file: GeneratedFileItem) => {
+  const previewPath = file.relative_path || file.name || file.path || "";
+  if (inferFileKind(previewPath) === "image" && file.download_url) {
+    openImagePreview(file.download_url, file.name || previewPath);
+    return;
+  }
   ensureRightPanelFile();
   stopFilePreviewStreaming();
   filePreviewRawRequest.value = null;
@@ -1547,7 +1627,6 @@ const openGeneratedFile = async (file: GeneratedFileItem) => {
   filePreviewError.value = "";
   filePreviewStatus.value = "running";
   filePreviewContent.value = "";
-  const previewPath = file.relative_path || file.name || file.path || "";
   filePreviewTab.value = supportsRichPreview(previewPath) ? "preview" : "source";
   if (!isTextLikeFile(previewPath)) {
     filePreviewContent.value = FILE_PREVIEW_UNSUPPORTED_MESSAGE;
@@ -1639,6 +1718,279 @@ const normalizeGeneratedFiles = (raw: unknown): GeneratedFileItem[] => {
     });
   }
   return rows;
+};
+
+const chatAttachmentKey = (item: ChatAttachmentItem): string =>
+  `${item.session_id}|${item.attachment_id}|${item.relative_path}|${item.name}`;
+
+const normalizeChatAttachments = (raw: unknown): ChatAttachmentItem[] => {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const rows: ChatAttachmentItem[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    const attachment_id = String(row.attachment_id ?? "").trim();
+    const session_id = String(row.session_id ?? currentSessionId.value ?? "").trim();
+    const name = String(row.name ?? "").trim();
+    const relative_path = String(row.relative_path ?? "").trim();
+    const download_url = String(row.download_url ?? "").trim();
+    const kind = String(row.kind ?? "").trim().toLowerCase();
+    if (!name || !relative_path || !download_url || (kind !== "image" && kind !== "document")) {
+      continue;
+    }
+    const normalized: ChatAttachmentItem = {
+      attachment_id,
+      session_id,
+      name,
+      mime_type: String(row.mime_type ?? "").trim(),
+      size: Number(row.size ?? 0) || 0,
+      kind: kind as ChatAttachmentItem["kind"],
+      relative_path,
+      download_url,
+      extraction_status: (() => {
+        const value = String(row.extraction_status ?? "").trim().toLowerCase();
+        return value === "supported" || value === "unsupported"
+          ? (value as ChatAttachmentItem["extraction_status"])
+          : undefined;
+      })(),
+      source: String(row.source ?? "").trim() || undefined,
+    };
+    const key = chatAttachmentKey(normalized);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    rows.push(normalized);
+  }
+  return rows;
+};
+
+const buildChatMessageParts = (
+  content: string,
+  attachments: ChatAttachmentItem[],
+): ChatMessagePart[] => {
+  const rows: ChatMessagePart[] = [];
+  const text = String(content ?? "").trim();
+  if (text) {
+    rows.push({ type: "text", text });
+  }
+  attachments.forEach((attachment) => {
+    rows.push({
+      type: attachment.kind === "image" ? "image_attachment" : "document_attachment",
+      attachment_id: attachment.attachment_id,
+      name: attachment.name,
+      mime_type: attachment.mime_type,
+      kind: attachment.kind,
+    });
+  });
+  return rows;
+};
+
+const buildUserChatMessage = (
+  content: string,
+  attachments: ChatAttachmentItem[],
+): ChatMessage => {
+  const text = String(content ?? "").trim();
+  const normalizedAttachments = normalizeChatAttachments(attachments);
+  return {
+    role: "user",
+    content: text,
+    parts: buildChatMessageParts(text, normalizedAttachments),
+    attachments: normalizedAttachments.length ? normalizedAttachments : undefined,
+  };
+};
+
+const inferAttachmentKind = (file: File): ChatAttachmentItem["kind"] =>
+  file.type.startsWith("image/") || inferFileKind(file.name) === "image" ? "image" : "document";
+
+const resetPendingAttachments = () => {
+  pendingAttachments.value = [];
+  composerAttachmentError.value = "";
+};
+
+const queuePendingFiles = (files: File[], source: PendingAttachmentItem["source"]) => {
+  if (!files.length) {
+    return;
+  }
+  composerAttachmentError.value = "";
+  const remaining = Math.max(0, MAX_CHAT_ATTACHMENTS - pendingAttachments.value.length);
+  if (remaining <= 0) {
+    composerAttachmentError.value = `单条消息最多添加 ${MAX_CHAT_ATTACHMENTS} 个附件`;
+    return;
+  }
+  const accepted = files.slice(0, remaining);
+  const next = [...pendingAttachments.value];
+  accepted.forEach((file, index) => {
+    next.push({
+      client_id: `${Date.now()}-${index}-${Math.random().toString(16).slice(2, 8)}`,
+      name: file.name || `attachment-${Date.now()}`,
+      source,
+      file,
+      status: "pending",
+      attachment: {
+        attachment_id: "",
+        session_id: String(currentSessionId.value ?? "").trim(),
+        name: file.name || `attachment-${Date.now()}`,
+        mime_type: file.type || "",
+        size: file.size || 0,
+        kind: inferAttachmentKind(file),
+        relative_path: "",
+        download_url: "",
+        source,
+      },
+    });
+  });
+  if (files.length > accepted.length) {
+    composerAttachmentError.value = `超出数量限制，仅保留前 ${remaining} 个附件`;
+  }
+  pendingAttachments.value = next;
+};
+
+const openAttachmentPicker = () => {
+  attachmentInputRef.value?.click();
+};
+
+const removePendingAttachment = (clientId: string) => {
+  pendingAttachments.value = pendingAttachments.value.filter((item) => item.client_id !== clientId);
+  if (!pendingAttachments.value.length) {
+    composerAttachmentError.value = "";
+  }
+};
+
+const onAttachmentInputChange = (event: Event) => {
+  const input = event.target as HTMLInputElement | null;
+  const files = input?.files ? Array.from(input.files) : [];
+  queuePendingFiles(files, "picker");
+  if (input) {
+    input.value = "";
+  }
+};
+
+const handleComposerPaste = (event: ClipboardEvent) => {
+  const clipboardItems = Array.from(event.clipboardData?.items ?? []);
+  const imageFiles = clipboardItems
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item, index) => {
+      const file = item.getAsFile();
+      if (!file) {
+        return null;
+      }
+      const extension = file.type.split("/")[1] || "png";
+      const name = file.name || `pasted-image-${Date.now()}-${index}.${extension}`;
+      return new File([file], name, { type: file.type || "image/png" });
+    })
+    .filter((item): item is File => Boolean(item));
+  if (!imageFiles.length) {
+    return;
+  }
+  event.preventDefault();
+  queuePendingFiles(imageFiles, "paste");
+};
+
+const extractErrorMessage = async (resp: Response): Promise<string> => {
+  try {
+    const data = await resp.json() as Record<string, unknown>;
+    const detail = String(data.detail ?? "").trim();
+    if (detail) {
+      return detail;
+    }
+  } catch {
+    // noop
+  }
+  return `请求失败: ${resp.status}`;
+};
+
+const uploadPendingAttachments = async (sessionId: string): Promise<ChatAttachmentItem[]> => {
+  if (!pendingAttachments.value.length) {
+    return [];
+  }
+  const uploaded: ChatAttachmentItem[] = [];
+  const next = [...pendingAttachments.value];
+  for (let index = 0; index < next.length; index += 1) {
+    const item = next[index];
+    if (item.attachment?.download_url) {
+      uploaded.push(item.attachment);
+      continue;
+    }
+    if (!item.file) {
+      next[index] = { ...item, status: "failed", error: "缺少本地文件，无法上传" };
+      pendingAttachments.value = next;
+      throw new Error("缺少本地文件，无法上传");
+    }
+    next[index] = { ...item, status: "uploading", error: "" };
+    pendingAttachments.value = [...next];
+    const formData = new FormData();
+    formData.append("session_id", sessionId);
+    formData.append("source", item.source);
+    formData.append("file", item.file, item.name);
+    const resp = await fetch("/api/files/upload", {
+      method: "POST",
+      body: formData,
+    });
+    if (!resp.ok) {
+      const errorMessage = await extractErrorMessage(resp);
+      next[index] = { ...item, status: "failed", error: errorMessage };
+      pendingAttachments.value = [...next];
+      throw new Error(errorMessage);
+    }
+    const data = await resp.json() as { attachment?: ChatAttachmentItem };
+    const attachments = normalizeChatAttachments(data.attachment ? [data.attachment] : []);
+    const attachment = attachments[0];
+    if (!attachment) {
+      next[index] = { ...item, status: "failed", error: "上传成功但返回数据无效" };
+      pendingAttachments.value = [...next];
+      throw new Error("上传成功但返回数据无效");
+    }
+    next[index] = {
+      ...item,
+      status: "uploaded",
+      error: "",
+      attachment,
+    };
+    pendingAttachments.value = [...next];
+    uploaded.push(attachment);
+  }
+  return uploaded;
+};
+
+const hasComposerPayload = computed(() =>
+  Boolean(taskInput.value.trim()) || pendingAttachments.value.length > 0,
+);
+
+const formatChatAttachmentMeta = (attachment: ChatAttachmentItem): string => {
+  const size = formatFileSize(attachment.size);
+  const base = attachment.kind === "image" ? "图片" : "附件";
+  return size ? `${base} · ${size}` : base;
+};
+
+const pendingAttachmentStatusLabel = (item: PendingAttachmentItem): string => {
+  if (item.status === "uploading") return "上传中";
+  if (item.status === "uploaded") return "已就绪";
+  if (item.status === "failed") return item.error || "上传失败";
+  return item.source === "paste" ? "已粘贴" : "待上传";
+};
+
+const openChatAttachment = (attachment: ChatAttachmentItem) => {
+  if (!attachment.download_url) {
+    return;
+  }
+  if (attachment.kind === "image") {
+    openImagePreview(attachment.download_url, attachment.name);
+    return;
+  }
+  triggerDownloadByUrl(attachment.download_url, attachment.name);
+};
+
+const downloadChatAttachment = (attachment: ChatAttachmentItem) => {
+  if (!attachment.download_url) {
+    return;
+  }
+  triggerDownloadByUrl(attachment.download_url, attachment.name);
 };
 
 const attachGeneratedFilesToLatestAssistant = (files: GeneratedFileItem[]) => {
@@ -2524,6 +2876,11 @@ const onGlobalShortcutKeydown = (event: KeyboardEvent) => {
   if (event.isComposing) {
     return;
   }
+  if (event.key === "Escape" && imagePreviewVisible.value) {
+    event.preventDefault();
+    closeImagePreview();
+    return;
+  }
   if (isEditableTarget(event.target)) {
     return;
   }
@@ -2585,6 +2942,7 @@ const resetChatView = () => {
   resetTavilySearchPanel();
   runGeneratedFiles.value = [];
   closeTaskFilesModal();
+  closeImagePreview();
   rightPanelMode.value = "none";
 };
 
@@ -2609,6 +2967,7 @@ const loadSessionTasks = async () => {
 };
 
 const loadSessionMessages = async (sessionId: string) => {
+  resetPendingAttachments();
   if (!sessionId) {
     messages.value = [];
     manusPlan.value = null;
@@ -2644,10 +3003,13 @@ const loadSessionMessages = async (sessionId: string) => {
         const role = String(item.role ?? "").toLowerCase();
         const normalizedRole: ChatMessage["role"] =
           role === "user" || role === "assistant" || role === "system" ? role : "assistant";
+        const attachments = normalizeChatAttachments(item.attachments);
         const generatedFiles = normalizeGeneratedFiles(item.generated_files);
         return {
           role: normalizedRole,
           content: String(item.content ?? ""),
+          attachments: attachments.length ? attachments : undefined,
+          parts: attachments.length ? buildChatMessageParts(String(item.content ?? ""), attachments) : undefined,
           run_id: String(item.run_id ?? "").trim() || undefined,
           generated_files: generatedFiles.length ? generatedFiles : undefined,
         };
@@ -2922,6 +3284,7 @@ onUnmounted(() => {
   }
   stopFilePreviewStreaming();
   closeTaskFilesModal();
+  closeImagePreview();
 });
 
 const ensureSession = async () => {
@@ -3684,7 +4047,7 @@ const sendChatByWs = async (
 
 const sendChat = async () => {
   const content = taskInput.value.trim();
-  if (!content || sending.value) {
+  if ((!content && !pendingAttachments.value.length) || sending.value) {
     return;
   }
 
@@ -3698,15 +4061,6 @@ const sendChat = async () => {
   pauseRequested.value = false;
   activeRunId.value = null;
   lastReceivedSeq.value = 0;
-  const optimisticMessages = [...messages.value, { role: "user" as const, content }];
-  messages.value = optimisticMessages;
-  taskInput.value = "";
-  manusPlan.value = null;
-  planBackfilledFromHistory.value = false;
-  expandedSteps.value = {};
-  greetingStepOpsExpanded.value = {};
-  planPanelExpanded.value = true;
-  startThinkingAnimation();
 
   try {
     await ensureSession();
@@ -3714,6 +4068,18 @@ const sendChat = async () => {
       throw new Error("会话未初始化");
     }
     const requestSessionId = currentSessionId.value;
+    const uploadedAttachments = await uploadPendingAttachments(requestSessionId);
+    const userMessage = buildUserChatMessage(content, uploadedAttachments);
+    const optimisticMessages = [...messages.value, userMessage];
+    messages.value = optimisticMessages;
+    taskInput.value = "";
+    resetPendingAttachments();
+    manusPlan.value = null;
+    planBackfilledFromHistory.value = false;
+    expandedSteps.value = {};
+    greetingStepOpsExpanded.value = {};
+    planPanelExpanded.value = true;
+    startThinkingAnimation();
     try {
       await sendChatByWs(optimisticMessages, currentVersion, requestSessionId, forceNewIntent);
     } catch (wsErr) {
@@ -3731,8 +4097,9 @@ const sendChat = async () => {
       return;
     }
     if (!cancelRequested.value) {
+      const fallbackMessages = [...messages.value];
       messages.value = [
-        ...optimisticMessages,
+        ...fallbackMessages,
         { role: "assistant", content: "请求失败，请稍后重试。" },
       ];
     }
@@ -3840,6 +4207,9 @@ const continuePausedTask = async () => {
 };
     return {
       taskInput,
+      attachmentInputRef,
+      pendingAttachments,
+      composerAttachmentError,
       currentSessionId,
       creatingSession,
       sending,
@@ -3876,6 +4246,9 @@ const continuePausedTask = async () => {
       taskFilesModalLoading,
       taskFilesModalError,
       taskFilesModalFiles,
+      imagePreviewVisible,
+      imagePreviewUrl,
+      imagePreviewTitle,
       thinkingText,
       thinkingElapsedSeconds,
       rightPanelVisible,
@@ -3900,6 +4273,8 @@ const continuePausedTask = async () => {
       richPreviewReady,
       richPreviewSrcdoc,
       richPreviewFrameKey,
+      CHAT_ATTACHMENT_ACCEPT,
+      hasComposerPayload,
       statusLabel,
       formatTaskClock,
       taskPreviewText,
@@ -3912,7 +4287,9 @@ const continuePausedTask = async () => {
       inferFileKind,
       inferFileIconText,
       formatGeneratedFileMeta,
+      formatChatAttachmentMeta,
       formatRelativeTime,
+      pendingAttachmentStatusLabel,
       createSession,
       openTaskSession,
       deleteTaskSession,
@@ -3921,8 +4298,14 @@ const continuePausedTask = async () => {
       openSettingsModal,
       closeSettingsModal,
       switchSettingsTab,
+      openAttachmentPicker,
+      onAttachmentInputChange,
+      handleComposerPaste,
+      removePendingAttachment,
       onSendButtonClick,
       continuePausedTask,
+      openChatAttachment,
+      downloadChatAttachment,
       openGeneratedFile,
       downloadGeneratedFile,
       openAllSessionFiles,
@@ -3938,6 +4321,7 @@ const continuePausedTask = async () => {
       controlBrowserHitl,
       browserHitlError,
       closeTaskFilesModal,
+      closeImagePreview,
       previewFileFromModal,
     };
   },

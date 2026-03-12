@@ -14,6 +14,8 @@ from typing import Any, Callable, Sequence
 
 from manus.contracts import Plan, PlanStep, StepStatus
 from manus.dag import build_linear_dependencies, dag_cycle_error, normalize_dependencies
+from service.common.langchain_tool_loader import summarize_langchain_tools
+
 _SPLIT_PATTERN = re.compile(r"(?:\n+|[。；;]|然后|并且|接着|最后)")
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 
@@ -110,19 +112,23 @@ class Planner:
             f"步骤数量尽量少一点，不要超过 {self._max_steps} 步。"
             """
             Note:
-            - **You must use the language provided by user's message to execute the task**
-            - Your plan must be simple and concise, don't add any unnecessary details.
-            - Your steps must be atomic and independent, and the next executor can execute them one by one use the tools.
-            - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
+            - You must use the same language as the user's message.
+            - Keep the plan concise, outcome-oriented, and limited to the fewest meaningful steps.
+            - Plan at the level of user-visible goals and deliverables, not low-level UI actions or tool operations.
+            - Only split the task into multiple steps when there is a real dependency boundary, a distinct intermediate deliverable, or a necessary context switch.
+            - If one coherent executor run can reasonably complete the task end-to-end, return a single step.
+            - Do not decompose tasks into micro-steps such as opening a browser, typing a URL, clicking buttons, searching, scrolling, or reading obvious intermediate states.
+            - Each step should represent one coherent sub-goal and be verifiable by its outcome.
+            - A step may internally use one or more tools during execution, but the plan must not specify concrete tool names, tool arguments, or tool operation sequences.
             """
-            "Greetings are simple to reply to greetings"
-            "Return strict JSON, don't include markdown, don't include explanations.\n"
-            "rule：\n"
+            "For simple greetings or trivial requests, prefer a single short step.\n"
+            "Return strict JSON only. Do not include markdown or explanations.\n"
+            "Rules:\n"
             "- It is forbidden to use \"asking the user to wait for the user's confirmation to let the user add information\" as a step goal.\n"
-            "- If the input parameters are missing, the step must be executed with minimal conservative assumptions based on the context.\n"
-            "- The completion criterion should require the output of verifiable results and clearly list the hypothetical conditions.\n"
-            "- Do not write code. You are a planning agent."
-            "- If you don't know of a concept, use a web agent."
+            "- If the input parameters are missing, make only minimal conservative assumptions based on the available context.\n"
+            "- Completion criteria must focus on user-relevant outcomes rather than execution mechanics, and should clearly state any assumptions when needed.\n"
+            "- Do not write code. You are a planning agent.\n"
+            "- If knowledge is insufficient, plan for obtaining the needed information rather than expanding into low-level actions.\n"
             "JSON 格式:\n"
             "{\n"
             '  "steps": [\n'
@@ -149,6 +155,50 @@ class Planner:
         except Exception:
             return None
         return self._extract_json(str(content or ""))
+
+    @staticmethod
+    def _build_available_tools_prompt(available_tools: Sequence[Any] | None) -> str:
+        """构造供 planner 使用的工具能力摘要。
+
+        目标：
+        - 让规划模型看到“有哪些工具可用”；
+        - 明确哪些工具是高层宏工具，优先单步绑定；
+        - 只提供短摘要，避免把完整 schema 塞进 prompt 导致噪声过大。
+        """
+        summaries = summarize_langchain_tools(list(available_tools or []))
+        if not summaries:
+            return "可用工具摘要：无。若任务需要外部能力，请谨慎规划为最少步骤。\n"
+
+        rows: list[str] = ["可用工具摘要："]
+        for summary in summaries[:20]:
+            name = str(summary.get("name") or "").strip()
+            if not name:
+                continue
+            description = str(summary.get("description") or "").strip()
+            required_params = [
+                str(item).strip() for item in list(summary.get("required_params") or []) if str(item).strip()
+            ]
+            optional_params = [
+                str(item).strip() for item in list(summary.get("optional_params") or []) if str(item).strip()
+            ]
+            parameter_hint = ""
+            if required_params:
+                parameter_hint += f" 必填参数: {', '.join(required_params)}。"
+            if optional_params:
+                parameter_hint += f" 可选参数: {', '.join(optional_params[:4])}。"
+
+            macro_hint = ""
+            normalized_name = name.lower().replace("-", "_")
+            if normalized_name == "browser_session_start":
+                macro_hint = (
+                    " 这是高层浏览器宏工具，适合把完整网页任务作为单一步骤执行，"
+                    "不要拆成打开浏览器、输入网址、点击搜索等微步骤。"
+                )
+            elif normalized_name == "ask_user":
+                macro_hint = " 当关键信息缺失且无法合理推断时，使用它请求用户补充，而不是把追问写进步骤目标。"
+
+            rows.append(f"- {name}: {description}{parameter_hint}{macro_hint}")
+        return "\n".join(rows) + "\n"
 
     def _steps_from_payload(
         self, goal: str, payload: dict[str, Any]

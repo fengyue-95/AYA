@@ -112,6 +112,14 @@
           <span class="plan-name">AYA</span>
         </div>
       </header>
+      <input
+        ref="attachmentInputRef"
+        type="file"
+        class="composer-file-input"
+        :accept="CHAT_ATTACHMENT_ACCEPT"
+        multiple
+        @change="onAttachmentInputChange"
+      />
 
       <div class="main-center" :class="{ active: hasMessages }">
         <section v-if="!hasMessages" class="hero">
@@ -128,10 +136,34 @@
               v-model="taskInput"
               rows="2"
               placeholder="分配一个任务或提出任何问题"
+              @paste="handleComposerPaste"
             />
+            <div v-if="pendingAttachments.length" class="composer-attachment-list">
+              <div
+                v-for="item in pendingAttachments"
+                :key="item.client_id"
+                class="composer-attachment-chip"
+                :class="`is-${item.status}`"
+              >
+                <span class="composer-attachment-icon">{{ inferFileIconText(item.name) }}</span>
+                <span class="composer-attachment-main">
+                  <span class="composer-attachment-name">{{ item.name }}</span>
+                  <span class="composer-attachment-status">{{ pendingAttachmentStatusLabel(item) }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="composer-attachment-remove"
+                  :disabled="item.status === 'uploading'"
+                  @click="removePendingAttachment(item.client_id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            <div v-if="composerAttachmentError" class="composer-attachment-error">{{ composerAttachmentError }}</div>
             <div class="input-actions">
               <div class="input-icons">
-<!--                <button class="circle-btn">+</button>-->
+                <button class="circle-btn" type="button" @click="openAttachmentPicker">+</button>
 <!--                <button class="circle-btn">🔌</button>-->
 <!--                <button class="circle-btn">🧩</button>-->
               </div>
@@ -141,8 +173,8 @@
 <!--                  <button class="icon-btn ghost">🎤</button>-->
                   <button
                     class="send-btn"
-                    :class="{ muted: !sending && !taskInput.trim() }"
-                    :disabled="!sending && !taskInput.trim()"
+                    :class="{ muted: !sending && !hasComposerPayload }"
+                    :disabled="!sending && !hasComposerPayload"
                     @click="onSendButtonClick"
                   >
                     {{ sending ? "■" : "↑" }}
@@ -187,7 +219,60 @@
                     >
                       {{ msg.elapsed_seconds }} 秒
                     </div>
-                    <div class="chat-bubble-text">{{ msg.content }}</div>
+                    <div v-if="msg.content" class="chat-bubble-text">{{ msg.content }}</div>
+                    <div v-if="msg.attachments?.length" class="chat-file-list">
+                      <div class="chat-file-grid">
+                        <div
+                          v-for="(attachment, attachmentIndex) in msg.attachments"
+                          :key="`${index}-attachment-${attachmentIndex}-${attachment.download_url}`"
+                          class="chat-file-card"
+                          role="button"
+                          tabindex="0"
+                          @click="openChatAttachment(attachment)"
+                          @keydown.enter.prevent="openChatAttachment(attachment)"
+                          @keydown.space.prevent="openChatAttachment(attachment)"
+                        >
+                          <img
+                            v-if="attachment.kind === 'image'"
+                            class="chat-attachment-thumb"
+                            :src="attachment.download_url"
+                            :alt="attachment.name"
+                          />
+                          <span
+                            v-else
+                            class="chat-file-icon"
+                            :class="`is-${inferFileKind(attachment.name)}`"
+                          >{{ inferFileIconText(attachment.name) }}</span>
+                          <span class="chat-file-main">
+                            <span class="chat-file-name">{{ attachment.name }}</span>
+                            <span class="chat-file-size">
+                              {{ formatChatAttachmentMeta(attachment) }}
+                            </span>
+                          </span>
+                          <span class="chat-file-actions">
+                            <button class="chat-file-action-btn" type="button" @click.stop="openChatAttachment(attachment)">
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="chat-file-action-icon"
+                                aria-hidden="true"
+                              >
+                                <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+                                <circle cx="12" cy="12" r="3" />
+                              </svg>
+                            </button>
+                            <button class="chat-file-action-btn" type="button" @click.stop="downloadChatAttachment(attachment)">
+                              ⤓
+                            </button>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
                     <div v-if="msg.generated_files?.length" class="chat-file-list">
                       <div class="chat-file-grid">
                         <div
@@ -403,10 +488,34 @@
                     v-model="taskInput"
                     rows="2"
                     placeholder="发送消息给 Manus"
+                    @paste="handleComposerPaste"
                   />
+                  <div v-if="pendingAttachments.length" class="composer-attachment-list">
+                    <div
+                      v-for="item in pendingAttachments"
+                      :key="item.client_id"
+                      class="composer-attachment-chip"
+                      :class="`is-${item.status}`"
+                    >
+                      <span class="composer-attachment-icon">{{ inferFileIconText(item.name) }}</span>
+                      <span class="composer-attachment-main">
+                        <span class="composer-attachment-name">{{ item.name }}</span>
+                        <span class="composer-attachment-status">{{ pendingAttachmentStatusLabel(item) }}</span>
+                      </span>
+                      <button
+                        type="button"
+                        class="composer-attachment-remove"
+                        :disabled="item.status === 'uploading'"
+                        @click="removePendingAttachment(item.client_id)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="composerAttachmentError" class="composer-attachment-error">{{ composerAttachmentError }}</div>
                   <div class="input-actions">
                     <div class="input-icons">
-                      <button class="circle-btn">+</button>
+                      <button class="circle-btn" type="button" @click="openAttachmentPicker">+</button>
                       <button class="circle-btn">🔌</button>
                       <button class="circle-btn">🧩</button>
                     </div>
@@ -423,8 +532,8 @@
                         </button>
                         <button
                           class="send-btn"
-                          :class="{ muted: !sending && !taskInput.trim() }"
-                          :disabled="!sending && !taskInput.trim()"
+                          :class="{ muted: !sending && !hasComposerPayload }"
+                          :disabled="!sending && !hasComposerPayload"
                           @click="onSendButtonClick"
                         >
                           {{ sending ? "■" : "↑" }}
@@ -611,6 +720,28 @@
             </transition>
           </div>
         </section>
+      </div>
+
+      <div
+        v-if="imagePreviewVisible"
+        class="image-preview-modal-overlay"
+        @click.self="closeImagePreview"
+      >
+        <div class="image-preview-modal">
+          <div class="image-preview-modal-head">
+            <div class="image-preview-modal-meta">
+              <h3>{{ imagePreviewTitle || "图片预览" }}</h3>
+            </div>
+            <button type="button" class="image-preview-modal-close" @click="closeImagePreview">×</button>
+          </div>
+          <div class="image-preview-modal-body">
+            <img
+              class="image-preview-modal-image"
+              :src="imagePreviewUrl"
+              :alt="imagePreviewTitle || '图片预览'"
+            />
+          </div>
+        </div>
       </div>
 
       <div

@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from service.chat import llm_generation
-from service.chat.llm_generation import generate_answer_with_tools
+from service.chat.llm_generation import generate_answer_with_tools, generate_multimodal_answer
 
 
 class FakeBoundToolModel:
@@ -258,6 +258,26 @@ class LLMGenerationTest(unittest.TestCase):
             session_id="sess-777",
             user_id=19950617,
         )
+
+    def test_generate_multimodal_answer_uses_qwen_agent(self) -> None:
+        fake_agent = unittest.mock.Mock()
+        fake_agent.invoke_multimodal.return_value = {"text": "图片总结"}
+        with patch("service.chat.llm_generation.QwenOmniAgent", return_value=fake_agent) as mock_agent_cls:
+            reply = generate_multimodal_answer(
+                "sys",
+                "user",
+                image_paths=["/tmp/demo.png"],
+                session_id="sess-1",
+                user_id=19950617,
+            )
+        self.assertEqual(reply, "图片总结")
+        mock_agent_cls.assert_called_once_with(
+            modalities=["text"],
+            stream=False,
+            session_id="sess-1",
+            user_id=19950617,
+        )
+        fake_agent.invoke_multimodal.assert_called_once()
 
     def test_build_reassurance_greeting_forwards_to_summarizer(self) -> None:
         with patch("service.chat.llm_generation.build_reassurance_greeting") as mock_build:

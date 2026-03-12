@@ -19,7 +19,7 @@ import mimetypes
 from pathlib import Path
 
 from dotenv import load_dotenv
-from service.common.langfuse_integration import get_openai_client_class
+from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
 
 load_dotenv()
 
@@ -45,6 +45,8 @@ class QwenOmniAgent:
         temperature: float | None = None,
         max_tokens: int | None = None,
         stream_options: Dict[str, Any] | None = None,
+        session_id: str | None = None,
+        user_id: str | int | None = None,
     ) -> None:
         """初始化 QwenOmniAgent。
 
@@ -58,6 +60,7 @@ class QwenOmniAgent:
         - temperature：采样温度，可选。
         - max_tokens：最大输出 tokens，可选。
         - stream_options：流式配置，例如 {"include_usage": True}。
+        - session_id / user_id：Langfuse 追踪上下文，可选。
         """
         self.model = model or os.getenv("QWEN_MODEL", "qwen3-omni-flash")
         self.api_key = api_key or os.getenv("QWEN_API_KEY")
@@ -74,9 +77,43 @@ class QwenOmniAgent:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.stream_options = stream_options or {"include_usage": True}
+        self.session_id = str(session_id or "").strip() or None
+        self.user_id = str(user_id).strip() if user_id is not None else None
 
         openai_client_cls = get_openai_client_class()
         self.client = openai_client_cls(api_key=self.api_key, base_url=self.base_url)
+
+    def _build_request_extra_params(self, extra_params: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        """Merge request-level extra params with Langfuse tracing metadata."""
+        merged: Dict[str, Any] = dict(extra_params or {})
+        langfuse_kwargs = build_langfuse_kwargs(
+            session_id=self.session_id,
+            user_id=self.user_id,
+            name="Qwen-generation",
+            extra_metadata={
+                "llm_provider": "qwen",
+                "llm_model": self.model,
+                "llm_modalities": ",".join(self.modalities),
+            },
+        )
+        if not langfuse_kwargs:
+            return merged
+
+        langfuse_metadata = langfuse_kwargs.get("metadata")
+        request_metadata = merged.get("metadata")
+        if isinstance(langfuse_metadata, dict):
+            combined_metadata = dict(langfuse_metadata)
+            if isinstance(request_metadata, dict):
+                combined_metadata.update(request_metadata)
+            merged["metadata"] = combined_metadata
+        elif isinstance(request_metadata, dict):
+            merged["metadata"] = dict(request_metadata)
+
+        for key, value in langfuse_kwargs.items():
+            if key == "metadata":
+                continue
+            merged.setdefault(key, value)
+        return merged
 
     @staticmethod
     def _build_messages(
@@ -198,8 +235,7 @@ class QwenOmniAgent:
             payload["temperature"] = self.temperature
         if self.max_tokens is not None:
             payload["max_tokens"] = self.max_tokens
-        if extra_params:
-            payload.update(extra_params)
+        payload.update(self._build_request_extra_params(extra_params))
 
         return self.client.chat.completions.create(**payload)
 
@@ -235,8 +271,7 @@ class QwenOmniAgent:
                 payload["temperature"] = self.temperature
             if self.max_tokens is not None:
                 payload["max_tokens"] = self.max_tokens
-            if extra_params:
-                payload.update(extra_params)
+            payload.update(self._build_request_extra_params(extra_params))
 
             resp = self.client.chat.completions.create(**payload)
             text = resp.choices[0].message.content if resp.choices else ""

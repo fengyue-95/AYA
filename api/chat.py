@@ -5,16 +5,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.entity.chat_context import ChatContext
+from api.entity.chat_message import ChatMessage
 from service.chat.chat import SessionBusyError, handle_chat
 
 router = APIRouter()
-
-
-class ChatMessage(BaseModel):
-    """对话消息。"""
-
-    role: str = Field(description="消息角色，例如 system/user/assistant/think")
-    content: str = Field(description="消息内容")
 
 
 class ChatRequest(BaseModel):

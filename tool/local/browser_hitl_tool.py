@@ -275,13 +275,27 @@ def browser_session_result(session_id: str) -> dict[str, Any]:
 TOOL_SPECS = [
     ToolSpec(
         name="browser_session_start",
-        description="Start a browser HITL session and return session metadata.",
+        description=(
+            "Start one high-level browser HITL session for a complete natural-language web task. "
+            "Use this tool when the job requires real browser interaction such as opening a website, "
+            "searching, navigating, clicking, filling forms, reading on-page results, or downloading files. "
+            "Pass the full end-to-end objective in `task` instead of decomposing it into tiny UI steps like "
+            "'open browser', 'type URL', 'click search', or 'read result'. "
+            "The browser agent will plan and execute the necessary page actions inside the session, "
+            "and the caller can then use `browser_session_status`, `browser_session_control`, or "
+            "`browser_session_result` to monitor or retrieve the final outcome."
+        ),
         input_schema={
             "type": "object",
             "properties": {
                 "task": {
                     "type": "string",
-                    "description": "Natural language browser task",
+                    "description": (
+                        "A complete browser goal written in natural language, for example: "
+                        "'Use the browser to check today's weather in Shanghai and summarize the result'. "
+                        "Describe the desired end result, key constraints, and any target site if known. "
+                        "Do not split the request into low-level UI actions."
+                    ),
                 }
             },
             "required": ["task"],

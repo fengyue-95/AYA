@@ -14,10 +14,9 @@ from typing import Any, Tuple
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from llm.frontend_answer_summarizer import (
-    build_reassurance_greeting,
-    summarize_answer_for_frontend,
-)
+from llm.frontend_answer_summarizer import summarize_answer_for_frontend
+from llm.reassurance_greeting_builder import build_reassurance_greeting
+from llm.qwen_agent import QwenOmniAgent
 from service.common.langchain_tool_loader import summarize_langchain_tools
 from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import (
@@ -370,6 +369,51 @@ def generate_answer(
         session_id=session_id,
         user_id=user_id,
     )
+
+
+def generate_multimodal_answer(
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: list[str],
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+) -> str:
+    """Generate one answer with image attachments via multimodal model."""
+    _ = (session_id, user_id)
+    if not image_paths:
+        return generate_answer(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            session_id=session_id,
+            user_id=user_id,
+        )
+    logger.info(
+        "generate_multimodal_answer: session_id=%s user_id=%s image_count=%d",
+        session_id or "",
+        str(user_id or ""),
+        len(image_paths),
+    )
+    try:
+        agent = QwenOmniAgent(
+            modalities=["text"],
+            stream=False,
+            session_id=session_id,
+            user_id=user_id,
+        )
+        result = agent.invoke_multimodal(
+            system_prompt=system_prompt,
+            user_text=user_prompt,
+            image_paths=image_paths,
+        )
+    except Exception as exc:
+        logger.warning(
+            "generate_multimodal_answer failed: session_id=%s err=%s",
+            session_id or "",
+            exc,
+        )
+        raise RuntimeError(f"多模态模型不可用：{exc}") from exc
+    text = str((result or {}).get("text") or "").strip()
+    return text
 
 
 def generate_answer_with_tools(

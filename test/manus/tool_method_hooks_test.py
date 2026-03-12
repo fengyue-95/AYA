@@ -83,3 +83,48 @@ def test_maps_weather_hook_returns_needs_user_input_when_city_missing(caplog) ->
     assert isinstance(questions, list) and questions
     assert questions[0]["slot"] == "city"
     assert questions[0]["question"] == "请告诉我要查询哪个城市的天气。"
+
+
+def test_browser_session_start_hook_denoises_html_result_before_returning() -> None:
+    raw_html = """
+    <html>
+      <head>
+        <style>.hidden{display:none;}</style>
+        <script>console.log("noise")</script>
+      </head>
+      <body>
+        <div class="weather-card">
+          <h1>上海天气</h1>
+          <p>今日晴，18℃。</p>
+          <p>&nbsp;空气质量良好&nbsp;</p>
+        </div>
+      </body>
+    </html>
+    """
+
+    output, hook_error = execute_tool_with_method_hooks(
+        method_name="browser-session-start",
+        tool_specs=[],
+        requested_tool_args={"task": "使用浏览器查询上海天气"},
+        normalize_tool_name=_normalize_tool_name,
+        invoke_tool=lambda _args: {"session_id": "sid-browser", "status": "running"},
+        wait_browser_result_until_terminal=lambda _start_output, _rows: {
+            "session_id": "sid-browser",
+            "status": "done",
+            "result": raw_html,
+        },
+        coerce_mapping=lambda value: value if isinstance(value, dict) else {},
+        extract_browser_status=lambda payload: str(payload.get("status") or ""),
+        extract_browser_session_id=lambda payload: str(payload.get("session_id") or ""),
+        build_browser_error_result=lambda _snapshot, _status, _session_id: ExecutionResult(success=True),
+    )
+
+    assert hook_error is None
+    assert isinstance(output, dict)
+    assert output.get("session_id") == "sid-browser"
+    assert output.get("status") == "done"
+    clean_text = str(output.get("clean_text") or "")
+    assert clean_text == "上海天气\n今日晴，18℃。\n空气质量良好"
+    assert output.get("result") == clean_text
+    assert "<div" not in clean_text
+    assert "console.log" not in clean_text

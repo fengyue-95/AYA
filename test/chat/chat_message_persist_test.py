@@ -49,6 +49,37 @@ def test_persist_user_message_on_start_writes_once(monkeypatch) -> None:
     assert created[0]["task_id"] == "r-1"
 
 
+def test_persist_user_message_on_start_keeps_attachment_metadata(monkeypatch) -> None:
+    created: list[dict] = []
+
+    monkeypatch.setattr(chat_service, "create_chat_message", lambda **kwargs: created.append(kwargs))
+
+    chat_service._persist_user_message_on_start(
+        session_id="s-1",
+        run_id="r-1",
+        domain_id="default",
+        user_content="",
+        parts=[{"type": "document_attachment", "attachment_id": "att-1"}],
+        attachments=[
+            {
+                "attachment_id": "att-1",
+                "session_id": "s-1",
+                "name": "paper.pdf",
+                "mime_type": "application/pdf",
+                "size": 512,
+                "kind": "document",
+                "relative_path": "uploads/att-1/paper.pdf",
+                "download_url": "/api/files/download?session_id=s-1&path=uploads/att-1/paper.pdf",
+            }
+        ],
+    )
+
+    assert len(created) == 1
+    assert created[0]["role"] == "user"
+    assert created[0]["content"] == ""
+    assert created[0]["extra_info"]["attachments"][0]["name"] == "paper.pdf"
+
+
 def test_persist_assistant_reply_only_writes_assistant(monkeypatch) -> None:
     created: list[dict] = []
 

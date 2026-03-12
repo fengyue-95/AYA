@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
+from api.entity.chat_message import ChatMessage
 from api.entity.manus_event_schema import RunState, RunStatus
 from api.manus_run_store import (
     load_run_events_after,
@@ -58,7 +59,7 @@ class RunRecord:
     run_id: str
     session_id: str
     user_id: int
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
     turn_id: str = field(default_factory=lambda: str(uuid4()))
     status: str = "running"
     seq: int = 0
@@ -83,13 +84,6 @@ _RUNS: dict[str, RunRecord] = {}
 _RUNS_LOCK = asyncio.Lock()
 
 
-class WsChatMessage(BaseModel):
-    """WebSocket 聊天消息。"""
-
-    role: str = Field(description="消息角色")
-    content: str = Field(description="消息内容")
-
-
 class RunStartRequest(BaseModel):
     """运行启动请求。"""
 
@@ -108,7 +102,7 @@ class RunStartRequest(BaseModel):
         default=None,
         description="从某个已暂停 task_id 继续（继续动作会创建新的 run_id）",
     )
-    messages: list[WsChatMessage] = Field(default_factory=list, description="对话列表")
+    messages: list[ChatMessage] = Field(default_factory=list, description="对话列表")
 
 
 class RunResumeRequest(BaseModel):

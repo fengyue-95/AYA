@@ -17,10 +17,18 @@ from manus.llm_client import build_chat_step_runner
 from manus.plan_act_flow import run_manus_cycle
 from manus.runtime import OrchestrationConfig
 from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
+from service.chat.attachments import (
+    AttachmentTurnContext,
+    build_attachment_turn_context,
+    get_latest_user_message,
+    normalize_chat_messages,
+    summarize_message_attachments,
+)
 from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
 from service.chat.llm_generation import (
     generate_answer,
     generate_answer_with_tools,
+    generate_multimodal_answer,
     polish_answer_for_frontend,
 )
 from service.chat.rag_pipeline import (
@@ -58,6 +66,12 @@ from service.storage.vector_service import upsert_user_memory_doc
 
 logger = logging.getLogger(__name__)
 ManusEventSink = Callable[[str, dict], None]
+_ATTACHMENT_TECHNICAL_ERROR_MARKERS = (
+    "多模态模型不可用",
+    "无法调用多模态模型",
+    "QWEN_API_KEY",
+    "QWEN_BASE_URL",
+)
 # 异步写入线程池：用于将 assistant 回复写入 Redis + 向量库，避免阻塞主流程
 _MEMORY_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, int(os.getenv("CHAT_MEMORY_ASYNC_WORKERS", "2")))
@@ -188,19 +202,32 @@ def _persist_user_message_on_start(
     run_id: str,
     domain_id: str,
     user_content: str,
+    parts: list[dict[str, Any]] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> None:
     """在请求开始阶段同步写入用户消息，确保会话历史可即时回显。"""
     content = str(user_content or "")
-    if not content.strip():
+    normalized_parts = [dict(item) for item in list(parts or []) if isinstance(item, dict)]
+    normalized_attachments = [dict(item) for item in list(attachments or []) if isinstance(item, dict)]
+    if not content.strip() and not normalized_attachments:
         return
     try:
+        extra_info: dict[str, Any] = {"run_id": str(run_id or "").strip()}
+        if normalized_parts:
+            extra_info["parts"] = normalized_parts
+        if normalized_attachments:
+            extra_info["attachments"] = normalized_attachments
+            extra_info["attachment_summary"] = {
+                "image_count": sum(1 for item in normalized_attachments if item.get("kind") == "image"),
+                "document_count": sum(1 for item in normalized_attachments if item.get("kind") == "document"),
+            }
         create_chat_message(
             session_id=session_id,
             task_id=str(run_id or "").strip() or None,
             role="user",
             content=content,
             domain_id=domain_id,
-            extra_info={"run_id": str(run_id or "").strip()},
+            extra_info=extra_info,
         )
     except Exception as exc:
         logger.warning(
@@ -209,17 +236,6 @@ def _persist_user_message_on_start(
             run_id,
             exc,
         )
-
-
-def _get_latest_user_content(messages: Sequence[MessageLike]) -> str:
-    """获取最近一条用户消息内容（原始文本）。"""
-    if not messages:
-        return ""
-    latest_user = next(
-        (msg for msg in reversed(messages) if getattr(msg, "role", "") == "user"),
-        messages[-1],
-    )
-    return getattr(latest_user, "content", "") or ""
 
 
 def _normalize_text_no_newline(value: str) -> str:
@@ -480,7 +496,21 @@ def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]
     )
 
 
-def _build_history_snapshot(messages: Sequence[MessageLike], limit: int = 5) -> list[str]:
+def _should_skip_attachment_history_message(role: str, content: str) -> bool:
+    """Skip assistant-side technical failures that would poison the next attachment prompt."""
+    normalized_role = str(role or "").strip().lower()
+    text = str(content or "").strip()
+    if normalized_role != "assistant" or not text:
+        return False
+    return any(marker in text for marker in _ATTACHMENT_TECHNICAL_ERROR_MARKERS)
+
+
+def _build_history_snapshot(
+    messages: Sequence[MessageLike],
+    limit: int = 5,
+    *,
+    skip_attachment_technical_errors: bool = False,
+) -> list[str]:
     """构造用于 Prompt 的最近 N 轮历史快照。"""
     if not messages:
         return []
@@ -488,6 +518,8 @@ def _build_history_snapshot(messages: Sequence[MessageLike], limit: int = 5) -> 
     for msg in messages[-limit:]:
         role = getattr(msg, "role", "")
         content = getattr(msg, "content", "")
+        if skip_attachment_technical_errors and _should_skip_attachment_history_message(role, content):
+            continue
         if role and content:
             snapshot.append(f"{role}: {content}")
     return snapshot
@@ -562,6 +594,17 @@ def _build_augmented_user_prompt(
 
     # 如果没有占位符，建议将 merged_context 放在前面，user_template 放在最后（通常 user_template 包含“请回答：”等指令）
     return f"{merged_context}\n\n{user_template or '请根据以上信息给出专业回答：'}"
+
+
+def _merge_attachment_prompt_block(user_prompt: str, attachment_ctx: AttachmentTurnContext) -> str:
+    """Append attachment-specific prompt block to the existing user prompt."""
+    prompt = str(user_prompt or "").strip()
+    block = str(attachment_ctx.prompt_block or "").strip()
+    if not block:
+        return prompt
+    if not prompt:
+        return block
+    return f"{prompt}\n\n{block}"
 
 
 def _is_manus_enabled(force_enable: bool | None = None) -> bool:
@@ -830,21 +873,25 @@ def _handle_chat_impl(
     resume_base_goal: str = "",
 ) -> ChatHandleResult:
     """处理聊天请求（封装到业务处理方法）。"""
+    normalized_messages = normalize_chat_messages(messages)
+    latest_user_message = get_latest_user_message(normalized_messages)
+    latest_user_content = latest_user_message.content if latest_user_message else ""
+    latest_user_raw_text = latest_user_message.raw_text if latest_user_message else ""
+    latest_user_parts = latest_user_message.parts if latest_user_message else []
+    latest_user_attachments = latest_user_message.attachments if latest_user_message else []
     effective_run_id = str(run_id or "").strip() or f"http-{uuid4()}"
     logger.info(
         "handle_chat start: session_id=%s run_id=%s user_id=%s messages=%d",
         session_id,
         effective_run_id,
         user_id,
-        len(messages),
+        len(normalized_messages),
     )
     _append_chat_run_task(
         session_id=session_id,
         run_id=effective_run_id,
         user_id=user_id,
     )
-    # 提取最新用户消息（用于会话标题与消息落库）
-    latest_user_content = _get_latest_user_content(messages)
     is_resume_run = bool(str(resume_from_task_id or "").strip())
     runtime_state = _load_session_runtime_state(session_id)
 
@@ -856,7 +903,7 @@ def _handle_chat_impl(
         s_offset,
         route_type,
         reason,
-    ) = resolve_domain_for_chat(user_id, session_id, messages, domain=domain)
+    ) = resolve_domain_for_chat(user_id, session_id, normalized_messages, domain=domain)
     logger.info(
         "domain resolved: domain_id=%s s_inertia=%s s_offset=%s route=%s",
         domain_id,
@@ -877,7 +924,9 @@ def _handle_chat_impl(
             session_id=session_id,
             run_id=effective_run_id,
             domain_id=domain_id,
-            user_content=latest_user_content,
+            user_content=latest_user_raw_text,
+            parts=latest_user_parts,
+            attachments=latest_user_attachments,
         )
 
     # 2) 组装 system_prompt + user_template（模板来自 prompt_templates）
@@ -909,11 +958,27 @@ def _handle_chat_impl(
     # 4) 构建 LLM 重写器对象（若环境变量未配置则为 None）
     rewriter = build_llm_rewriter_from_env(session_id=session_id, user_id=user_id)
 
+    attachment_error = ""
+    try:
+        attachment_turn = build_attachment_turn_context(latest_user_message, session_id)
+    except ValueError as exc:
+        attachment_turn = AttachmentTurnContext(
+            attachments=[],
+            parts=[],
+            image_paths=[],
+            prompt_block="",
+            unsupported_notice="",
+            has_attachments=False,
+            has_images=False,
+            has_document_context=False,
+        )
+        attachment_error = str(exc).strip()
+
     # 5) RAG 检索（查询压缩 + 领域知识 + 长期记忆）
     rewrite_result, domain_refs, memory_refs = retrieve_rag_context(
         domain_id=domain_id,
         user_id=user_id,
-        messages=messages,
+        messages=normalized_messages,
         current_vector=current_vector,
         domain_hint=domain_hint,
         s_inertia=s_inertia,
@@ -927,7 +992,10 @@ def _handle_chat_impl(
         len(memory_refs),
     )
     # 6) 将结构化引用拼到用户模板中，形成最终 user_prompt
-    history_snapshot = _build_history_snapshot(messages)
+    history_snapshot = _build_history_snapshot(
+        normalized_messages,
+        skip_attachment_technical_errors=attachment_turn.has_attachments,
+    )
     user_prompt = _build_augmented_user_prompt(
         user_template=user_template,
         standalone_query=rewrite_result.standalone_query,
@@ -956,7 +1024,7 @@ def _handle_chat_impl(
         runtime_state.base_goal = resume_goal
     else:
         turn_goal = merge_orchestration_goal(
-            messages=messages,
+            messages=normalized_messages,
             standalone_query=rewrite_result.standalone_query,
             session_id=session_id,
             user_id=user_id,
@@ -969,7 +1037,10 @@ def _handle_chat_impl(
         )
         if turn_goal.turn_type == "supplement":
             runtime_state.base_goal = turn_goal.base_goal
-            apply_user_supplement_to_awaiting_slots(runtime_state, latest_user_content)
+            apply_user_supplement_to_awaiting_slots(
+                runtime_state,
+                latest_user_raw_text or latest_user_content,
+            )
     logger.info(
         "turn merged: type=%s mode=%s reason=%s mode_reason=%s orchestration_goal_len=%d effective_goal_len=%d",
         turn_goal.turn_type,
@@ -985,56 +1056,90 @@ def _handle_chat_impl(
         resume_attempt_no = max(1, int((resume_plan_snapshot or {}).get("attempt_no") or 1))
     except Exception:
         resume_attempt_no = 1
-    # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
-    assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
-        orchestration_goal=turn_goal.effective_goal or turn_goal.orchestration_goal,
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        runtime_tools=runtime_tools,
-        session_id=session_id,
-        run_id=effective_run_id,
-        event_sink=manus_event_sink,
-        force_enable=force_manus,
-        cancel_event=manus_cancel_event,
-        pause_event=manus_pause_event,
-        confirmed_slots=list(runtime_state.resolved_slots.keys()),
-        resume_plan_snapshot=resume_plan_snapshot if is_resume_run else None,
-        root_task_id=str((resume_plan_snapshot or {}).get("root_task_id") or "").strip(),
-        parent_task_id=str(resume_from_task_id or "").strip(),
-        attempt_no=resume_attempt_no,
-        base_goal=turn_goal.base_goal or turn_goal.orchestration_goal,
-    )
-    if not assistant_reply:
-        manus_status = ""
-        if isinstance(manus_plan_payload, dict):
-            manus_status = str(manus_plan_payload.get("status") or "").strip().lower()
 
-        # 只在 manus 未产出有效 payload 时才回退单轮生成；
-        # 避免 "编排失败/中止 -> 单轮模型再次反问" 的绕回行为。
-        if not manus_status:
-            if runtime_tools:
-                assistant_reply = generate_answer_with_tools(
+    effective_user_prompt = _merge_attachment_prompt_block(user_prompt, attachment_turn)
+    assistant_reply = ""
+    manus_plan_payload: dict | None = None
+    if attachment_error:
+        assistant_reply = attachment_error
+    elif attachment_turn.has_attachments:
+        if (
+            not attachment_turn.has_images
+            and not attachment_turn.has_document_context
+            and not latest_user_raw_text.strip()
+        ):
+            assistant_reply = attachment_turn.unsupported_notice or "已收到附件，但当前无法解析其内容。"
+        elif attachment_turn.has_images:
+            try:
+                assistant_reply = generate_multimodal_answer(
                     system_prompt,
-                    user_prompt,
-                    runtime_tools,
+                    effective_user_prompt,
+                    attachment_turn.image_paths,
                     session_id=session_id,
                     user_id=user_id,
                 )
-            else:
-                assistant_reply = generate_answer(
-                    system_prompt,
-                    user_prompt,
-                    session_id=session_id,
-                    user_id=user_id,
-                )
+            except Exception as exc:
+                assistant_reply = str(exc).strip() or "图片附件解析失败，请稍后重试。"
         else:
-            failure_reason = ""
+            assistant_reply = generate_answer(
+                system_prompt,
+                effective_user_prompt,
+                session_id=session_id,
+                user_id=user_id,
+            )
+        if attachment_turn.unsupported_notice:
+            assistant_reply = f"{assistant_reply.strip()}\n\n{attachment_turn.unsupported_notice}".strip()
+    else:
+        # 7) 优先尝试 manus MVP 编排；失败或未启用时回退单次生成。
+        assistant_reply, manus_plan_payload = _generate_with_manus_orchestration(
+            orchestration_goal=turn_goal.effective_goal or turn_goal.orchestration_goal,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            runtime_tools=runtime_tools,
+            session_id=session_id,
+            run_id=effective_run_id,
+            event_sink=manus_event_sink,
+            force_enable=force_manus,
+            cancel_event=manus_cancel_event,
+            pause_event=manus_pause_event,
+            confirmed_slots=list(runtime_state.resolved_slots.keys()),
+            resume_plan_snapshot=resume_plan_snapshot if is_resume_run else None,
+            root_task_id=str((resume_plan_snapshot or {}).get("root_task_id") or "").strip(),
+            parent_task_id=str(resume_from_task_id or "").strip(),
+            attempt_no=resume_attempt_no,
+            base_goal=turn_goal.base_goal or turn_goal.orchestration_goal,
+        )
+        if not assistant_reply:
+            manus_status = ""
             if isinstance(manus_plan_payload, dict):
-                failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
-            if manus_status == "paused":
-                assistant_reply = ""
+                manus_status = str(manus_plan_payload.get("status") or "").strip().lower()
+
+            # 只在 manus 未产出有效 payload 时才回退单轮生成；
+            # 避免 "编排失败/中止 -> 单轮模型再次反问" 的绕回行为。
+            if not manus_status:
+                if runtime_tools:
+                    assistant_reply = generate_answer_with_tools(
+                        system_prompt,
+                        user_prompt,
+                        runtime_tools,
+                        session_id=session_id,
+                        user_id=user_id,
+                    )
+                else:
+                    assistant_reply = generate_answer(
+                        system_prompt,
+                        user_prompt,
+                        session_id=session_id,
+                        user_id=user_id,
+                    )
             else:
-                assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
+                failure_reason = ""
+                if isinstance(manus_plan_payload, dict):
+                    failure_reason = str(manus_plan_payload.get("failure_reason") or "").strip()
+                if manus_status == "paused":
+                    assistant_reply = ""
+                else:
+                    assistant_reply = failure_reason or f"任务未完成（status={manus_status}）"
 
     assistant_reply = polish_answer_for_frontend(
         assistant_reply,
@@ -1110,7 +1215,7 @@ def _handle_chat_impl(
     context = ChatContext(
         domain_id=domain_id,
         system_prompt=system_prompt,
-        user_prompt=user_prompt,
+        user_prompt=effective_user_prompt if attachment_turn.has_attachments else user_prompt,
         tools=tools,
         mcp_servers=mcp_servers,
         current_vector=list(current_vector),
@@ -1136,7 +1241,7 @@ def _handle_chat_impl(
     return ChatHandleResult(
         session_id=session_id,
         user_id=user_id,
-        message_count=len(messages),
+        message_count=len(normalized_messages),
         context=context,
     )
 

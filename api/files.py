@@ -5,13 +5,17 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import tempfile
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import BackgroundTasks
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
+from api.entity.chat_message import ChatAttachment
 from service.common.session_file_store import (
+    build_chat_attachment_relative_path,
     build_session_file_download_url,
     get_session_file_dir,
     get_session_run_file_dir,
@@ -19,8 +23,16 @@ from service.common.session_file_store import (
     sanitize_run_id,
     sanitize_session_id,
 )
+from service.chat.attachments import build_chat_attachment_metadata, classify_chat_attachment
 
 router = APIRouter()
+
+
+class ChatAttachmentUploadResponse(BaseModel):
+    """Chat attachment upload response."""
+
+    session_id: str = Field(description="会话 ID")
+    attachment: ChatAttachment = Field(description="附件元数据")
 
 
 def _cleanup_temp_file(path: str) -> None:
@@ -28,6 +40,76 @@ def _cleanup_temp_file(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def _resolve_upload_limit_bytes() -> int:
+    raw = str(os.getenv("CHAT_ATTACHMENT_MAX_BYTES", "10485760") or "").strip()
+    try:
+        return max(1, int(raw))
+    except Exception:
+        return 10 * 1024 * 1024
+
+
+@router.post("/files/upload", response_model=ChatAttachmentUploadResponse)
+async def upload_chat_attachment(
+    session_id: str = Form(..., description="会话 ID"),
+    source: str | None = Form(default=None, description="上传来源（picker/paste）"),
+    file: UploadFile = File(..., description="待上传文件"),
+):
+    """Upload one user attachment into session-scoped storage."""
+    safe_session_id = sanitize_session_id(session_id)
+    if not safe_session_id:
+        raise HTTPException(status_code=400, detail="session_id 不能为空")
+
+    file_name = str(getattr(file, "filename", "") or "").strip()
+    if not file_name:
+        raise HTTPException(status_code=400, detail="文件名不能为空")
+
+    try:
+        classified = classify_chat_attachment(file_name, getattr(file, "content_type", None))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        content = await file.read()
+    finally:
+        await file.close()
+
+    if not content:
+        raise HTTPException(status_code=400, detail="文件不能为空")
+
+    limit_bytes = _resolve_upload_limit_bytes()
+    if len(content) > limit_bytes:
+        raise HTTPException(status_code=400, detail=f"文件过大，单文件不能超过 {limit_bytes} 字节")
+
+    attachment_id = f"att-{uuid4().hex}"
+    relative_path = build_chat_attachment_relative_path(attachment_id, classified["name"])
+    try:
+        target, _, normalized_rel = resolve_session_scoped_path(safe_session_id, relative_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.write_bytes(content)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"保存附件失败: {exc}") from exc
+
+    attachment = build_chat_attachment_metadata(
+        session_id=safe_session_id,
+        attachment_id=attachment_id,
+        file_name=classified["name"],
+        mime_type=classified["mime_type"],
+        size=len(content),
+        kind=classified["kind"],
+        relative_path=normalized_rel,
+        extraction_status=classified["extraction_status"],
+        source=source,
+    )
+    return ChatAttachmentUploadResponse(
+        session_id=safe_session_id,
+        attachment=ChatAttachment.model_validate(attachment),
+    )
 
 
 @router.get("/files/download")

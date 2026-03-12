@@ -327,10 +327,10 @@ def _build_decision_user_prompt(
         f"- completion_criteria: {next((step.completion_criteria for step in state.plan.steps if step.step_id == action.step_id), '')}\n"
         f"- execution_mode: {action.execution_mode}\n"
         f"- max_internal_rounds: {action.max_internal_rounds}\n\n"
-        "### Reusable Previous Results\n"
-        f"{json.dumps(reusable, ensure_ascii=False)}\n\n"
         "### Available Tools\n"
         f"{json.dumps(_describe_tool_catalog(tool_specs), ensure_ascii=False)}\n\n"
+        "### Reusable Previous Results\n"
+        f"{json.dumps(reusable, ensure_ascii=False)}\n\n"
     )
     if observations:
         prompt += "### Current Round Observations\n" + json.dumps(observations, ensure_ascii=False) + "\n\n"

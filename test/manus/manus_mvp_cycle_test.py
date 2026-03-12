@@ -173,12 +173,13 @@ def test_planner_generate_plan_by_llm_does_not_inject_tool_specs(monkeypatch) ->
         name = "query-tickets"
         description = "query train tickets"
 
-    captured = {"called": False, "tool_specs_count": -1}
+    captured = {"called": False, "tool_specs_count": -1, "user_prompt": ""}
 
     def fake_generate_answer_with_tools(*, system_prompt, user_prompt, tool_specs, session_id, max_rounds):
         _ = max_rounds
         captured["called"] = True
         captured["tool_specs_count"] = len(tool_specs or [])
+        captured["user_prompt"] = user_prompt
         return (
             '{"steps":[{"objective":"查询车票","completion_criteria":"返回车次"}]}'
         )
@@ -191,6 +192,10 @@ def test_planner_generate_plan_by_llm_does_not_inject_tool_specs(monkeypatch) ->
     payload = planner._generate_plan_by_llm("查询南京到杭州高铁", [FakeTool()])
     assert captured["called"] is True
     assert captured["tool_specs_count"] == 0
+    assert "fewest meaningful steps" in captured["user_prompt"]
+    assert "Do not decompose tasks into micro-steps" in captured["user_prompt"]
+    assert "must not specify concrete tool names" in captured["user_prompt"]
+    assert "atomic and independent" not in captured["user_prompt"]
     assert isinstance(payload, dict)
     steps = payload.get("steps")
     assert isinstance(steps, list) and len(steps) == 1

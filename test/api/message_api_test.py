@@ -82,7 +82,21 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
             role="user",
             content="你好",
             task_id="run-1",
-            extra_info={"run_id": "run-1"},
+            extra_info={
+                "run_id": "run-1",
+                "attachments": [
+                    {
+                        "attachment_id": "att-1",
+                        "session_id": "s-1",
+                        "name": "photo.png",
+                        "mime_type": "image/png",
+                        "size": 128,
+                        "kind": "image",
+                        "relative_path": "uploads/att-1/photo.png",
+                        "download_url": "/api/files/download?session_id=s-1&path=uploads/att-1/photo.png",
+                    }
+                ],
+            },
             created_at=datetime(2026, 2, 26, 10, 0, 0),
         ),
         SimpleNamespace(
@@ -116,8 +130,48 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
     assert result.messages[0].role == "user"
     assert result.messages[1].role == "assistant"
     assert result.messages[0].run_id == "run-1"
+    assert result.messages[0].attachments[0].name == "photo.png"
     assert result.latest_plan == {"task_id": "run-1", "steps": [{"step_id": "s1", "status": "done"}]}
     assert result.task_plans["run-1"]["task_id"] == "run-1"
+
+
+def test_get_session_messages_keeps_attachment_only_user_message(monkeypatch) -> None:
+    rows = [
+        SimpleNamespace(
+            role="user",
+            content="",
+            task_id="run-1",
+            extra_info={
+                "run_id": "run-1",
+                "attachments": [
+                    {
+                        "attachment_id": "att-1",
+                        "session_id": "s-1",
+                        "name": "paper.pdf",
+                        "mime_type": "application/pdf",
+                        "size": 512,
+                        "kind": "document",
+                        "relative_path": "uploads/att-1/paper.pdf",
+                        "download_url": "/api/files/download?session_id=s-1&path=uploads/att-1/paper.pdf",
+                    }
+                ],
+            },
+            created_at=datetime(2026, 2, 26, 10, 0, 0),
+        ),
+    ]
+    monkeypatch.setattr(
+        message_api,
+        "get_session_by_id",
+        lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="19950617", status=1),
+    )
+    monkeypatch.setattr(message_api, "list_chat_messages_by_session", lambda **_kwargs: rows)
+    monkeypatch.setattr(message_api, "get_latest_task_plan_by_session", lambda _session_id: None)
+    monkeypatch.setattr(message_api, "get_task_plan_by_session_task", lambda _session_id, task_id: None)
+
+    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    assert result.total == 1
+    assert result.messages[0].content == ""
+    assert result.messages[0].attachments[0].name == "paper.pdf"
 
 
 def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:

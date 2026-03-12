@@ -11,13 +11,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from llm import frontend_answer_summarizer as summarizer
+from llm import frontend_answer_summarizer as answer_summarizer
+from llm import reassurance_greeting_builder as greeting_builder
 
 
 class FrontendAnswerSummarizerTest(unittest.TestCase):
     def test_disabled_returns_normalized_raw_text(self) -> None:
         with patch.dict("os.environ", {"CHAT_POLISH_ENABLED": "0"}):
-            output = summarizer.summarize_answer_for_frontend("a\r\n\r\n\r\nb")
+            output = answer_summarizer.summarize_answer_for_frontend("a\r\n\r\n\r\nb")
         self.assertEqual(output, "a\n\nb")
 
     def test_missing_required_small_model_config_raises(self) -> None:
@@ -33,7 +34,7 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         }
         with patch.dict("os.environ", env, clear=False):
             with self.assertRaises(RuntimeError):
-                summarizer.summarize_answer_for_frontend("原文")
+                answer_summarizer.summarize_answer_for_frontend("原文")
 
     def test_small_model_invoke_success(self) -> None:
         captured: dict[str, object] = {}
@@ -54,9 +55,9 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         }
         with (
             patch.dict("os.environ", env, clear=False),
-            patch("llm.frontend_answer_summarizer.build_chat_llm", return_value=FakeLLM()) as mock_build,
+            patch("llm.frontend_polish_common.build_chat_llm", return_value=FakeLLM()) as mock_build,
         ):
-            output = summarizer.summarize_answer_for_frontend("原文", session_id="sess-1")
+            output = answer_summarizer.summarize_answer_for_frontend("原文", session_id="sess-1")
         self.assertIn("条目A", output)
         mock_build.assert_called_once()
         prompt = captured.get("prompt")
@@ -69,7 +70,7 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
 
     def test_build_reassurance_greeting_falls_back_when_disabled(self) -> None:
         with patch.dict("os.environ", {"CHAT_POLISH_ENABLED": "0"}):
-            output = summarizer.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书")
+            output = greeting_builder.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书")
         self.assertIn("已收到您的需求", output)
         self.assertIn("生成一个关于医疗 AI 的白皮书", output)
 
@@ -92,9 +93,9 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         }
         with (
             patch.dict("os.environ", env, clear=False),
-            patch("llm.frontend_answer_summarizer.build_chat_llm", return_value=FakeLLM()) as mock_build,
+            patch("llm.frontend_polish_common.build_chat_llm", return_value=FakeLLM()) as mock_build,
         ):
-            output = summarizer.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书", session_id="sess-2")
+            output = greeting_builder.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书", session_id="sess-2")
         self.assertEqual(output, "已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")
         mock_build.assert_called_once()
         prompt = captured.get("prompt")

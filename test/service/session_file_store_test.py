@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import pathlib
+import sys
 
 import pytest
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from service.common.session_file_store import (
+    build_chat_attachment_relative_path,
     resolve_session_scoped_path,
     sanitize_session_id,
 )
@@ -36,3 +43,9 @@ def test_resolve_session_scoped_path_rejects_empty_path(monkeypatch, tmp_path: P
     monkeypatch.setenv("SESSION_FILE_ROOT", str(tmp_path))
     with pytest.raises(ValueError):
         resolve_session_scoped_path("sess-1", "")
+
+
+def test_build_chat_attachment_relative_path_uses_upload_prefix() -> None:
+    relative = build_chat_attachment_relative_path("att-1", "../demo?.png")
+    assert relative.startswith("uploads/att-1/")
+    assert relative.endswith("demo_.png")

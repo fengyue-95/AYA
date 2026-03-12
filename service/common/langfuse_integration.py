@@ -136,15 +136,37 @@ def get_langchain_callback(
         return None
 
 
-def build_langfuse_kwargs(client: Any, session_id: str | None) -> dict[str, Any]:
-    """为 Langfuse OpenAI wrapper 构建额外参数（包含 session_id）。"""
-    if not session_id:
+def build_langfuse_kwargs(
+    *,
+    session_id: str | None = None,
+    user_id: str | int | None = None,
+    name: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """为 Langfuse OpenAI wrapper 构建额外参数。
+
+    注意：
+    - 当前项目使用的 `langfuse.openai` 会消费 `metadata/name`，但不会安全消费
+      `session_id/user_id` 作为顶层 OpenAI kwargs，因此这里统一写入 metadata。
+    - 仅在 Langfuse OpenAI wrapper 可用时返回参数，避免把 metadata 透传给模型后端。
+    """
+    if not _langfuse_enabled():
         return {}
-    module_name = getattr(client.__class__, "__module__", "")
-    if not module_name.startswith("langfuse"):
+    try:
+        import langfuse.openai  # type: ignore  # noqa: F401
+    except Exception:
         return {}
-    # Langfuse OpenAI wrapper 支持 session_id 作为追踪字段
-    return {"session_id": session_id}
+
+    payload: dict[str, Any] = {}
+    metadata = build_langchain_session_metadata(session_id, user_id=user_id)
+    if isinstance(extra_metadata, dict) and extra_metadata:
+        metadata.update(extra_metadata)
+    if metadata:
+        payload["metadata"] = metadata
+    normalized_name = str(name or "").strip()
+    if normalized_name:
+        payload["name"] = normalized_name
+    return payload
 
 
 def build_langchain_session_metadata(

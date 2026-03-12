@@ -6,6 +6,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+def sanitize_file_name(raw_name: str | None) -> str:
+    """Normalize file name for session-scoped storage."""
+    base = Path(str(raw_name or "").strip() or "attachment").name
+    safe = "".join(ch if (ch.isalnum() or ch in {"-", "_", "."}) else "_" for ch in base)
+    safe = safe.strip("._")
+    return safe or "attachment"
+
+
 def sanitize_session_id(raw_session_id: str | None) -> str:
     """Normalize session_id for filesystem use."""
     text = str(raw_session_id or "").strip()
@@ -41,6 +49,14 @@ def get_session_file_dir(session_id: str | None) -> Path:
 def get_session_run_file_dir(session_id: str | None, run_id: str | None) -> Path:
     """Return directory for one run under one session."""
     return (get_session_file_dir(session_id) / sanitize_run_id(run_id)).resolve()
+
+
+def build_chat_attachment_relative_path(
+    attachment_id: str | None,
+    file_name: str | None,
+) -> str:
+    """Build relative path for one uploaded chat attachment."""
+    return f"uploads/{sanitize_run_id(attachment_id)}/{sanitize_file_name(file_name)}"
 
 
 def normalize_relative_file_path(raw_path: str | None) -> Path:

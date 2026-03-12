@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
+from api.entity.chat_message import ChatAttachment
 from dao.db import dispose_engine
 from service.storage.mysql_chat_service import (
     count_user_sessions,
@@ -55,6 +56,7 @@ class SessionMessageItem(BaseModel):
     role: str = Field(description="消息角色")
     content: str = Field(description="消息内容")
     run_id: str | None = Field(default=None, description="任务运行 ID")
+    attachments: list[ChatAttachment] = Field(default_factory=list, description="该条消息关联附件")
     generated_files: list[dict] = Field(default_factory=list, description="该条消息关联文件")
     created_at: datetime | None = Field(default=None, description="创建时间")
 
@@ -248,11 +250,13 @@ def get_session_messages(
     run_ids_in_messages: list[str] = []
     for row in rows:
         content = str(getattr(row, "content", "") or "").strip()
-        if not content:
-            continue
         raw_extra = getattr(row, "extra_info", None)
         extra = raw_extra if isinstance(raw_extra, dict) else {}
+        attachments = extra.get("attachments")
         generated_files = extra.get("generated_files")
+        has_attachments = isinstance(attachments, list) and bool(attachments)
+        if not content and not has_attachments:
+            continue
         messages.append(
             SessionMessageItem(
                 role=str(getattr(row, "role", "") or ""),
@@ -262,6 +266,7 @@ def get_session_messages(
                     or str(extra.get("run_id") or "").strip()
                     or None
                 ),
+                attachments=attachments if isinstance(attachments, list) else [],
                 generated_files=generated_files if isinstance(generated_files, list) else [],
                 created_at=getattr(row, "created_at", None),
             )

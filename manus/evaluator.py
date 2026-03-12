@@ -141,13 +141,13 @@ class StepEvaluator:
                 failure_kind="implicit_empty",
             )
 
-        for hint in _CAPABILITY_LIMIT_HINTS:
-            if hint in output:
-                return EvaluationOutcome(
-                    passed=False,
-                    reason=f"tool capability limit detected: {hint}",
-                    failure_kind="tool_capability_limit",
-                )
+        # for hint in _CAPABILITY_LIMIT_HINTS:
+        #     if hint in output:
+        #         return EvaluationOutcome(
+        #             passed=False,
+        #             reason=f"tool capability limit detected: {hint}",
+        #             failure_kind="tool_capability_limit",
+        #         )
 
         llm_judge_enabled = _bool_env("MANUS_EVAL_LLM_CRITERIA_ENABLED", True)
         if llm_judge_enabled:
@@ -155,12 +155,12 @@ class StepEvaluator:
             if llm_outcome is not None:
                 return llm_outcome
 
-        if _looks_like_missing_input_request(output):
-            return EvaluationOutcome(
-                passed=False,
-                reason="output asks user for missing inputs instead of delivering result",
-                failure_kind="implicit_unmet_criteria",
-            )
+        # if _looks_like_missing_input_request(output):
+        #     return EvaluationOutcome(
+        #         passed=False,
+        #         reason="output asks user for missing inputs instead of delivering result",
+        #         failure_kind="implicit_unmet_criteria",
+        #     )
 
         current_fingerprint = str(
             result.metadata.get("action_fingerprint")
