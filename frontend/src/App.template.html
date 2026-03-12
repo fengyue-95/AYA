@@ -254,9 +254,9 @@
                     </div>
                   </div>
 
-                  <div v-if="shouldRenderPlanAfterMessage(index)" class="greeting-step-text">
+                  <div v-if="shouldRenderPlanAfterMessage(msg, index)" class="greeting-step-text">
                     <div
-                      v-for="step in greetingPlanSteps"
+                      v-for="step in greetingPlanStepsForMessage(msg, index)"
                       :key="`greeting-step-${step.step_id}`"
                       class="greeting-step-group"
                     >
@@ -267,9 +267,9 @@
                         <button
                           type="button"
                           class="greeting-step-toggle"
-                          :aria-label="isGreetingStepOpsExpanded(step.step_id) ? '收起操作' : '展开操作'"
-                          :title="isGreetingStepOpsExpanded(step.step_id) ? '收起操作' : '展开操作'"
-                          @click="toggleGreetingStepOps(step.step_id)"
+                          :aria-label="isGreetingStepOpsExpanded(inlinePlanRunIdForMessage(msg, index), step.step_id) ? '收起操作' : '展开操作'"
+                          :title="isGreetingStepOpsExpanded(inlinePlanRunIdForMessage(msg, index), step.step_id) ? '收起操作' : '展开操作'"
+                          @click="toggleGreetingStepOps(inlinePlanRunIdForMessage(msg, index), step.step_id)"
                         >
                           <svg
                             class="greeting-step-toggle-icon"
@@ -279,7 +279,7 @@
                             aria-hidden="true"
                           >
                             <path
-                              :d="isGreetingStepOpsExpanded(step.step_id) ? 'M5 12L10 7L15 12' : 'M5 8L10 13L15 8'"
+                              :d="isGreetingStepOpsExpanded(inlinePlanRunIdForMessage(msg, index), step.step_id) ? 'M5 12L10 7L15 12' : 'M5 8L10 13L15 8'"
                               stroke="currentColor"
                               stroke-width="2"
                               stroke-linecap="round"
@@ -289,7 +289,7 @@
                         </button>
                       </div>
                       <div
-                        v-if="isGreetingStepOpsExpanded(step.step_id)"
+                        v-if="isGreetingStepOpsExpanded(inlinePlanRunIdForMessage(msg, index), step.step_id)"
                         v-for="operation in stepOperationItems(step)"
                         :key="`inline-${operation.key}`"
                         class="greeting-step-line"
@@ -299,7 +299,7 @@
                         执行操作：{{ operation.action }}<span v-if="operation.detail"> {{ operation.detail }}</span>（{{ statusLabel(operation.status) }}）
                       </div>
                       <div
-                        v-if="isGreetingStepOpsExpanded(step.step_id) && !stepOperationItems(step).length"
+                        v-if="isGreetingStepOpsExpanded(inlinePlanRunIdForMessage(msg, index), step.step_id) && !stepOperationItems(step).length"
                         class="greeting-step-line"
                       >
                         <span class="greeting-op-icon">◔</span>

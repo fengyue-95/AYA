@@ -81,11 +81,15 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
         SimpleNamespace(
             role="user",
             content="你好",
+            task_id="run-1",
+            extra_info={"run_id": "run-1"},
             created_at=datetime(2026, 2, 26, 10, 0, 0),
         ),
         SimpleNamespace(
             role="assistant",
             content="你好，我可以帮你规划行程",
+            task_id="run-1",
+            extra_info={"run_id": "run-1"},
             created_at=datetime(2026, 2, 26, 10, 0, 1),
         ),
     ]
@@ -95,12 +99,25 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
         lambda **_kwargs: SimpleNamespace(session_id="s-1", user_id="19950617", status=1),
     )
     monkeypatch.setattr(message_api, "list_chat_messages_by_session", lambda **_kwargs: rows)
+    monkeypatch.setattr(
+        message_api,
+        "get_latest_task_plan_by_session",
+        lambda _session_id: {"task_id": "run-1", "steps": [{"step_id": "s1", "status": "done"}]},
+    )
+    monkeypatch.setattr(
+        message_api,
+        "get_task_plan_by_session_task",
+        lambda _session_id, task_id: {"task_id": task_id, "steps": [{"step_id": "s1", "status": "done"}]},
+    )
 
     result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
     assert result.session_id == "s-1"
     assert result.total == 2
     assert result.messages[0].role == "user"
     assert result.messages[1].role == "assistant"
+    assert result.messages[0].run_id == "run-1"
+    assert result.latest_plan == {"task_id": "run-1", "steps": [{"step_id": "s1", "status": "done"}]}
+    assert result.task_plans["run-1"]["task_id"] == "run-1"
 
 
 def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:
@@ -118,3 +135,4 @@ def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:
     result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
     assert result.total == 0
     assert result.messages == []
+    assert result.task_plans == {}

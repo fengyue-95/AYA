@@ -154,6 +154,7 @@ type SessionMessageListResponse = {
   total: number;
   messages: SessionMessageItem[];
   latest_plan?: Record<string, unknown> | null;
+  task_plans?: Record<string, Record<string, unknown>> | null;
 };
 
 type WsEnvelope = {
@@ -388,6 +389,8 @@ const formatRiskLabel = (riskLevel: string): string => {
 
 const messages = ref<ChatMessage[]>([]);
 const manusPlan = ref<ManusPlan | null>(null);
+// 按 run_id 缓存每次执行的计划快照，避免新问题到来时覆盖旧消息下方的任务记录。
+const manusPlansByRunId = ref<Record<string, ManusPlan>>({});
 const hasMessages = computed(() => messages.value.length > 0 || !!manusPlan.value);
 const expandedSteps = ref<Record<string, boolean>>({});
 const planPanelExpanded = ref(true);
@@ -558,39 +561,160 @@ const latestReplanText = computed(() => {
     : `重规划映射：${replaced} -> ${next}`;
 });
 
-const latestGreetingMessageIndex = computed(() => {
-  const runId = String(activeRunId.value ?? "").trim();
-  if (runId) {
-    for (let idx = messages.value.length - 1; idx >= 0; idx -= 1) {
-      const msg = messages.value[idx];
-      if (
-        msg.role === "assistant" &&
-        msg.message_kind === "greeting" &&
-        String(msg.run_id ?? "").trim() === runId
-      ) {
-        return idx;
-      }
+const getPlanRunId = (plan: ManusPlan | null | undefined): string =>
+  String(plan?.task_id ?? "").trim();
+
+const createEmptyManusPlan = (goal = ""): ManusPlan => ({
+  goal,
+  status: "running",
+  round_index: 0,
+  completed_steps: 0,
+  replan_count: 0,
+  replan_history: [],
+  failure_reason: "",
+  final_answer: "",
+  steps: [],
+});
+
+// 优先使用显式 run_id，其次回退到 plan.task_id，保证所有运行态事件都能落到对应计划。
+const normalizePlanRunId = (runId: string, fallbackPlan: ManusPlan | null | undefined = null): string => {
+  const normalized = String(runId ?? "").trim();
+  if (normalized) {
+    return normalized;
+  }
+  return getPlanRunId(fallbackPlan);
+};
+
+const getPlanByRunId = (runId: string): ManusPlan | null => {
+  const normalized = String(runId ?? "").trim();
+  if (!normalized) {
+    return null;
+  }
+  return manusPlansByRunId.value[normalized] ?? null;
+};
+
+const setPlanByRunId = (runId: string, plan: ManusPlan): ManusPlan => {
+  const normalized = normalizePlanRunId(runId, plan);
+  if (!normalized) {
+    return plan;
+  }
+  plan.task_id = normalized;
+  manusPlansByRunId.value = {
+    ...manusPlansByRunId.value,
+    [normalized]: plan,
+  };
+  return plan;
+};
+
+const ensurePlanForRun = (runId = "", goal = ""): ManusPlan => {
+  const normalized = String(runId ?? "").trim();
+  if (!normalized) {
+    if (!manusPlan.value) {
+      manusPlan.value = createEmptyManusPlan(goal);
     }
+    return manusPlan.value;
+  }
+  const existing = getPlanByRunId(normalized);
+  if (existing) {
+    return existing;
+  }
+  const created = createEmptyManusPlan(goal);
+  created.task_id = normalized;
+  return setPlanByRunId(normalized, created);
+};
+
+const getPlanForGreetingMessage = (message: ChatMessage | null | undefined): ManusPlan | null => {
+  if (!message || message.role !== "assistant" || message.message_kind !== "greeting") {
+    return null;
+  }
+  const runId = String(message.run_id ?? "").trim();
+  if (!runId) {
+    return null;
+  }
+  return getPlanByRunId(runId);
+};
+
+const hasGreetingMessageForRun = (runId: string): boolean => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId) {
+    return false;
+  }
+  return messages.value.some(
+    (msg) =>
+      msg.role === "assistant"
+      && msg.message_kind === "greeting"
+      && String(msg.run_id ?? "").trim() === normalizedRunId,
+  );
+};
+
+const isLastAssistantMessageForRun = (runId: string, index: number): boolean => {
+  const normalizedRunId = String(runId ?? "").trim();
+  if (!normalizedRunId || index < 0) {
+    return false;
   }
   for (let idx = messages.value.length - 1; idx >= 0; idx -= 1) {
     const msg = messages.value[idx];
-    if (msg.role === "assistant" && msg.message_kind === "greeting") {
+    if (
+      msg?.role === "assistant"
+      && msg.message_kind !== "greeting"
+      && String(msg.run_id ?? "").trim() === normalizedRunId
+    ) {
+      return idx === index;
+    }
+  }
+  return false;
+};
+
+const latestUserMessageIndex = computed(() => {
+  for (let idx = messages.value.length - 1; idx >= 0; idx -= 1) {
+    if (messages.value[idx]?.role === "user") {
       return idx;
     }
   }
   return -1;
 });
 
-const planAnchorMessageIndex = computed(() => {
-  if (!hasPlanPanel.value) {
-    return -1;
+// 当前 run 的 greeting 若暂时未产出，则退回挂到本轮 user 消息下，避免顶部任务记录完全消失。
+const getInlinePlanContext = (
+  message: ChatMessage | null | undefined,
+  index = -1,
+): { runId: string; plan: ManusPlan | null } => {
+  const greetingPlan = getPlanForGreetingMessage(message);
+  if (greetingPlan) {
+    return {
+      runId: String(message?.run_id ?? "").trim(),
+      plan: greetingPlan,
+    };
   }
-  const greetingIndex = latestGreetingMessageIndex.value;
-  return greetingIndex >= 0 ? greetingIndex : -1;
-});
+  const messageRunId = String(message?.run_id ?? "").trim();
+  if (
+    message?.role === "assistant"
+    && message.message_kind !== "greeting"
+    && messageRunId
+    && !hasGreetingMessageForRun(messageRunId)
+    && isLastAssistantMessageForRun(messageRunId, index)
+  ) {
+    return {
+      runId: messageRunId,
+      plan: getPlanByRunId(messageRunId),
+    };
+  }
+  if (message?.role !== "user" || index < 0 || index !== latestUserMessageIndex.value) {
+    return { runId: "", plan: null };
+  }
+  const runId = String(activeRunId.value ?? "").trim();
+  if (!runId || hasGreetingMessageForRun(runId)) {
+    return { runId: "", plan: null };
+  }
+  return {
+    runId,
+    plan: getPlanByRunId(runId) ?? manusPlan.value,
+  };
+};
 
-const shouldRenderPlanAfterMessage = (index: number): boolean =>
-  planAnchorMessageIndex.value >= 0 && index === planAnchorMessageIndex.value;
+// 问候语下方的简版任务记录优先绑定 greeting；当前 run 没有 greeting 时，临时挂在最新用户消息下。
+const shouldRenderPlanAfterMessage = (message: ChatMessage | null | undefined, index = -1): boolean =>
+  Boolean(getInlinePlanContext(message, index).plan?.steps?.length);
 
 const buildFallbackGreeting = (userRequest: string): string => {
   const cleaned = compactText(userRequest, 56);
@@ -600,49 +724,67 @@ const buildFallbackGreeting = (userRequest: string): string => {
   return `已收到您的请求，正在处理：${cleaned}`;
 };
 
-const ensureHistoryGreetingMessage = (
+const buildHistoryGreetingMessage = (runId: string, userContent: string): ChatMessage => ({
+  role: "assistant",
+  content: buildFallbackGreeting(userContent),
+  message_kind: "greeting",
+  stream_completed: true,
+  run_id: runId || undefined,
+});
+
+// 历史消息不会持久化 greeting，因此这里按 run 回补，保证旧任务也能挂接步骤记录。
+const ensureHistoryGreetingMessages = (
   historyMessages: ChatMessage[],
-  runId: string = "",
+  runIds: string[] = [],
 ): ChatMessage[] => {
   if (!historyMessages.length) {
     return historyMessages;
   }
-  const normalizedRunId = String(runId ?? "").trim();
-  const hasGreeting = historyMessages.some((msg) => {
-    if (msg.role !== "assistant" || msg.message_kind !== "greeting") {
-      return false;
-    }
-    if (!normalizedRunId) {
-      return true;
-    }
-    return String(msg.run_id ?? "").trim() === normalizedRunId;
-  });
-  if (hasGreeting) {
+  const normalizedRunIds = [...new Set(runIds.map((item) => String(item ?? "").trim()).filter(Boolean))];
+  if (!normalizedRunIds.length) {
     return historyMessages;
   }
-
-  const latestUserIndex = [...historyMessages]
-    .map((msg, idx) => ({ msg, idx }))
-    .reverse()
-    .find((item) => item.msg.role === "user")?.idx;
-  const latestUserContent =
-    latestUserIndex === undefined ? "" : String(historyMessages[latestUserIndex]?.content ?? "");
-  const greeting: ChatMessage = {
-    role: "assistant",
-    content: buildFallbackGreeting(latestUserContent),
-    message_kind: "greeting",
-    stream_completed: true,
-    run_id: normalizedRunId || undefined,
-  };
-
-  if (latestUserIndex === undefined) {
-    return [greeting, ...historyMessages];
+  const greetingRunIds = new Set(
+    historyMessages
+      .filter((msg) => msg.role === "assistant" && msg.message_kind === "greeting")
+      .map((msg) => String(msg.run_id ?? "").trim())
+      .filter(Boolean),
+  );
+  const latestUserIndexByRun = new Map<string, number>();
+  const latestUserContentByRun = new Map<string, string>();
+  historyMessages.forEach((msg, index) => {
+    const runId = String(msg.run_id ?? "").trim();
+    if (msg.role !== "user" || !runId) {
+      return;
+    }
+    latestUserIndexByRun.set(runId, index);
+    latestUserContentByRun.set(runId, String(msg.content ?? ""));
+  });
+  const greetingsByIndex = new Map<number, ChatMessage[]>();
+  normalizedRunIds.forEach((runId) => {
+    if (greetingRunIds.has(runId)) {
+      return;
+    }
+    const latestUserIndex = latestUserIndexByRun.get(runId);
+    if (latestUserIndex === undefined) {
+      return;
+    }
+    const row = greetingsByIndex.get(latestUserIndex) ?? [];
+    row.push(buildHistoryGreetingMessage(runId, latestUserContentByRun.get(runId) ?? ""));
+    greetingsByIndex.set(latestUserIndex, row);
+  });
+  if (!greetingsByIndex.size) {
+    return historyMessages;
   }
-  return [
-    ...historyMessages.slice(0, latestUserIndex + 1),
-    greeting,
-    ...historyMessages.slice(latestUserIndex + 1),
-  ];
+  const nextMessages: ChatMessage[] = [];
+  historyMessages.forEach((msg, index) => {
+    nextMessages.push(msg);
+    const extraGreetings = greetingsByIndex.get(index) ?? [];
+    if (extraGreetings.length) {
+      nextMessages.push(...extraGreetings);
+    }
+  });
+  return nextMessages;
 };
 
 const isStartedGreetingStepStatus = (status: string): boolean => {
@@ -660,8 +802,8 @@ const isStartedGreetingStepStatus = (status: string): boolean => {
   ].includes(normalized);
 };
 
-const greetingPlanSteps = computed<ManusPlanStep[]>(() => {
-  const steps = manusPlan.value?.steps ?? [];
+const greetingPlanStepsForMessage = (message: ChatMessage | null | undefined, index = -1): ManusPlanStep[] => {
+  const steps = getInlinePlanContext(message, index).plan?.steps ?? [];
   if (!steps.length) {
     return [];
   }
@@ -672,7 +814,7 @@ const greetingPlanSteps = computed<ManusPlanStep[]>(() => {
     return steps.slice(0, lastStartedIndex + 1);
   }
   return steps[0] ? [steps[0]] : [];
-});
+};
 
 const compactText = (value: unknown, maxLen = 72): string => {
   const raw = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -766,8 +908,20 @@ const stepOperationItems = (step: ManusPlanStep | null | undefined): PlanOperati
   }));
 };
 
-const isGreetingStepOpsExpanded = (stepId: string): boolean => {
-  const key = String(stepId ?? "").trim();
+const getGreetingStepOpsKey = (runId: string, stepId: string): string => {
+  const normalizedRunId = String(runId ?? "").trim();
+  const normalizedStepId = String(stepId ?? "").trim();
+  if (!normalizedRunId) {
+    return normalizedStepId;
+  }
+  return `${normalizedRunId}::${normalizedStepId}`;
+};
+
+const inlinePlanRunIdForMessage = (message: ChatMessage | null | undefined, index = -1): string =>
+  getInlinePlanContext(message, index).runId;
+
+const isGreetingStepOpsExpanded = (runId: string, stepId: string): boolean => {
+  const key = getGreetingStepOpsKey(runId, stepId);
   if (!key) {
     return true;
   }
@@ -775,12 +929,12 @@ const isGreetingStepOpsExpanded = (stepId: string): boolean => {
   return stored === undefined ? true : Boolean(stored);
 };
 
-const toggleGreetingStepOps = (stepId: string) => {
-  const key = String(stepId ?? "").trim();
+const toggleGreetingStepOps = (runId: string, stepId: string) => {
+  const key = getGreetingStepOpsKey(runId, stepId);
   if (!key) {
     return;
   }
-  greetingStepOpsExpanded.value[key] = !isGreetingStepOpsExpanded(key);
+  greetingStepOpsExpanded.value[key] = !isGreetingStepOpsExpanded(runId, stepId);
 };
 
 const statusIcon = (status: string): string => {
@@ -2420,6 +2574,7 @@ const resetTavilySearchPanel = () => {
 const resetChatView = () => {
   messages.value = [];
   manusPlan.value = null;
+  manusPlansByRunId.value = {};
   planBackfilledFromHistory.value = false;
   expandedSteps.value = {};
   greetingStepOpsExpanded.value = {};
@@ -2457,6 +2612,7 @@ const loadSessionMessages = async (sessionId: string) => {
   if (!sessionId) {
     messages.value = [];
     manusPlan.value = null;
+    manusPlansByRunId.value = {};
     planBackfilledFromHistory.value = false;
     expandedSteps.value = {};
     return;
@@ -2474,6 +2630,10 @@ const loadSessionMessages = async (sessionId: string) => {
     if (currentSessionId.value !== sessionId) {
       return;
     }
+    const rawTaskPlans =
+      data.task_plans && typeof data.task_plans === "object" && !Array.isArray(data.task_plans)
+        ? (data.task_plans as Record<string, Record<string, unknown>>)
+        : {};
     const latestPlanRaw =
       data.latest_plan && typeof data.latest_plan === "object" && !Array.isArray(data.latest_plan)
         ? (data.latest_plan as Record<string, unknown>)
@@ -2488,15 +2648,35 @@ const loadSessionMessages = async (sessionId: string) => {
         return {
           role: normalizedRole,
           content: String(item.content ?? ""),
+          run_id: String(item.run_id ?? "").trim() || undefined,
           generated_files: generatedFiles.length ? generatedFiles : undefined,
         };
       });
+    const normalizedPlansByRunId: Record<string, ManusPlan> = {};
+    Object.entries(rawTaskPlans).forEach(([runId, rawPlan]) => {
+      if (!runId || !rawPlan || typeof rawPlan !== "object" || Array.isArray(rawPlan)) {
+        return;
+      }
+      normalizedPlansByRunId[runId] = normalizePlanFromPayload(rawPlan as Record<string, unknown>);
+    });
     if (latestPlanRaw) {
       const latestPlanTaskId = String(latestPlanRaw.task_id ?? latestPlanRaw.run_id ?? "").trim();
-      normalizedMessages = ensureHistoryGreetingMessage(normalizedMessages, latestPlanTaskId);
-      messages.value = normalizedMessages;
       const normalizedPlan = normalizePlanFromPayload(latestPlanRaw);
+      if (latestPlanTaskId) {
+        normalizedPlansByRunId[latestPlanTaskId] = normalizedPlan;
+      }
+      const historyRunIds = [
+        ...new Set(
+          normalizedMessages
+            .map((item) => String(item.run_id ?? "").trim())
+            .filter(Boolean)
+            .concat(Object.keys(normalizedPlansByRunId)),
+        ),
+      ];
+      normalizedMessages = ensureHistoryGreetingMessages(normalizedMessages, historyRunIds);
+      messages.value = normalizedMessages;
       manusPlan.value = normalizedPlan;
+      manusPlansByRunId.value = normalizedPlansByRunId;
       planBackfilledFromHistory.value = true;
       const nextExpanded: Record<string, boolean> = {};
       normalizedPlan.steps.forEach((step) => {
@@ -2504,8 +2684,18 @@ const loadSessionMessages = async (sessionId: string) => {
       });
       expandedSteps.value = nextExpanded;
     } else {
+      const historyRunIds = [
+        ...new Set(
+          normalizedMessages
+            .map((item) => String(item.run_id ?? "").trim())
+            .filter(Boolean)
+            .concat(Object.keys(normalizedPlansByRunId)),
+        ),
+      ];
+      normalizedMessages = ensureHistoryGreetingMessages(normalizedMessages, historyRunIds);
       messages.value = normalizedMessages;
       manusPlan.value = null;
+      manusPlansByRunId.value = normalizedPlansByRunId;
       planBackfilledFromHistory.value = false;
       expandedSteps.value = {};
     }
@@ -2513,6 +2703,7 @@ const loadSessionMessages = async (sessionId: string) => {
     console.error("加载会话历史失败", err);
     messages.value = [];
     manusPlan.value = null;
+    manusPlansByRunId.value = {};
     planBackfilledFromHistory.value = false;
     expandedSteps.value = {};
   }
@@ -2758,25 +2949,22 @@ const clearWsRuntime = () => {
   pauseRequested.value = false;
 };
 
-const ensureManusPlan = (goal = "") => {
-  if (!manusPlan.value) {
-    manusPlan.value = {
-      goal,
-      status: "running",
-      round_index: 0,
-      completed_steps: 0,
-      replan_count: 0,
-      replan_history: [],
-      failure_reason: "",
-      final_answer: "",
-      steps: [],
-    };
+const resolveEnvelopeRunId = (envelope: WsEnvelope, payload: Record<string, unknown>): string => {
+  const fromEnvelope = String(envelope.run_id ?? "").trim();
+  if (fromEnvelope) {
+    return fromEnvelope;
   }
-  return manusPlan.value;
+  const fromPayload = String(payload.task_id ?? payload.run_id ?? "").trim();
+  if (fromPayload) {
+    return fromPayload;
+  }
+  if (activeRunId.value) {
+    return String(activeRunId.value).trim();
+  }
+  return getPlanRunId(manusPlan.value);
 };
 
-const upsertStep = (stepId: string): ManusPlanStep => {
-  const plan = ensureManusPlan();
+const upsertStep = (plan: ManusPlan, stepId: string): ManusPlanStep => {
   let step = plan.steps.find((item) => item.step_id === stepId);
   if (!step) {
     step = {
@@ -2795,11 +2983,11 @@ const upsertStep = (stepId: string): ManusPlanStep => {
   return step;
 };
 
-const recomputePlanCounters = () => {
-  if (!manusPlan.value) {
+const recomputePlanCounters = (plan: ManusPlan | null | undefined) => {
+  if (!plan) {
     return;
   }
-  manusPlan.value.completed_steps = manusPlan.value.steps.filter(
+  plan.completed_steps = plan.steps.filter(
     (step) => step.status === "done" || step.status === "completed",
   ).length;
 };
@@ -2874,6 +3062,7 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   if (envelope.run_id) {
     activeRunId.value = envelope.run_id;
   }
+  const runId = resolveEnvelopeRunId(envelope, payload);
   if (Number.isFinite(envelope.seq)) {
     lastReceivedSeq.value = Math.max(lastReceivedSeq.value, Number(envelope.seq));
   }
@@ -2884,7 +3073,8 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
 
   if (envelope.type === "plan.created") {
     const plan = normalizePlanFromPayload(payload);
-    manusPlan.value = plan;
+    const planRunId = normalizePlanRunId(runId, plan);
+    manusPlan.value = setPlanByRunId(planRunId, plan);
     planBackfilledFromHistory.value = false;
     const nextExpanded: Record<string, boolean> = {};
     plan.steps.forEach((step) => {
@@ -2899,9 +3089,10 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (!stepId) {
       return;
     }
-    const step = upsertStep(stepId);
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    const step = upsertStep(plan, stepId);
     step.status = String(payload.status ?? "active");
-    const plan = ensureManusPlan();
     plan.status = "running";
     return;
   }
@@ -2911,7 +3102,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (!stepId) {
       return;
     }
-    const step = upsertStep(stepId);
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    const step = upsertStep(plan, stepId);
     const callId = String(payload.call_id ?? `${stepId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     const existing = step.calls.find((item) => item.call_id === callId);
     if (existing) {
@@ -2970,7 +3163,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (!stepId) {
       return;
     }
-    const step = upsertStep(stepId);
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    const step = upsertStep(plan, stepId);
     const callId = String(payload.call_id ?? "");
     const matchedById = callId ? step.calls.find((item) => item.call_id === callId) : undefined;
     const matchedByFallback = [...step.calls].reverse().find(
@@ -3097,7 +3292,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (!stepId) {
       return;
     }
-    const step = upsertStep(stepId);
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    const step = upsertStep(plan, stepId);
     if (payload.status !== undefined) {
       step.status = String(payload.status);
     }
@@ -3107,12 +3304,13 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
     if (payload.error !== undefined) {
       step.last_error = String(payload.error ?? "");
     }
-    recomputePlanCounters();
+    recomputePlanCounters(plan);
     return;
   }
 
   if (envelope.type === "replan.applied") {
-    const plan = ensureManusPlan();
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
     const replacedStepId = String(payload.replaced_step_id ?? "");
     const reason = String(payload.reason ?? "");
     const roundIndex = Number(payload.round_index ?? plan.round_index ?? 0);
@@ -3141,7 +3339,8 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
       } else {
         appendAssistantMessage(text, undefined, { runId });
       }
-      const plan = ensureManusPlan();
+      const plan = ensurePlanForRun(runId);
+      manusPlan.value = plan;
       plan.final_answer = text;
     }
     stopThinkingAnimation();
@@ -3149,8 +3348,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 
   if (envelope.type === "run.completed") {
-    const plan = ensureManusPlan();
-    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    plan.task_id = normalizePlanRunId(runId, plan);
     plan.status = String(payload.status ?? "completed");
     plan.can_continue = false;
     plan.completed_steps = Number(payload.completed_steps ?? plan.completed_steps ?? 0);
@@ -3177,8 +3377,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 
   if (envelope.type === "run.paused") {
-    const plan = ensureManusPlan();
-    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    plan.task_id = normalizePlanRunId(runId, plan);
     plan.status = "paused";
     plan.can_continue = true;
     plan.failure_reason = String(payload.message ?? "已暂停");
@@ -3187,8 +3388,9 @@ const handleWsEnvelope = (envelope: WsEnvelope) => {
   }
 
   if (envelope.type === "run.error") {
-    const plan = ensureManusPlan();
-    plan.task_id = String(envelope.run_id ?? plan.task_id ?? "");
+    const plan = ensurePlanForRun(runId);
+    manusPlan.value = plan;
+    plan.task_id = normalizePlanRunId(runId, plan);
     plan.can_continue = false;
     const code = String(payload.code ?? "").toUpperCase();
     if (code === "CANCELLED") {
@@ -3678,14 +3880,14 @@ const continuePausedTask = async () => {
       thinkingElapsedSeconds,
       rightPanelVisible,
       hasPlanPanel,
-      planAnchorMessageIndex,
       shouldRenderPlanAfterMessage,
       progressCurrent,
       progressTotal,
       progressHeadline,
       progressIcon,
       latestReplanText,
-      greetingPlanSteps,
+      greetingPlanStepsForMessage,
+      inlinePlanRunIdForMessage,
       stepOperationItems,
       isGreetingStepOpsExpanded,
       toggleGreetingStepOps,

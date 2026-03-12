@@ -18,7 +18,7 @@ from service.storage.mysql_chat_service import (
     list_user_sessions,
     soft_delete_session,
 )
-from service.task_steps import get_latest_task_plan_by_session
+from service.task_steps import get_latest_task_plan_by_session, get_task_plan_by_session_task
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -69,6 +69,10 @@ class SessionMessageListResponse(BaseModel):
     latest_plan: dict[str, Any] | None = Field(
         default=None,
         description="该 session 最新 run 的任务进度快照（来自 Mongo，不含工具调用明细）",
+    )
+    task_plans: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="该 session 内已出现过的 run_id -> 任务进度快照映射",
     )
 
 
@@ -236,9 +240,12 @@ def get_session_messages(
             total=0,
             messages=[],
             latest_plan=None,
+            task_plans={},
         )
 
     messages: list[SessionMessageItem] = []
+    # 仅为历史消息里真实出现过的 run_id 回填计划，避免无界扫描整个 session。
+    run_ids_in_messages: list[str] = []
     for row in rows:
         content = str(getattr(row, "content", "") or "").strip()
         if not content:
@@ -259,11 +266,20 @@ def get_session_messages(
                 created_at=getattr(row, "created_at", None),
             )
         )
+        run_id = str(getattr(row, "task_id", "") or "").strip() or str(extra.get("run_id") or "").strip()
+        if run_id and run_id not in run_ids_in_messages:
+            run_ids_in_messages.append(run_id)
     latest_plan = get_latest_task_plan_by_session(session_id)
+    task_plans: dict[str, dict[str, Any]] = {}
+    for run_id in run_ids_in_messages:
+        snapshot = get_task_plan_by_session_task(session_id, run_id)
+        if isinstance(snapshot, dict) and snapshot:
+            task_plans[run_id] = snapshot
     return SessionMessageListResponse(
         session_id=session_id,
         user_id=user_id,
         total=len(messages),
         messages=messages,
         latest_plan=latest_plan,
+        task_plans=task_plans,
     )
