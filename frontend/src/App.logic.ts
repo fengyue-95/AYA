@@ -189,6 +189,71 @@ const BROWSER_HITL_TERMINAL_STATUSES = new Set(["done", "failed", "stopped"]);
 const BROWSER_HITL_AUTO_CLOSE_DELAY_MS = 600;
 const FILE_PANEL_TOOLS = new Set(["file_write", "file_read"]);
 const TAVILY_SEARCH_TOOL_NAME = "tavily_search";
+const FILE_PREVIEW_UNSUPPORTED_MESSAGE = "暂不支持该格式预览/查看，请下载查看";
+
+// 右侧文本编辑器只对白名单文本格式开放，其他格式统一走下载查看。
+const TEXT_PREVIEW_EXTENSIONS = new Set([
+  ".txt",
+  ".md",
+  ".markdown",
+  ".html",
+  ".htm",
+  ".css",
+  ".js",
+  ".jsx",
+  ".ts",
+  ".tsx",
+  ".json",
+  ".xml",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".csv",
+  ".tsv",
+  ".sql",
+  ".py",
+  ".java",
+  ".go",
+  ".rs",
+  ".c",
+  ".h",
+  ".cpp",
+  ".hpp",
+  ".cc",
+  ".cs",
+  ".php",
+  ".rb",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".vue",
+  ".scss",
+  ".sass",
+  ".less",
+  ".env",
+  ".log",
+]);
+
+const TEXT_PREVIEW_BASENAMES = new Set([
+  "dockerfile",
+  "makefile",
+  "readme",
+  "readme.md",
+  "readme.txt",
+  "license",
+  "license.txt",
+  ".gitignore",
+  ".dockerignore",
+  ".editorconfig",
+  ".env",
+  ".env.example",
+  "requirements.txt",
+  "package.json",
+  "tsconfig.json",
+]);
 
 const normalizeToolName = (name: unknown): string => {
   const raw = String(name ?? "").trim().toLowerCase();
@@ -580,15 +645,33 @@ const ensureHistoryGreetingMessage = (
   ];
 };
 
-const currentPlanStep = computed<ManusPlanStep | null>(() => {
+const isStartedGreetingStepStatus = (status: string): boolean => {
+  const normalized = String(status ?? "").trim().toLowerCase();
+  return [
+    "active",
+    "running",
+    "done",
+    "completed",
+    "failed",
+    "aborted",
+    "paused",
+    "needs_user_input",
+    "waiting_human",
+  ].includes(normalized);
+};
+
+const greetingPlanSteps = computed<ManusPlanStep[]>(() => {
   const steps = manusPlan.value?.steps ?? [];
-  return (
-    steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "active")
-    || steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "pending")
-    || steps.find((step) => String(step.status ?? "").trim().toLowerCase() === "failed")
-    || steps[0]
-    || null
-  );
+  if (!steps.length) {
+    return [];
+  }
+  const lastStartedIndex = steps.reduce((lastIndex, step, index) => (
+    isStartedGreetingStepStatus(step.status) ? index : lastIndex
+  ), -1);
+  if (lastStartedIndex >= 0) {
+    return steps.slice(0, lastStartedIndex + 1);
+  }
+  return steps[0] ? [steps[0]] : [];
 });
 
 const compactText = (value: unknown, maxLen = 72): string => {
@@ -669,8 +752,7 @@ const callStatus = (call: ManusCall): string => {
   return "done";
 };
 
-const currentStepOperationItems = computed<PlanOperationItem[]>(() => {
-  const step = currentPlanStep.value;
+const stepOperationItems = (step: ManusPlanStep | null | undefined): PlanOperationItem[] => {
   if (!step) {
     return [];
   }
@@ -682,7 +764,7 @@ const currentStepOperationItems = computed<PlanOperationItem[]>(() => {
     detail: pickOperationDetail((call.request ?? {}) as Record<string, unknown>),
     tool_name: String(call.tool_name ?? ""),
   }));
-});
+};
 
 const isGreetingStepOpsExpanded = (stepId: string): boolean => {
   const key = String(stepId ?? "").trim();
@@ -933,19 +1015,36 @@ const inferFileIconText = (name: string): string => {
   return "FILE";
 };
 
-const isTextLikeFile = (name: string): boolean => {
-  const kind = inferFileKind(name);
-  return [
-    "markdown",
-    "html",
-    "css",
-    "javascript",
-    "typescript",
-    "json",
-    "vue",
-    "code",
-    "file",
-  ].includes(kind);
+const getNormalizedFileName = (pathLike: string): string => {
+  const raw = String(pathLike ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  const segments = raw.split("/");
+  return String(segments[segments.length - 1] ?? "").trim().toLowerCase();
+};
+
+const getFileExtension = (pathLike: string): string => {
+  const fileName = getNormalizedFileName(pathLike);
+  if (!fileName) {
+    return "";
+  }
+  const dotIndex = fileName.lastIndexOf(".");
+  if (dotIndex <= 0) {
+    return "";
+  }
+  return fileName.slice(dotIndex);
+};
+
+const isTextLikeFile = (pathLike: string): boolean => {
+  const fileName = getNormalizedFileName(pathLike);
+  if (!fileName) {
+    return true;
+  }
+  if (TEXT_PREVIEW_BASENAMES.has(fileName)) {
+    return true;
+  }
+  return TEXT_PREVIEW_EXTENSIONS.has(getFileExtension(fileName));
 };
 
 const isHtmlPreviewFile = (pathLike: string): boolean => {
@@ -1296,16 +1395,16 @@ const openGeneratedFile = async (file: GeneratedFileItem) => {
   filePreviewContent.value = "";
   const previewPath = file.relative_path || file.name || file.path || "";
   filePreviewTab.value = supportsRichPreview(previewPath) ? "preview" : "source";
+  if (!isTextLikeFile(previewPath)) {
+    filePreviewContent.value = FILE_PREVIEW_UNSUPPORTED_MESSAGE;
+    filePreviewTab.value = "source";
+    filePreviewStatus.value = "done";
+    return;
+  }
   try {
     const resp = await fetch(file.download_url);
     if (!resp.ok) {
       throw new Error(`读取文件失败: ${resp.status}`);
-    }
-    if (!isTextLikeFile(file.name)) {
-      filePreviewContent.value = "当前文件类型不支持文本预览，请直接下载查看。";
-      filePreviewTab.value = "source";
-      filePreviewStatus.value = "done";
-      return;
     }
     const text = await resp.text();
     filePreviewContent.value = text;
@@ -1686,6 +1785,7 @@ const canPreviewAsHtml = computed(() => {
   return isHtmlPreviewFile(filePreviewPath.value);
 });
 const canPreviewAsMarkdown = computed(() => isMarkdownPreviewFile(filePreviewPath.value));
+const supportsTextFilePreview = computed(() => isTextLikeFile(filePreviewPath.value));
 const canPreviewAsRich = computed(() => canPreviewAsHtml.value || canPreviewAsMarkdown.value);
 const richPreviewReady = computed(() => canPreviewAsRich.value && filePreviewContent.value.length > 0);
 const richPreviewSrcdoc = computed(() => {
@@ -1831,13 +1931,19 @@ const applyFileWriteRequest = (requestPayload: Record<string, unknown>) => {
   ensureRightPanelFile();
   filePreviewRawRequest.value = requestPayload;
   filePreviewRawResponse.value = null;
-  filePreviewPath.value = path || filePreviewPath.value;
+  const previewPath = path || filePreviewPath.value;
+  filePreviewPath.value = previewPath;
   filePreviewStatus.value = "running";
   filePreviewError.value = "";
-  if (!path || canPreviewAsRich.value) {
+  if (!previewPath || supportsRichPreview(previewPath)) {
     filePreviewTab.value = "preview";
   } else {
     filePreviewTab.value = "source";
+  }
+  if (previewPath && !isTextLikeFile(previewPath)) {
+    stopFilePreviewStreaming();
+    filePreviewContent.value = FILE_PREVIEW_UNSUPPORTED_MESSAGE;
+    return;
   }
   if (content) {
     streamFilePreviewContent(content);
@@ -1919,14 +2025,20 @@ const applyFileWriteResponse = (
       filePreviewPath.value = fallback.path;
     }
   }
+  const previewPath = String(filePreviewPath.value ?? "").trim();
+  const supportsTextPreview = !previewPath || isTextLikeFile(previewPath);
   if (filePreviewContent.value.length === 0 && fallbackRequest) {
     const fallback = extractFileToolArgs(fallbackRequest);
-    if (fallback.content) {
+    if (supportsTextPreview && fallback.content) {
       filePreviewContent.value = fallback.content;
     }
   }
   const ok = Boolean(success);
   filePreviewStatus.value = ok ? "done" : "failed";
+  if (!supportsTextPreview) {
+    stopFilePreviewStreaming();
+    filePreviewContent.value = FILE_PREVIEW_UNSUPPORTED_MESSAGE;
+  }
   if (!ok) {
     const defaultMessage =
       toolName === "file_read"
@@ -3552,6 +3664,7 @@ const continuePausedTask = async () => {
       filePreviewError,
       filePreviewTab,
       filePreviewContent,
+      FILE_PREVIEW_UNSUPPORTED_MESSAGE,
       tavilySearchStatus,
       tavilySearchQuery,
       tavilySearchAnswer,
@@ -3572,8 +3685,8 @@ const continuePausedTask = async () => {
       progressHeadline,
       progressIcon,
       latestReplanText,
-      currentPlanStep,
-      currentStepOperationItems,
+      greetingPlanSteps,
+      stepOperationItems,
       isGreetingStepOpsExpanded,
       toggleGreetingStepOps,
       statusIcon,
@@ -3581,6 +3694,7 @@ const continuePausedTask = async () => {
       canContinueTask,
       canPreviewAsHtml,
       canPreviewAsMarkdown,
+      supportsTextFilePreview,
       richPreviewReady,
       richPreviewSrcdoc,
       richPreviewFrameKey,

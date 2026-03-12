@@ -32,6 +32,7 @@ from manus.corrector import StepCorrector
 from manus.dag import dag_cycle_error, normalize_dependencies, ready_steps
 from manus.evaluator import StepEvaluator
 from manus.executor import StepExecutor, StepRunner
+from manus.needs_user_input import normalize_needs_user_input_payload
 from manus.planner import Planner
 from manus.runtime import OrchestrationConfig
 
@@ -591,6 +592,66 @@ class ManusCycle:
             return outputs[0]
         return "\n\n".join(outputs)
 
+    def _enter_needs_user_input(
+        self,
+        *,
+        state: CycleState,
+        step: PlanStep,
+        payload: dict[str, Any],
+    ) -> None:
+        """将当前运行切换到现有的 needs_user_input 状态路径。
+
+        这里再次做一次 payload 规整，确保即使上游直接塞入了
+        LLM 原始文案，最终对前端展示的仍然是后端模板生成的稳定中文提示。
+        """
+        normalized_payload = normalize_needs_user_input_payload(
+            payload,
+            fallback_reason=str(payload.get("reason") or "").strip(),
+        ) or dict(payload)
+        message = str(
+            normalized_payload.get("user_message")
+            or normalized_payload.get("reason")
+            or "缺少继续执行所需的信息"
+        ).strip()
+        missing_slots = [
+            str(item).strip()
+            for item in list(normalized_payload.get("missing_slots") or [])
+            if str(item).strip()
+        ]
+        questions = [
+            dict(item)
+            for item in list(normalized_payload.get("questions") or [])
+            if isinstance(item, dict)
+        ]
+        step.status = StepStatus.PENDING
+        step.last_error = message
+        step.result_summary = ""
+        state.outputs.pop(step.step_id, None)
+        state.status = CycleStatus.NEEDS_USER_INPUT
+        state.failure_reason = message
+        state.awaiting_slots = missing_slots
+        state.clarification_questions = questions
+        self._emit(
+            "step.updated",
+            {
+                "step_id": step.step_id,
+                "status": step.status.value,
+                "result_summary": "",
+                "error": _trim_text(message),
+            },
+        )
+        self._emit("plan.created", build_cycle_plan_payload(state))
+        self._emit(
+            "clarification.requested",
+            {
+                "needs_input": True,
+                "reason": message,
+                "missing_slots": missing_slots,
+                "questions": questions,
+            },
+        )
+        self._trace(state, step, "needs_user_input", message or "waiting user supplement")
+
     def _process_step_result(
         self,
         *,
@@ -641,6 +702,15 @@ class ManusCycle:
                 },
             )
         )
+        needs_user_input_payload = result.metadata.get("needs_user_input_payload")
+        if isinstance(needs_user_input_payload, dict):
+            self._enter_needs_user_input(
+                state=state,
+                step=step,
+                payload=needs_user_input_payload,
+            )
+            return True, True
+
         outcome = self._evaluator.evaluate(state, step, action, result, self._config)
         step.call_history.append(
             StepCallRecord(

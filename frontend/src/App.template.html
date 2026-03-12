@@ -255,50 +255,56 @@
                   </div>
 
                   <div v-if="shouldRenderPlanAfterMessage(index)" class="greeting-step-text">
-                    <div v-if="currentPlanStep" class="greeting-step-head">
-                      <span class="greeting-status-icon">{{ statusIcon(currentPlanStep.status) }}</span>
-                      <span class="greeting-task-name">{{ currentPlanStep.objective || currentPlanStep.step_id }}</span>
-                      <span class="greeting-task-status">（{{ statusLabel(currentPlanStep.status) }}）</span>
-                      <button
-                        type="button"
-                        class="greeting-step-toggle"
-                        :aria-label="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? '收起操作' : '展开操作'"
-                        :title="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? '收起操作' : '展开操作'"
-                        @click="toggleGreetingStepOps(currentPlanStep.step_id)"
-                      >
-                        <svg
-                          class="greeting-step-toggle-icon"
-                          viewBox="0 0 20 20"
-                          fill="none"
-                          xmlns="http://www.w3.org/2000/svg"
-                          aria-hidden="true"
+                    <div
+                      v-for="step in greetingPlanSteps"
+                      :key="`greeting-step-${step.step_id}`"
+                      class="greeting-step-group"
+                    >
+                      <div class="greeting-step-head">
+                        <span class="greeting-status-icon">{{ statusIcon(step.status) }}</span>
+                        <span class="greeting-task-name">{{ step.objective || step.step_id }}</span>
+                        <span class="greeting-task-status">（{{ statusLabel(step.status) }}）</span>
+                        <button
+                          type="button"
+                          class="greeting-step-toggle"
+                          :aria-label="isGreetingStepOpsExpanded(step.step_id) ? '收起操作' : '展开操作'"
+                          :title="isGreetingStepOpsExpanded(step.step_id) ? '收起操作' : '展开操作'"
+                          @click="toggleGreetingStepOps(step.step_id)"
                         >
-                          <path
-                            :d="isGreetingStepOpsExpanded(currentPlanStep.step_id) ? 'M5 12L10 7L15 12' : 'M5 8L10 13L15 8'"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    </div>
-                    <div
-                      v-if="currentPlanStep && isGreetingStepOpsExpanded(currentPlanStep.step_id)"
-                      v-for="operation in currentStepOperationItems"
-                      :key="`inline-${operation.key}`"
-                      class="greeting-step-line"
-                    >
-                      <span class="greeting-op-icon">{{ operationIcon(operation) }}</span>
-                      <span class="greeting-op-status-icon">{{ statusIcon(operation.status) }}</span>
-                      执行操作：{{ operation.action }}<span v-if="operation.detail"> {{ operation.detail }}</span>（{{ statusLabel(operation.status) }}）
-                    </div>
-                    <div
-                      v-if="currentPlanStep && isGreetingStepOpsExpanded(currentPlanStep.step_id) && !currentStepOperationItems.length"
-                      class="greeting-step-line"
-                    >
-                      <span class="greeting-op-icon">◔</span>
-                      执行操作：正在准备中...
+                          <svg
+                            class="greeting-step-toggle-icon"
+                            viewBox="0 0 20 20"
+                            fill="none"
+                            xmlns="http://www.w3.org/2000/svg"
+                            aria-hidden="true"
+                          >
+                            <path
+                              :d="isGreetingStepOpsExpanded(step.step_id) ? 'M5 12L10 7L15 12' : 'M5 8L10 13L15 8'"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        </button>
+                      </div>
+                      <div
+                        v-if="isGreetingStepOpsExpanded(step.step_id)"
+                        v-for="operation in stepOperationItems(step)"
+                        :key="`inline-${operation.key}`"
+                        class="greeting-step-line"
+                      >
+                        <span class="greeting-op-icon">{{ operationIcon(operation) }}</span>
+                        <span class="greeting-op-status-icon">{{ statusIcon(operation.status) }}</span>
+                        执行操作：{{ operation.action }}<span v-if="operation.detail"> {{ operation.detail }}</span>（{{ statusLabel(operation.status) }}）
+                      </div>
+                      <div
+                        v-if="isGreetingStepOpsExpanded(step.step_id) && !stepOperationItems(step).length"
+                        class="greeting-step-line"
+                      >
+                        <span class="greeting-op-icon">◔</span>
+                        执行操作：正在准备中...
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -519,8 +525,12 @@
                   </div>
                   <div v-if="filePreviewError" class="browser-hitl-error">错误：{{ filePreviewError }}</div>
                   <div class="file-preview-content">
+                    <pre
+                      v-if="!supportsTextFilePreview"
+                      class="file-preview-text"
+                    >{{ FILE_PREVIEW_UNSUPPORTED_MESSAGE }}</pre>
                     <iframe
-                      v-if="filePreviewTab === 'preview' && richPreviewReady"
+                      v-else-if="filePreviewTab === 'preview' && richPreviewReady"
                       :key="richPreviewFrameKey"
                       class="file-preview-iframe"
                       :srcdoc="richPreviewSrcdoc"

@@ -4,12 +4,14 @@ import pathlib
 import sys
 from types import SimpleNamespace
 
+from langchain_core.messages import HumanMessage, SystemMessage
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from manus.contracts import Action, CycleState, Plan, PlanStep, StepDecision, StepStatus
-from manus.llm_client import build_chat_step_runner
+from manus.llm_client import _decide_step, build_chat_step_runner
 
 
 def _build_state() -> CycleState:
@@ -106,6 +108,53 @@ def test_build_chat_step_runner_keeps_all_tools_for_llm_decision(monkeypatch) ->
     assert result.metadata.get("step_completion_source") == "final_answer"
 
 
+def test_decide_step_uses_system_and_human_messages(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeLLM:
+        def invoke(self, messages, config=None):
+            captured["messages"] = list(messages or [])
+            captured["config"] = config
+            return SimpleNamespace(content='{"kind":"final_answer","final_answer":"ok"}')
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "build_default_chat_llm", lambda session_id=None: FakeLLM())
+    monkeypatch.setattr(
+        llm_client_module,
+        "build_langchain_invoke_config",
+        lambda **_kwargs: {"callbacks": []},
+    )
+
+    step = PlanStep(
+        step_id="s1",
+        objective="查询天气",
+        completion_criteria="返回天气结论",
+        tool_name="llm",
+        status=StepStatus.PENDING,
+    )
+    state = CycleState(goal="今天天气怎么样", plan=Plan(goal="今天天气怎么样", steps=[step]))
+    action = Action(step_id="s1", instruction="查询天气", tool="llm", tool_args={})
+
+    decision = _decide_step(
+        system_prompt="你是天气助理，先确认地点。",
+        user_prompt="今天天气怎么样",
+        action=action,
+        state=state,
+        tool_specs=[],
+        session_id="s-test",
+    )
+
+    assert decision is not None
+    messages = captured["messages"]
+    assert isinstance(messages, list)
+    assert len(messages) == 2
+    assert isinstance(messages[0], SystemMessage)
+    assert isinstance(messages[1], HumanMessage)
+    assert "你是天气助理" in str(messages[0].content)
+    assert "### Original User Request" in str(messages[1].content)
+
+
 def test_build_chat_step_runner_applies_tool_summary(monkeypatch) -> None:
     class FakeSummarizer:
         def __init__(self, session_id=None):
@@ -181,6 +230,57 @@ def test_build_chat_step_runner_decide_once_tool_call(monkeypatch) -> None:
     artifact = result.metadata.get("step_artifact") or {}
     assert artifact.get("tool_name") == "query-tickets"
     assert artifact.get("assumptions") == ["使用默认成人票"]
+
+
+def test_build_chat_step_runner_decide_once_ask_user_returns_control_signal(monkeypatch) -> None:
+    def fake_decide_step(**_kwargs):
+        return StepDecision(
+            kind="tool_call",
+            tool_name="ask-user",
+            tool_args={
+                "reason": "缺少出发城市",
+                "missing_slots": ["city"],
+                "questions": [{"slot": "city", "question": "请告诉我出发城市。", "required": True}],
+            },
+        )
+
+    import manus.llm_client as llm_client_module
+
+    monkeypatch.setattr(llm_client_module, "_decide_step", fake_decide_step)
+
+    class AskUserTool:
+        name = "ask-user"
+        description = ""
+
+        def invoke(self, args):
+            return {
+                "control_signal": "needs_user_input",
+                "reason": args["reason"],
+                "missing_slots": list(args["missing_slots"]),
+                "questions": list(args["questions"]),
+                "user_message": '需要补充的内容是 "city"。',
+            }
+
+    runner = build_chat_step_runner(
+        system_prompt="sys",
+        user_prompt="user",
+        tool_specs=[AskUserTool()],
+        session_id="s-test",
+    )
+    action = Action(step_id="s1", instruction="补充出发城市", tool="llm", tool_args={})
+
+    result = runner(action, _build_state())
+
+    assert result.success is True
+    assert result.output == "请告诉我出发城市。"
+    assert result.metadata.get("control_signal") == "needs_user_input"
+    payload = result.metadata.get("needs_user_input_payload")
+    assert isinstance(payload, dict)
+    assert payload.get("missing_slots") == ["city"]
+    assert payload.get("user_message") == "请告诉我出发城市。"
+    artifact = result.metadata.get("step_artifact") or {}
+    assert artifact.get("control_signal") == "needs_user_input"
+    assert artifact.get("awaiting_slots") == ["city"]
 
 
 def test_build_chat_step_runner_bounded_react_completes(monkeypatch) -> None:

@@ -1,9 +1,17 @@
 """Prompt assembly tests for RAG + memory."""
 from __future__ import annotations
 
+import pathlib
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from service.chat.chat import _build_augmented_user_prompt
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from service.chat.chat import _build_augmented_user_prompt, _build_prompt_bundle
 
 
 class PromptAssemblyTest(unittest.TestCase):
@@ -67,6 +75,18 @@ class PromptAssemblyTest(unittest.TestCase):
         self.assertIn("财务制度第12条", prompt)
         self.assertNotIn("【长期记忆】", prompt)
         self.assertNotIn("【冲突处理规则】", prompt)
+
+    def test_prompt_bundle_injects_ask_user_tool_by_default(self) -> None:
+        template = SimpleNamespace(
+            system_prompt="sys",
+            user_template="{{input}}",
+            tools=["send_email"],
+            mcp_servers=[],
+        )
+        with patch("service.chat.chat._resolve_prompt_template", return_value=template):
+            _system_prompt, _user_template, tools, _mcp_servers = _build_prompt_bundle("general")
+        self.assertIn("send_email", tools)
+        self.assertIn("ask-user", tools)
 
 
 if __name__ == "__main__":

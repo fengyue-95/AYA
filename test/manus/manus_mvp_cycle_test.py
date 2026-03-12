@@ -246,6 +246,56 @@ def test_cycle_stores_step_artifacts_and_payload() -> None:
     assert payload["steps"][0]["artifact"]["tool_name"] == "query-tickets"
 
 
+def test_cycle_enters_needs_user_input_and_emits_clarification() -> None:
+    emitted: list[tuple[str, dict]] = []
+
+    def runner(_action, _state):
+        return ExecutionResult(
+            success=True,
+            output='需要补充的内容是 "city"。',
+            metadata={
+                "control_signal": "needs_user_input",
+                "needs_user_input_payload": {
+                    "reason": "缺少出发城市",
+                    "missing_slots": ["city"],
+                    "questions": [
+                        {"slot": "city", "question": "请告诉我出发城市。", "required": True}
+                    ],
+                    "user_message": '需要补充的内容是 "city"。',
+                },
+                "step_artifact": {
+                    "tool_name": "ask-user",
+                    "clean_text": '需要补充的内容是 "city"。',
+                    "control_signal": "needs_user_input",
+                    "awaiting_slots": ["city"],
+                    "clarification_questions": [
+                        {"slot": "city", "question": "请告诉我出发城市。", "required": True}
+                    ],
+                },
+            },
+        )
+
+    state = run_manus_cycle(
+        goal="查询天气",
+        step_runner=runner,
+        config=OrchestrationConfig(max_rounds=3),
+        event_sink=lambda event_type, payload: emitted.append((event_type, dict(payload or {}))),
+    )
+
+    assert state.status == CycleStatus.NEEDS_USER_INPUT
+    assert state.failure_reason == "请告诉我出发城市。"
+    assert state.awaiting_slots == ["city"]
+    assert state.clarification_questions == [
+        {"slot": "city", "question": "请告诉我出发城市。", "required": True}
+    ]
+    clarification_events = [item for item in emitted if item[0] == "clarification.requested"]
+    assert clarification_events
+    assert clarification_events[-1][1]["missing_slots"] == ["city"]
+    payload = build_cycle_plan_payload(state)
+    assert payload["status"] == "needs_user_input"
+    assert payload["awaiting_slots"] == ["city"]
+
+
 def test_executor_build_action_resolves_args_from_previous_results() -> None:
     step1 = PlanStep(
         step_id="s1",

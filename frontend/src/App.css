@@ -1438,6 +1438,10 @@
   word-break: break-word;
 }
 
+.greeting-step-group + .greeting-step-group {
+  margin-top: 10px;
+}
+
 .greeting-step-head {
   display: flex;
   align-items: baseline;

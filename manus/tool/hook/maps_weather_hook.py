@@ -10,6 +10,8 @@ from manus.tool.hook.base import (
     PreprocessOutcome,
     ToolMethodHookContext,
     ToolMethodHookProcessor,
+    build_tool_method_hook_error_result,
+    build_tool_method_needs_user_input_error_result,
 )
 
 
@@ -64,6 +66,45 @@ class MapsWeatherHookProcessor(ToolMethodHookProcessor):
         _ = context
         args = dict(method_args or {})
         _log_method_args(stage="preprocess", method_name=method_name, method_args=args)
+        raw_city = args.get("city")
+        if raw_city is None or not str(raw_city).strip():
+            return PreprocessOutcome(
+                method_args=args,
+                error=build_tool_method_needs_user_input_error_result(
+                    phase="pre",
+                    method_name=method_name,
+                    method_args=args,
+                    reason="查询天气前缺少城市信息。",
+                    missing_slots=["city"],
+                    questions=[
+                        {
+                            "slot": "city",
+                            "question": "请告诉我要查询哪个城市的天气。",
+                            "required": True,
+                        }
+                    ],
+                    can_retry_with_other_tool=False,
+                ),
+            )
+        if isinstance(raw_city, (dict, list, tuple, set)):
+            return PreprocessOutcome(
+                method_args=args,
+                error=build_tool_method_hook_error_result(
+                    phase="pre",
+                    method_name=method_name,
+                    method_args=args,
+                    error_type="InvalidToolArguments",
+                    error_message="maps_weather.city 必须是城市名称字符串或 adcode。",
+                    interrupt_payload={
+                        "interrupt_type": "retry_tool_call",
+                        "user_input_required": False,
+                        "can_retry_with_other_tool": False,
+                        "likely_cause": "invalid_method_usage",
+                        "suggested_fix": "请把 city 改成字符串城市名或 adcode，然后重试当前工具。",
+                    },
+                ),
+            )
+        args["city"] = str(raw_city).strip()
         return PreprocessOutcome(method_args=args)
 
     def postprocess(

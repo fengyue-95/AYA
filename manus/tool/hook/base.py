@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from manus.contracts import ExecutionResult
+from manus.needs_user_input import normalize_needs_user_input_payload
 
 
 @dataclass(frozen=True)
@@ -70,16 +71,20 @@ def build_tool_method_hook_error_result(
     error_type: str,
     error_message: str,
     base_metadata: dict[str, Any] | None = None,
+    interrupt_payload: dict[str, Any] | None = None,
 ) -> ExecutionResult:
     """构造统一的 hook 失败结果，并附带可回灌 LLM 的反馈字段。"""
     metadata = dict(base_metadata or {})
-    metadata["method_hook_feedback"] = {
+    feedback = {
         "phase": str(phase or "").strip().lower() or "unknown",
         "method_name": str(method_name or "").strip(),
         "method_args": dict(method_args or {}),
         "error_type": str(error_type or "").strip(),
         "message": str(error_message or "").strip(),
     }
+    if isinstance(interrupt_payload, dict):
+        feedback.update(dict(interrupt_payload))
+    metadata["method_hook_feedback"] = feedback
     return ExecutionResult(
         success=False,
         error_type=str(error_type or "ToolMethodHookError").strip(),
@@ -87,3 +92,46 @@ def build_tool_method_hook_error_result(
         metadata=metadata,
     )
 
+
+def build_tool_method_needs_user_input_error_result(
+    *,
+    phase: str,
+    method_name: str,
+    method_args: dict[str, Any],
+    reason: str,
+    missing_slots: list[str],
+    questions: list[dict[str, Any]],
+    can_retry_with_other_tool: bool = False,
+    likely_cause: str = "missing_user_input",
+    suggested_fix: str = "若无法从上下文补齐，请调用 ask-user 向用户追问。",
+) -> ExecutionResult:
+    """构造“需要用户补充信息”的 hook 错误结果。"""
+    payload = normalize_needs_user_input_payload(
+        {
+            "reason": reason,
+            "missing_slots": list(missing_slots or []),
+            "questions": list(questions or []),
+        },
+        fallback_reason=reason,
+    )
+    user_message = (
+        str((payload or {}).get("user_message") or "").strip()
+        or str(reason or "").strip()
+        or "缺少继续执行所需的信息"
+    )
+    return build_tool_method_hook_error_result(
+        phase=phase,
+        method_name=method_name,
+        method_args=method_args,
+        error_type="NeedsUserInput",
+        error_message=user_message,
+        interrupt_payload={
+            "interrupt_type": "needs_user_input",
+            "user_input_required": True,
+            "missing_slots": list((payload or {}).get("missing_slots") or []),
+            "questions": list((payload or {}).get("questions") or []),
+            "can_retry_with_other_tool": bool(can_retry_with_other_tool),
+            "likely_cause": str(likely_cause or "missing_user_input"),
+            "suggested_fix": str(suggested_fix or "").strip(),
+        },
+    )

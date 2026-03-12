@@ -7,7 +7,14 @@ import re
 import time
 from typing import Any
 
+from langchain_core.messages import HumanMessage, SystemMessage
+
 from manus.contracts import Action, CycleState, ExecutionResult, StepDecision
+from manus.needs_user_input import (
+    ASK_USER_TOOL_NAME,
+    is_ask_user_tool_name,
+    normalize_needs_user_input_payload,
+)
 from manus.tool_method_hooks import (
     build_method_hook_failure_observation,
     execute_tool_with_method_hooks,
@@ -303,9 +310,8 @@ def _describe_tool_catalog(tool_specs: list[Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _build_decision_prompt(
+def _build_decision_user_prompt(
     *,
-    system_prompt: str,
     user_prompt: str,
     action: Action,
     state: CycleState,
@@ -314,7 +320,6 @@ def _build_decision_prompt(
 ) -> str:
     reusable = _collect_completed_step_context(state, action.step_id)
     prompt = (
-        f"### System Prompt\n{system_prompt}\n\n"
         f"### Original User Request\n{user_prompt}\n\n"
         f"### Current Step\n"
         f"- step_id: {action.step_id}\n"
@@ -333,16 +338,47 @@ def _build_decision_prompt(
         "You are the local step decision engine.\n"
         "Rules:\n"
         "1. Decide only for the current step; do not plan future steps.\n"
-        "2. Never ask the user for more input.\n"
-        "3. If the step can already be completed from prior results, return final_answer.\n"
-        "4. Otherwise choose exactly one tool_call.\n"
-        "5. If arguments are missing, make minimal conservative assumptions and record them.\n"
-        "6. Do not emit markdown.\n\n"
+        "2. Never ask the user directly in final_answer.\n"
+        f"3. If user input is required, emit a tool_call to `{ASK_USER_TOOL_NAME}` instead.\n"
+        "4. If the step can already be completed from prior results, return final_answer.\n"
+        "5. Otherwise choose exactly one tool_call.\n"
+        "6. If arguments are missing, make minimal conservative assumptions and record them.\n"
+        "7. If an observation contains method_hook_feedback:\n"
+        "   - when user_input_required=true and can_retry_with_other_tool is not true, prefer ask-user;\n"
+        "   - when likely_cause=invalid_method_usage, repair the tool call instead of asking the user.\n"
+        "8. Do not emit markdown.\n\n"
         "Return strict JSON using one of these shapes:\n"
         '{"kind":"final_answer","final_answer":"...", "assumptions":["..."]}\n'
         '{"kind":"tool_call","tool_name":"...", "tool_args":{}, "assumptions":["..."]}\n'
     )
     return prompt
+
+
+def _build_decision_messages(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    action: Action,
+    state: CycleState,
+    tool_specs: list[Any],
+    observations: list[dict[str, Any]] | None = None,
+) -> list[Any]:
+    """构造白盒决策消息，显式区分 system / user 角色。"""
+    user_content = _build_decision_user_prompt(
+        user_prompt=user_prompt,
+        action=action,
+        state=state,
+        tool_specs=tool_specs,
+        observations=observations,
+    )
+    system_content = (
+        str(system_prompt or "").strip()
+        or "You are the local step decision engine. Decide only for the current step."
+    )
+    return [
+        SystemMessage(content=system_content),
+        HumanMessage(content=user_content),
+    ]
 
 
 def _parse_step_decision(payload: dict[str, Any] | None) -> StepDecision | None:
@@ -391,7 +427,7 @@ def _decide_step(
         return None
     # 这里是白盒执行的核心：模型只负责产出当前这一步的结构化决策，
     # 不再让它在通用工具循环里自行决定“还要不要继续跑下一轮”。
-    prompt = _build_decision_prompt(
+    messages = _build_decision_messages(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         action=action,
@@ -409,12 +445,12 @@ def _decide_step(
     )
     try:
         if invoke_config is None:
-            message = llm.invoke(prompt)
+            message = llm.invoke(messages)
         else:
             try:
-                message = llm.invoke(prompt, config=invoke_config)
+                message = llm.invoke(messages, config=invoke_config)
             except TypeError:
-                message = llm.invoke(prompt)
+                message = llm.invoke(messages)
     except Exception:
         return None
     payload = _extract_json(_extract_message_content(message))
@@ -524,6 +560,54 @@ def _build_final_artifact(
     return artifact
 
 
+def _build_needs_user_input_artifact(
+    *,
+    tool_name: str,
+    payload: dict[str, Any],
+    observations: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    artifact: dict[str, Any] = {
+        "tool_name": str(tool_name or ASK_USER_TOOL_NAME).strip() or ASK_USER_TOOL_NAME,
+        "clean_text": str(payload.get("user_message") or payload.get("reason") or "").strip(),
+        "control_signal": "needs_user_input",
+        "reason": str(payload.get("reason") or "").strip(),
+        "awaiting_slots": list(payload.get("missing_slots") or []),
+        "clarification_questions": list(payload.get("questions") or []),
+    }
+    resume_goal = str(payload.get("resume_goal") or "").strip()
+    context_note = str(payload.get("context_note") or "").strip()
+    if resume_goal:
+        artifact["resume_goal"] = resume_goal
+    if context_note:
+        artifact["context_note"] = context_note
+    if observations:
+        artifact["observations"] = observations[-3:]
+    return artifact
+
+
+def _build_needs_user_input_result(
+    *,
+    tool_name: str,
+    payload: dict[str, Any],
+    observations: list[dict[str, Any]] | None = None,
+) -> ExecutionResult:
+    user_message = str(payload.get("user_message") or payload.get("reason") or "").strip()
+    return ExecutionResult(
+        success=True,
+        output=user_message,
+        metadata={
+            "control_signal": "needs_user_input",
+            "needs_user_input_payload": dict(payload),
+            "step_completion_source": "ask_user",
+            "step_artifact": _build_needs_user_input_artifact(
+                tool_name=tool_name,
+                payload=payload,
+                observations=observations,
+            ),
+        },
+    )
+
+
 def _execute_named_tool(
     *,
     tool_specs: list[Any],
@@ -577,6 +661,38 @@ def _execute_named_tool(
     )
     if hook_error is not None:
         return hook_error
+
+    raw_payload = _coerce_mapping(raw)
+    if is_ask_user_tool_name(selected_name) or str(raw_payload.get("control_signal") or "").strip() == "needs_user_input":
+        needs_user_input_payload = normalize_needs_user_input_payload(raw_payload)
+        if needs_user_input_payload is None:
+            return ExecutionResult(
+                success=False,
+                error_type="InvalidAskUserPayload",
+                error_message="ask-user 缺少有效的 missing_slots 或 questions。",
+                metadata={
+                    "method_hook_feedback": {
+                        "phase": "post",
+                        "method_name": selected_name or requested_tool_name,
+                        "method_args": dict(requested_tool_args or {}),
+                        "error_type": "InvalidAskUserPayload",
+                        "message": "ask-user 缺少有效的 missing_slots 或 questions。",
+                        "interrupt_type": "retry_tool_call",
+                        "user_input_required": False,
+                        "can_retry_with_other_tool": False,
+                        "likely_cause": "invalid_method_usage",
+                        "suggested_fix": (
+                            "请补齐 ask-user 的 missing_slots 和 questions，"
+                            "不要返回空的追问列表。"
+                        ),
+                    }
+                },
+            )
+        return _build_needs_user_input_result(
+            tool_name=str(getattr(selected_tool, "name", requested_tool_name) or requested_tool_name),
+            payload=needs_user_input_payload,
+            observations=observations,
+        )
 
     # 4) 将工具原始输出序列化为文本，并做空输出拦截。
     content = _serialize_tool_output_raw(raw).strip()
@@ -712,6 +828,8 @@ def _run_bounded_react(
             if hook_observation is not None:
                 observations.append(hook_observation)
                 continue
+            return tool_result
+        if str(tool_result.metadata.get("control_signal") or "").strip() == "needs_user_input":
             return tool_result
 
         # 记录最近一轮工具输出，供后续 observation 与兜底返回使用。
