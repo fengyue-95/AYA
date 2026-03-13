@@ -6,7 +6,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from llm.frontend_polish_common import (
+from service.chat.frontend_polish.common import (
     build_small_model,
     extract_ai_content,
     invoke_llm_with_session_config,

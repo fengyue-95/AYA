@@ -1,11 +1,11 @@
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from loguru import logger as _logger
 
-from config.config import PROJECT_ROOT
-
 _print_level = "INFO"
+PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def define_log_level(print_level="INFO", logfile_level="DEBUG", name: str = None):

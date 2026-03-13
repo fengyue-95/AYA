@@ -11,11 +11,12 @@ from enum import Enum
 from threading import Event
 from typing import Any, Literal
 
+from manus.runtime import get_bounded_react_max_internal_rounds
+
 
 ExecutionMode = Literal["direct_tool", "decide_once", "bounded_react"]
 _DEFAULT_LLM_EXECUTION_MODE: ExecutionMode = "decide_once"
 _DEFAULT_TOOL_EXECUTION_MODE: ExecutionMode = "direct_tool"
-_MAX_BOUNDED_INTERNAL_ROUNDS = 3
 
 
 def normalize_execution_mode(
@@ -38,19 +39,14 @@ def normalize_execution_mode(
 
 def normalize_internal_rounds(
     execution_mode: str | None,
-    max_internal_rounds: int | None,
+    max_internal_rounds: int | None = None,
 ) -> int:
-    """Clamp bounded react rounds and force single-shot for other modes."""
-    # 只有 bounded_react 可以在步骤内部多轮运行，而且轮次必须由代码硬限制，
-    # 这样“什么时候算完成”仍然由编排层掌控，而不是交回给模型。
-    mode = str(execution_mode or "").strip().lower()
-    if mode != "bounded_react":
+    """根据 execution_mode 归一化单步内部轮次。"""
+    _ = max_internal_rounds
+    # 只有 bounded_react 允许在单个步骤内部多轮运行；其他模式一律单轮。
+    if str(execution_mode or "").strip().lower() != "bounded_react":
         return 1
-    try:
-        rounds = int(max_internal_rounds or 1)
-    except Exception:
-        rounds = 1
-    return min(_MAX_BOUNDED_INTERNAL_ROUNDS, max(1, rounds))
+    return get_bounded_react_max_internal_rounds()
 
 
 class StepStatus(str, Enum):

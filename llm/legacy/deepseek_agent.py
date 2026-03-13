@@ -30,7 +30,7 @@ from langchain_openai import ChatOpenAI
 
 from service.common.langfuse_integration import get_langchain_callback
 
-from util.deepseek_json_guard import (
+from llm.legacy.deepseek_json_guard import (
     append_json_enforce_to_input,
     build_pydantic_parser,
     build_retry_input,

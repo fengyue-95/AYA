@@ -14,9 +14,11 @@ from typing import Any, Tuple
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from llm.frontend_answer_summarizer import summarize_answer_for_frontend
-from llm.reassurance_greeting_builder import build_reassurance_greeting
 from llm.qwen_agent import QwenOmniAgent
+from service.chat.frontend_polish import (
+    build_reassurance_greeting,
+    summarize_answer_for_frontend,
+)
 from service.common.langchain_tool_loader import summarize_langchain_tools
 from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import (
@@ -333,7 +335,7 @@ def polish_answer_for_frontend(
     session_id: str | None = None,
     user_id: str | int | None = None,
 ) -> str:
-    """前端回答润色：委托给 llm/frontend_answer_summarizer.py。"""
+    """前端回答润色：委托给 service/chat/frontend_polish/answer_summarizer.py。"""
     kwargs: dict[str, Any] = {"answer": answer, "session_id": session_id}
     if user_id is not None:
         kwargs["user_id"] = user_id
@@ -345,7 +347,7 @@ def build_reassurance_greeting_for_frontend(
     session_id: str | None = None,
     user_id: str | int | None = None,
 ) -> str:
-    """前端首条确认反馈：委托给 llm/frontend_answer_summarizer.py。"""
+    """前端首条确认反馈：委托给 service/chat/frontend_polish/reassurance_greeting_builder.py。"""
     kwargs: dict[str, Any] = {"user_request": user_request, "session_id": session_id}
     if user_id is not None:
         kwargs["user_id"] = user_id

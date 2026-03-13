@@ -5,8 +5,7 @@
    - run.start 初始化: persist_run_init
    - 每条事件落盘: persist_run_event
    - run.resume 回放: load_run_meta / load_run_events_after
-2) api/manus_run_store.py
-   - 仅做兼容层转发到本模块
+2) 兼容层已移除，运行时代码直接调用本模块
 
 涉及 Redis Key/字段：
 1) run 元信息（Hash）

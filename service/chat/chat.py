@@ -801,14 +801,12 @@ def _generate_with_manus_orchestration(
         return "", None
 
     goal = (orchestration_goal or "").strip() or "回答用户问题"
-    step_max_rounds = max(1, int(os.getenv("CHAT_TOOL_MAX_ROUNDS", "4")))
     try:
         step_runner = build_chat_step_runner(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             tool_specs=runtime_tools,
             session_id=session_id,
-            max_rounds=step_max_rounds,
         )
         state = run_manus_cycle(
             goal=goal,

@@ -32,16 +32,20 @@ def test_from_env_loads_strict_values(monkeypatch) -> None:
     _set_required_env(monkeypatch, rounds="12")
     monkeypatch.setenv("MANUS_PARALLEL_EXECUTION_ENABLED", "0")
     monkeypatch.setenv("MANUS_PARALLEL_MAX_WORKERS", "6")
+    monkeypatch.setenv("MANUS_BOUNDED_REACT_MAX_INTERNAL_ROUNDS", "5")
     config = OrchestrationConfig.from_env()
     assert config.max_rounds == 12
     assert config.parallel_execution_enabled is False
     assert config.parallel_max_workers == 6
+    assert config.bounded_react_max_internal_rounds == 5
 
 
 def test_from_env_parallel_fields_are_optional(monkeypatch) -> None:
     _set_required_env(monkeypatch, rounds="8")
     monkeypatch.delenv("MANUS_PARALLEL_EXECUTION_ENABLED", raising=False)
     monkeypatch.delenv("MANUS_PARALLEL_MAX_WORKERS", raising=False)
+    monkeypatch.delenv("MANUS_BOUNDED_REACT_MAX_INTERNAL_ROUNDS", raising=False)
     config = OrchestrationConfig.from_env()
     assert config.parallel_execution_enabled is True
     assert config.parallel_max_workers == 4
+    assert config.bounded_react_max_internal_rounds == 3

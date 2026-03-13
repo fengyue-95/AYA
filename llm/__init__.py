@@ -1,8 +1,7 @@
-"""LLM 集成与 Agent 模块。
+"""LLM provider 与 legacy 封装入口。
 
-该包用于统一放置各类大模型(LLM)的接入与封装代码，便于在项目中复用。
+现役业务型润色器已迁移到 `service.chat.frontend_polish`，避免继续与 provider/legacy
+模块混放在 `llm/` 根目录。
 """
 
-from llm.agent_factory import AgentFactory
-
-__all__ = ["AgentFactory"]
+__all__: list[str] = []

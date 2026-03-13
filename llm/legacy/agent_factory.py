@@ -67,22 +67,22 @@ def _register_builtin_providers() -> None:
     """注册内置 Provider（惰性导入，避免不必要的依赖加载）。"""
 
     def _openai_builder(**kwargs: Any) -> Any:
-        from llm.openai_agent import OpenAIAgent
+        from llm.legacy.openai_agent import OpenAIAgent
 
         return OpenAIAgent(**kwargs)
 
     def _openai_tools_builder(**kwargs: Any) -> Any:
-        from llm.openai_agent_tools import OpenAIToolsAgent
+        from llm.legacy.openai_agent_tools import OpenAIToolsAgent
 
         return OpenAIToolsAgent(**kwargs)
 
     def _deepseek_builder(**kwargs: Any) -> Any:
-        from llm.deepseek_agent import DeepSeekAgent
+        from llm.legacy.deepseek_agent import DeepSeekAgent
 
         return DeepSeekAgent(**kwargs)
 
     def _deepseek_tools_builder(**kwargs: Any) -> Any:
-        from llm.deepseek_agent_tools import DeepSeekToolsAgent
+        from llm.legacy.deepseek_agent_tools import DeepSeekToolsAgent
 
         return DeepSeekToolsAgent(**kwargs)
 

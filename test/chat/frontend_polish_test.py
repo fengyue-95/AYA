@@ -11,8 +11,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from llm import frontend_answer_summarizer as answer_summarizer
-from llm import reassurance_greeting_builder as greeting_builder
+from service.chat.frontend_polish import answer_summarizer
+from service.chat.frontend_polish import reassurance_greeting_builder as greeting_builder
 
 
 class FrontendAnswerSummarizerTest(unittest.TestCase):
@@ -55,7 +55,7 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         }
         with (
             patch.dict("os.environ", env, clear=False),
-            patch("llm.frontend_polish_common.build_chat_llm", return_value=FakeLLM()) as mock_build,
+            patch("service.chat.frontend_polish.common.build_chat_llm", return_value=FakeLLM()) as mock_build,
         ):
             output = answer_summarizer.summarize_answer_for_frontend("原文", session_id="sess-1")
         self.assertIn("条目A", output)
@@ -93,7 +93,7 @@ class FrontendAnswerSummarizerTest(unittest.TestCase):
         }
         with (
             patch.dict("os.environ", env, clear=False),
-            patch("llm.frontend_polish_common.build_chat_llm", return_value=FakeLLM()) as mock_build,
+            patch("service.chat.frontend_polish.common.build_chat_llm", return_value=FakeLLM()) as mock_build,
         ):
             output = greeting_builder.build_reassurance_greeting("生成一个关于医疗 AI 的白皮书", session_id="sess-2")
         self.assertEqual(output, "已收到您的需求，正在为您整理生成式AI医疗影像白皮书。")

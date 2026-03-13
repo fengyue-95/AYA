@@ -111,23 +111,18 @@ class Planner:
             f"步骤数量尽量少一点，不要超过 {self._max_steps} 步。"
             """
             Note:
-            - You must use the same language as the user's message.
-            - Keep the plan concise, outcome-oriented, and limited to the fewest meaningful steps.
-            - Plan at the level of user-visible goals and deliverables, not low-level UI actions or tool operations.
-            - Only split the task into multiple steps when there is a real dependency boundary, a distinct intermediate deliverable, or a necessary context switch.
-            - If one coherent executor run can reasonably complete the task end-to-end, return a single step.
-            - Do not decompose tasks into micro-steps such as opening a browser, typing a URL, clicking buttons, searching, scrolling, or reading obvious intermediate states.
-            - Each step should represent one coherent sub-goal and be verifiable by its outcome.
-            - A step may internally use one or more tools during execution, but the plan must not specify concrete tool names, tool arguments, or tool operation sequences.
+            - **You must use the language provided by user's message to execute the task**
+            - Your plan must be simple and concise, don't add any unnecessary details.
+            - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
             """
-            "For simple greetings or trivial requests, prefer a single short step.\n"
-            "Return strict JSON only. Do not include markdown or explanations.\n"
-            "Rules:\n"
+            "Greetings are simple to reply to greetings"
+            "Return strict JSON, don't include markdown, don't include explanations.\n"
+            "rule：\n"
             "- It is forbidden to use \"asking the user to wait for the user's confirmation to let the user add information\" as a step goal.\n"
-            "- If the input parameters are missing, make only minimal conservative assumptions based on the available context.\n"
-            "- Completion criteria must focus on user-relevant outcomes rather than execution mechanics, and should clearly state any assumptions when needed.\n"
-            "- Do not write code. You are a planning agent.\n"
-            "- If knowledge is insufficient, plan for obtaining the needed information rather than expanding into low-level actions.\n"
+            "- If the input parameters are missing, the step must be executed with minimal conservative assumptions based on the context.\n"
+            "- The completion criterion should require the output of verifiable results and clearly list the hypothetical conditions.\n"
+            "- Do not write code. You are a planning agent."
+            "- If you don't know of a concept, use a web agent."
             "JSON 格式:\n"
             "{\n"
             '  "steps": [\n'
@@ -223,7 +218,6 @@ class Planner:
             raw_tool_args = item.get("tool_args")
             tool_args = dict(raw_tool_args) if isinstance(raw_tool_args, dict) else {}
             execution_mode = str(item.get("execution_mode") or "").strip()
-            max_internal_rounds = item.get("max_internal_rounds")
             candidate_step_id = raw_step_id
             if candidate_step_id in seen_ids:
                 suffix = 2
@@ -241,7 +235,6 @@ class Planner:
                     tool_name=tool_name,
                     tool_args=tool_args,
                     execution_mode=execution_mode or "decide_once",
-                    max_internal_rounds=max_internal_rounds or 1,
                     status=StepStatus.PENDING,
                 )
             )

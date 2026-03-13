@@ -20,6 +20,7 @@ from manus.tool_method_hooks import (
     execute_tool_with_method_hooks,
 )
 from manus.tool_output_summarizer import ToolOutputSummarizer
+from manus.runtime import get_bounded_react_max_internal_rounds
 from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
 
@@ -879,7 +880,7 @@ def build_chat_step_runner(
     user_prompt: str,
     tool_specs: list[Any],
     session_id: str | None = None,
-    max_rounds: int = 2,
+    max_rounds: int | None = None,
 ):
     """构建可注入 Manus 编排器的 step runner。
 
@@ -888,6 +889,7 @@ def build_chat_step_runner(
     - 在单步内根据 execution_mode 与 tool 配置选择具体执行路径；
     - 无论走哪条路径，最终都返回标准化 ExecutionResult。
     """
+    _ = max_rounds
     # summarizer 在整个 runner 生命周期内复用，用于压缩工具输出。
     summarizer = ToolOutputSummarizer(session_id=session_id)
 
@@ -925,7 +927,7 @@ def build_chat_step_runner(
             tool=action.tool,
             tool_args=dict(action.tool_args or {}),
             execution_mode="bounded_react",
-            max_internal_rounds=max(2, min(max_rounds, max(int(action.max_internal_rounds or 1), 2))),
+            max_internal_rounds=get_bounded_react_max_internal_rounds(),
             metadata=dict(action.metadata or {}),
         )
         return _run_bounded_react(

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 DEFAULT_MAX_ROUNDS = 50  # 主循环最大轮次，超过后停止执行
 DEFAULT_PARALLEL_EXECUTION_ENABLED = True  # 是否开启 ready 步骤并行执行
 DEFAULT_PARALLEL_MAX_WORKERS = 4  # 并行执行时的最大并发 worker 数
+DEFAULT_BOUNDED_REACT_MAX_INTERNAL_ROUNDS = 3  # bounded react 单步内部最大轮次
 
 
 def _get_required_env_int(name: str, minimum: int) -> int:
@@ -56,6 +57,15 @@ def _get_env_bool(name: str, default: bool) -> bool:
     raise RuntimeError(f"{name} must be a boolean-like value, got: {raw}")
 
 
+def get_bounded_react_max_internal_rounds() -> int:
+    """读取 bounded react 单步内部最大轮次。"""
+    return _get_env_int(
+        "MANUS_BOUNDED_REACT_MAX_INTERNAL_ROUNDS",
+        default=DEFAULT_BOUNDED_REACT_MAX_INTERNAL_ROUNDS,
+        minimum=1,
+    )
+
+
 @dataclass(frozen=True)
 class OrchestrationConfig:
     """编排运行参数。
@@ -64,11 +74,13 @@ class OrchestrationConfig:
     - max_rounds：总轮次上限，避免无限循环
     - parallel_execution_enabled：是否允许同一波次并行执行 ready 步骤
     - parallel_max_workers：并行执行 worker 上限
+    - bounded_react_max_internal_rounds：bounded react 单步内部统一轮次
     """
 
     max_rounds: int = DEFAULT_MAX_ROUNDS
     parallel_execution_enabled: bool = DEFAULT_PARALLEL_EXECUTION_ENABLED
     parallel_max_workers: int = DEFAULT_PARALLEL_MAX_WORKERS
+    bounded_react_max_internal_rounds: int = DEFAULT_BOUNDED_REACT_MAX_INTERNAL_ROUNDS
 
     @classmethod
     def from_env(cls) -> "OrchestrationConfig":
@@ -89,4 +101,5 @@ class OrchestrationConfig:
                 default=DEFAULT_PARALLEL_MAX_WORKERS,
                 minimum=1,
             ),
+            bounded_react_max_internal_rounds=get_bounded_react_max_internal_rounds(),
         )

@@ -683,10 +683,10 @@
                       暂无结果
                     </div>
                     <div v-else class="search-panel-scroll">
-                      <div v-if="tavilySearchAnswer" class="search-summary-card">
-                        <div class="search-summary-title">综合摘要</div>
-                        <div class="search-summary-text">{{ tavilySearchAnswer }}</div>
-                      </div>
+<!--                      <div v-if="tavilySearchAnswer" class="search-summary-card">-->
+<!--                        <div class="search-summary-title">综合摘要</div>-->
+<!--                        <div class="search-summary-text">{{ tavilySearchAnswer }}</div>-->
+<!--                      </div>-->
                       <a
                         v-for="(result, idx) in tavilySearchResults"
                         :key="`${idx}-${result.url}-${result.title}`"

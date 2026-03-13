@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from langchain_core.tools import tool
 
-from llm.openai_agent_tools import OpenAIToolsAgent
+from llm.legacy.openai_agent_tools import OpenAIToolsAgent
 
 
 @tool

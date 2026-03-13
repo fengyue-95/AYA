@@ -3,7 +3,7 @@ from __future__ import annotations
 # 测试用例：OpenAI json_schema 结构化输出
 from pydantic import BaseModel, Field
 
-from llm.openai_agent import OpenAIAgent
+from llm.legacy.openai_agent import OpenAIAgent
 
 
 class AnswerSchema(BaseModel):

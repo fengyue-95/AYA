@@ -19,7 +19,7 @@ from langchain_openai import ChatOpenAI
 
 from service.common.langfuse_integration import get_langchain_callback
 
-from util.openai_json_guard import (
+from llm.legacy.openai_json_guard import (
     build_pydantic_parser,
     build_retry_input,
     parse_json,

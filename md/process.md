@@ -8,17 +8,15 @@
 3. 在 DeepSeek / OpenAI Agent 中统一增加 `invoke_json`，支持自动解析到 Pydantic 对象、JSON 解析失败重试、错误信息回传。
 4. 增加 JSON 强约束提示词，避免输出非 JSON 文本。
 
-**2. 工具与校验封装（util）**
-1. `util/deepseek_json_guard.py`：DeepSeek 的 JSON 约束提示、解析、重试输入构造。
-2. `util/openai_json_guard.py`：OpenAI JSON 输出解析与校验。
-3. `util/openai_json_schema.py`：Pydantic BaseModel/实例 -> OpenAI `json_schema` 的通用转换。
-4. `util/browser_use_schema.py`：browser_use 结构化 schema 构建、历史结果提取、JSON 解析与校验。
-5. `util/browser_use_ws_schema.py`：WebSocket 事件结构定义（step/frame/status/done）。
+**2. 工具与校验封装（历史原型，现已收口）**
+1. `llm/legacy/deepseek_json_guard.py`：Legacy DeepSeek Agent 的 JSON 约束提示、解析、重试输入构造。
+2. `llm/legacy/openai_json_guard.py`：Legacy OpenAI Agent 的 JSON 输出解析与校验。
+3. `llm/legacy/openai_json_schema.py`：Pydantic BaseModel/实例 -> OpenAI `json_schema` 的通用转换。
+4. Browser 原型阶段的结构化输出/事件 schema 代码已下线，现役能力收口到 `service/browser_hitl/session_manager.py`、`api/browser_hitl.py` 与 `tool/local/browser_hitl_tool.py`。
 
 **3. 测试用例**
 1. `test/llm_invoke_test/*`：DeepSeek / OpenAI 调用与 JSON Schema 测试。
-2. `test/browser_use/browser_use_structured_test.py`：browser_use 结构化输出测试。
-3. `test/browser_use/browser_use_ws_schema_test.py`：WS 事件结构测试。
+2. Browser 原型阶段的结构化/WS 测试已下线，现役测试集中在 `test/browser_hitl/*`。
 
 **4. 配置与依赖**
 1. `.env`、`.env.example` 补齐 DeepSeek/OpenAI/browser_use 相关配置模板与示例。
@@ -30,15 +28,15 @@
 5. `.gitignore` 加入 `.env` 等敏感文件。
 
 **5. browser_use 集成**
-1. `service/browser_use_service.py`：统一封装 browser_use 的结构化调用入口。
-2. `service/browser_use_ws.py`：新增 WebSocket 服务端，实时推送步骤与截图帧。
+1. 早期 `browser_use` 原型已收口到 Browser HITL 链路。
+2. 现役入口为 `api/browser_hitl.py`、`service/browser_hitl/session_manager.py` 与 `tool/local/browser_hitl_tool.py`。
 3. 支持 `extraction_schema` 与 Pydantic schema 自动转换。
 4. 针对不支持 `response_format` 的服务：默认改为拼接 JSON Schema 到 system prompt。
 
 **6. 前端浏览器面板**
 1. 在 `frontend/` 新建 Vue3 + Vite + TypeScript 前端工程。
 2. 实现右侧浏览器实时画面面板、步骤轨迹时间线、结构化结果区。
-3. WebSocket 连接 `VITE_BROWSER_USE_WS_URL`，支持实时 frame 与 step 渲染。
+3. 现役前端通过 `/api/browser-hitl/*` 与 Browser HITL 后端交互，并使用 noVNC iframe 展示实时画面。
 
 **7. 启动脚本**
 1. 新增 `start.sh`：自动检查端口、启动 WS 后端与前端，日志写入 `output/`。
@@ -67,7 +65,7 @@
 2. 新增多模态输入测试：`test/llm_invoke_test/qwen_agent_multimodal_test.py`（含 base64 示例）。
 
 **3. browser_use JSON 输出稳定性**
-1. 增加 `<think>` 标签清洗逻辑：`util/browser_use_schema.py` 中 `_sanitize_output`。
+1. 增加 `<think>` 标签清洗逻辑；现役实现已迁移到 Browser HITL 与浏览器工具后处理链路。
 2. 任务提示增强为“只输出 JSON，不输出思考标签”。
 3. 新增 env 开关：`BROWSER_USE_USE_THINKING`、`BROWSER_USE_FORCE_JSON_SCHEMA`、`BROWSER_USE_SCHEMA_IN_SYSTEM`。
 4. JSON 重试次数提升为 3。
@@ -104,7 +102,7 @@
 4. 最终链路验证成功：向量写入 Neo4j 并检索返回。
 
 **8. 工厂化与可插拔**
-1. 新增 LLM AgentFactory（可插拔注册 provider）。
+1. 新增 Legacy LLM AgentFactory（可插拔注册 provider）。
 2. 支持 `openai`、`openai_tools`、`deepseek`、`deepseek_tools`、`qwen`。
 3. 新增真实 API 的工厂测试用例。
 
@@ -263,7 +261,7 @@ flowchart TD
 今天完成的工作记录（按模块整理）：
 
 **1. Manus 编排架构（MVP -> 可观测执行链）**
-1. 在 `manus/` 下形成可落地的编排闭环：`Planner -> Executor -> Evaluator -> Corrector -> Cycle`。
+1. 在 `manus/` 下形成可落地的编排闭环：`Planner -> Executor -> Cycle`。
 2. 核心契约统一在 `manus/contracts.py`：
    - `PlanStep/Plan/Action/ExecutionResult/EvaluationOutcome/CorrectionDecision/CycleState`
    - 为前端展示预留 `call_history`、`result_summary`、`last_error`、`status` 等字段。
@@ -591,7 +589,7 @@ flowchart TD
 2. `service/chat/store/runtime_state.py` 改造：
    - `awaiting_slots/asked_slots/resolved_slots` 统一 canonical 化
    - `apply_user_supplement_to_awaiting_slots` 从“写入所有 awaiting”改为“仅写入命中槽位”
-3. `manus/clarifier.py` 改造：
+3. 补问链路改造：
    - `confirmed_slots`、`missing_slots`、`question.slot` 全部 canonical 化后再去重/过滤
 4. 结果：
    - 用户补“明天”只会命中日期槽位，不会误填城市槽位
