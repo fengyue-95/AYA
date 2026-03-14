@@ -81,6 +81,7 @@ Errors:
 - Validate file size and mime type (allow `audio/webm`, `audio/ogg`, `audio/wav`, `audio/mpeg`).
 - Forward audio to Qwen3-ASR-Flash with server-side API key.
 - If upstream rejects format, map to `400` with a clear message.
+- No server-side format conversion in v1; pass through recorded audio as-is.
 
 Configuration:
 - `QWEN_ASR_API_KEY` (required)
@@ -96,9 +97,5 @@ Configuration:
 - Frontend: unit tests for state transitions and insertion behavior.
 - Backend: unit tests for validation and error mapping; integration test with mocked ASR client.
 
-## Open Questions
-- Confirm supported audio formats for Qwen3-ASR-Flash; adjust `MediaRecorder` output or add server conversion if needed.
-
 ## Rollout
 - Behind a feature flag if desired; otherwise enabled by default.
-
