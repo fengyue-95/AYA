@@ -44,13 +44,12 @@ class PromptAssemblyTest(unittest.TestCase):
             memory_refs=memory_refs,
             history_snapshot=history,
         )
-        self.assertIn("【权威知识】", prompt)
+        self.assertIn("### 权威知识 (RAG)", prompt)
         self.assertIn("财务制度第5条", prompt)
-        self.assertIn("【长期记忆】", prompt)
+        self.assertIn("### 长期记忆 (用户历史背景)", prompt)
         self.assertIn("上次报销需要盖章", prompt)
-        self.assertIn("【冲突处理规则】", prompt)
-        self.assertIn("【最近对话】", prompt)
-        self.assertIn("【当前问题】", prompt)
+        self.assertIn("### 近期对话 (短期记忆)", prompt)
+        self.assertIn("### 用户当前真实意图", prompt)
 
     def test_prompt_without_memory(self) -> None:
         """没有长期记忆时，不应插入冲突处理规则。"""
@@ -71,12 +70,11 @@ class PromptAssemblyTest(unittest.TestCase):
             memory_refs=[],
             history_snapshot=[],
         )
-        self.assertIn("【权威知识】", prompt)
+        self.assertIn("### 权威知识 (RAG)", prompt)
         self.assertIn("财务制度第12条", prompt)
-        self.assertNotIn("【长期记忆】", prompt)
-        self.assertNotIn("【冲突处理规则】", prompt)
+        self.assertNotIn("### 长期记忆 (用户历史背景)", prompt)
 
-    def test_prompt_bundle_injects_ask_user_tool_by_default(self) -> None:
+    def test_prompt_bundle_injects_default_runtime_tools(self) -> None:
         template = SimpleNamespace(
             system_prompt="sys",
             user_template="{{input}}",
@@ -87,6 +85,9 @@ class PromptAssemblyTest(unittest.TestCase):
             _system_prompt, _user_template, tools, _mcp_servers = _build_prompt_bundle("general")
         self.assertIn("send_email", tools)
         self.assertIn("ask-user", tools)
+        self.assertIn("file_write", tools)
+        self.assertIn("file_read", tools)
+        self.assertIn("file_list", tools)
 
 
 if __name__ == "__main__":

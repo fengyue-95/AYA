@@ -174,10 +174,10 @@ def test_planner_generate_plan_by_llm_does_not_inject_tool_specs(monkeypatch) ->
     payload = planner._generate_plan_by_llm("查询南京到杭州高铁", [FakeTool()])
     assert captured["called"] is True
     assert captured["tool_specs_count"] == 0
-    assert "fewest meaningful steps" in captured["user_prompt"]
-    assert "Do not decompose tasks into micro-steps" in captured["user_prompt"]
-    assert "must not specify concrete tool names" in captured["user_prompt"]
-    assert "atomic and independent" not in captured["user_prompt"]
+    assert "步骤数量尽量少一点" in captured["user_prompt"]
+    assert "Return strict JSON" in captured["user_prompt"]
+    assert "Keep the plan concise and outcome-oriented." in captured["user_prompt"]
+    assert "If a later step depends on outputs from earlier steps, you must fill depends_on explicitly." in captured["user_prompt"]
     assert isinstance(payload, dict)
     steps = payload.get("steps")
     assert isinstance(steps, list) and len(steps) == 1

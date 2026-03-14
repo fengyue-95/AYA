@@ -17,6 +17,50 @@ from service.common.langchain_tool_loader import summarize_langchain_tools
 
 _SPLIT_PATTERN = re.compile(r"(?:\n+|[。；;]|然后|并且|接着|最后)")
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
+_ALL_PREVIOUS_DEPENDENCY_HINTS = (
+    "整合",
+    "汇总",
+    "汇编",
+    "形成完整",
+    "完整文档",
+    "完整白皮书",
+    "完整报告",
+    "综合所有",
+    "all sections",
+    "integrate",
+    "consolidate",
+    "merge all",
+    "final draft",
+    "complete draft",
+)
+_REVIEW_DEPENDENCY_HINTS = (
+    "校对",
+    "润色",
+    "优化",
+    "审阅",
+    "修订",
+    "review",
+    "proofread",
+    "polish",
+    "revise",
+    "finalize",
+)
+_DELIVERABLE_SOURCE_HINTS = (
+    "白皮书",
+    "报告",
+    "文档",
+    "初稿",
+    "草稿",
+    "手册",
+    "方案",
+    "markdown",
+    "ppt",
+    "article",
+    "document",
+    "report",
+    "draft",
+    "outline",
+)
 
 # 可注入自定义计划生成器，便于测试或替换实现。
 PlanGenerator = Callable[[str, Sequence[Any] | None], dict[str, Any] | str | None]
@@ -112,17 +156,23 @@ class Planner:
             """
             Note:
             - **You must use the language provided by user's message to execute the task**
-            - Your plan must be simple and concise, don't add any unnecessary details.
-            - You need to determine whether a task can be broken down into multiple steps. If it can, return multiple steps; otherwise, return a single step.
+            - Keep the plan concise and outcome-oriented. Prefer the fewest meaningful steps needed to complete the task.
+            - Plan at the level of user-visible deliverables, not low-level UI or tool operations.
+            - Only split into multiple steps when there is a real dependency boundary, a distinct intermediate deliverable, or a necessary context switch.
+            - If one coherent executor run can reasonably complete the task end-to-end, return a single step.
+            - Do not decompose tasks into micro-steps such as opening a browser, typing a URL, clicking buttons, searching, scrolling, or reading obvious intermediate states.
+            - If a later step depends on outputs from earlier steps, you must fill depends_on explicitly.
+            - Research/collection steps can run in parallel when independent.
+            - Integration/merge/final-draft steps should usually depend on all prerequisite content steps.
+            - Review/proofread/polish/finalize steps should usually depend on the draft-generation step they are refining.
             """
-            "Greetings are simple to reply to greetings"
             "Return strict JSON, don't include markdown, don't include explanations.\n"
             "rule：\n"
             "- It is forbidden to use \"asking the user to wait for the user's confirmation to let the user add information\" as a step goal.\n"
             "- If the input parameters are missing, the step must be executed with minimal conservative assumptions based on the context.\n"
-            "- The completion criterion should require the output of verifiable results and clearly list the hypothetical conditions.\n"
-            "- Do not write code. You are a planning agent."
-            "- If you don't know of a concept, use a web agent."
+            "- The completion criterion should require verifiable outcomes, not execution mechanics.\n"
+            "- Do not write code. You are a planning agent.\n"
+            "- If you don't know of a concept, use a web agent.\n"
             "JSON 格式:\n"
             "{\n"
             '  "steps": [\n'
@@ -191,8 +241,68 @@ class Planner:
             elif normalized_name == "ask_user":
                 macro_hint = " 当关键信息缺失且无法合理推断时，使用它请求用户补充，而不是把追问写进步骤目标。"
 
-            rows.append(f"- {name}: {description}{parameter_hint}{macro_hint}")
+        rows.append(f"- {name}: {description}{parameter_hint}{macro_hint}")
         return "\n".join(rows) + "\n"
+
+    @staticmethod
+    def _step_text(step: PlanStep) -> str:
+        return "\n".join(
+            part.strip().lower()
+            for part in (step.objective, step.completion_criteria)
+            if str(part or "").strip()
+        )
+
+    @classmethod
+    def _looks_like_aggregate_step(cls, step: PlanStep) -> bool:
+        text = cls._step_text(step)
+        return any(keyword in text for keyword in _ALL_PREVIOUS_DEPENDENCY_HINTS)
+
+    @classmethod
+    def _looks_like_review_step(cls, step: PlanStep) -> bool:
+        text = cls._step_text(step)
+        return any(keyword in text for keyword in _REVIEW_DEPENDENCY_HINTS)
+
+    @classmethod
+    def _looks_like_deliverable_source_step(cls, step: PlanStep) -> bool:
+        text = cls._step_text(step)
+        return any(keyword in text for keyword in _DELIVERABLE_SOURCE_HINTS)
+
+    @classmethod
+    def _infer_missing_dependencies(cls, steps: list[PlanStep]) -> None:
+        """在模型未给出依赖时，用轻量规则补齐明显的前后关系。
+
+        目标：
+        - 保留独立资料收集步骤的并行能力；
+        - 至少把“整合/成稿/校对”这类天然后置步骤串起来；
+        - 不在 planner 阶段绑定具体工具。
+        """
+        if len(steps) <= 1:
+            return
+
+        for index, step in enumerate(steps):
+            if index == 0 or step.depends_on:
+                continue
+            previous = steps[:index]
+            previous_ids = [item.step_id for item in previous]
+            if not previous_ids:
+                continue
+
+            if cls._looks_like_aggregate_step(step):
+                step.depends_on = previous_ids
+                continue
+
+            if cls._looks_like_review_step(step):
+                review_target = next(
+                    (
+                        item.step_id
+                        for item in reversed(previous)
+                        if cls._looks_like_aggregate_step(item) or cls._looks_like_deliverable_source_step(item)
+                    ),
+                    previous[-1].step_id,
+                )
+                step.depends_on = [review_target]
+
+        normalize_dependencies(steps)
 
     def _steps_from_payload(
         self, goal: str, payload: dict[str, Any]
@@ -269,6 +379,7 @@ class Planner:
             step.depends_on = deps
 
         normalize_dependencies(steps)
+        self._infer_missing_dependencies(steps)
         if dag_cycle_error(steps):
             # 模型产出非法 DAG 时兜底为线性链，保证稳定可执行。
             build_linear_dependencies(steps)

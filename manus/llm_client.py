@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -25,6 +27,63 @@ from service.common.langchain_factory import build_default_chat_llm
 from service.common.langfuse_integration import build_langchain_invoke_config
 
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
+_LONG_FORM_OUTPUT_MIN_CHARS = 1200
+_LONG_FORM_OUTPUT_MIN_LINES = 12
+_LONG_FORM_DELIVERABLE_KEYWORDS = (
+    "白皮书",
+    "报告",
+    "文档",
+    "文章",
+    "手册",
+    "方案",
+    "提案",
+    "总结",
+    "教程",
+    "大纲",
+    "ppt",
+    "演示稿",
+    "markdown",
+    "md",
+    "whitepaper",
+    "report",
+    "document",
+    "article",
+    "outline",
+    "proposal",
+)
+_FILE_DELIVERABLE_KEYWORDS = (
+    "文件",
+    "文档",
+    "白皮书",
+    "报告",
+    "表格",
+    "摘要表",
+    "清单",
+    "初稿",
+    "修订版",
+    "pdf",
+    "ppt",
+    "markdown",
+    "md",
+    "doc",
+    "docx",
+    "csv",
+    "xlsx",
+    "附件",
+    "交付",
+)
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _StepDecisionAttempt:
+    """一次 step decision 尝试的完整诊断结果。"""
+
+    decision: StepDecision | None
+    raw_content: str = ""
+    payload: dict[str, Any] | None = None
+    error_type: str = ""
+    error_detail: str = ""
 
 
 def _normalize_tool_name(name: str | None) -> str:
@@ -241,6 +300,10 @@ def _artifact_prompt_view(artifact: Any) -> dict[str, Any]:
         "assumptions",
         "generated_files",
         "url",
+        "path",
+        "relative_path",
+        "download_url",
+        "name",
         "step_completion_source",
     ):
         value = payload.get(key)
@@ -311,6 +374,156 @@ def _describe_tool_catalog(tool_specs: list[Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _supports_tool(tool_specs: list[Any], tool_name: str) -> bool:
+    """判断当前工具目录中是否存在指定工具。"""
+    return _find_tool_by_normalized_name(tool_specs, _normalize_tool_name(tool_name)) is not None
+
+
+def _looks_like_long_form_goal(*parts: str) -> bool:
+    """根据用户目标/步骤目标粗略判断是否为长文档类交付。"""
+    merged = "\n".join(str(item or "").strip().lower() for item in parts if str(item or "").strip())
+    if not merged:
+        return False
+    return any(keyword in merged for keyword in _LONG_FORM_DELIVERABLE_KEYWORDS)
+
+
+def _looks_like_long_form_output(text: str) -> bool:
+    """根据内容长度和段落密度判断是否已经形成长文本正文。"""
+    body = str(text or "").strip()
+    if len(body) >= _LONG_FORM_OUTPUT_MIN_CHARS:
+        return True
+    return len(body) >= 600 and body.count("\n") >= _LONG_FORM_OUTPUT_MIN_LINES
+
+
+def _looks_like_file_deliverable_requirement(*parts: str) -> bool:
+    """判断步骤目标/完成判据是否要求“真实文件交付”。
+
+    这里故意做成比长文档判断更窄的规则：
+    - 只命中文档、报告、表格、文件等明确“产物落盘”语义；
+    - 避免把普通聊天里的“总结一下”“说明一下”误判成必须写文件。
+    """
+    merged = "\n".join(str(item or "").strip().lower() for item in parts if str(item or "").strip())
+    if not merged:
+        return False
+    return any(keyword in merged for keyword in _FILE_DELIVERABLE_KEYWORDS)
+
+
+def _preview_text(text: str, max_len: int = 4000) -> str:
+    """裁剪调试文本，避免 metadata 与日志无限膨胀。"""
+    value = str(text or "").strip()
+    if len(value) <= max_len:
+        return value
+    return f"{value[:max_len]}..."
+
+
+def _sanitize_filename_stem(text: str, fallback: str) -> str:
+    """把步骤目标收敛成稳定的文件名片段。"""
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(text or "").strip(), flags=re.UNICODE)
+    cleaned = re.sub(r"[-_]+", "-", cleaned).strip("-")
+    return (cleaned[:48] or fallback).strip("-") or fallback
+
+
+def _build_long_form_output_path(action: Action, user_prompt: str) -> str:
+    """为自动落盘的长文本产物生成会话作用域内的相对路径。"""
+    stem = _sanitize_filename_stem(
+        action.instruction or user_prompt or action.step_id,
+        fallback=f"{action.step_id}-deliverable",
+    )
+    return f"deliverables/{action.step_id}-{stem}.md"
+
+
+def _current_step_completion_criteria(state: CycleState, step_id: str) -> str:
+    """读取当前步骤的 completion_criteria，避免各处分散查找。"""
+    for step in state.plan.steps:
+        if step.step_id == step_id:
+            return str(step.completion_criteria or "").strip()
+    return ""
+
+
+def _artifact_has_generated_file_refs(artifact: dict[str, Any] | None) -> bool:
+    """判断 artifact 是否已经携带真实生成文件信息。"""
+    payload = artifact if isinstance(artifact, dict) else {}
+    if not payload:
+        return False
+    for key in ("path", "relative_path", "download_url"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return True
+    rows = payload.get("generated_files")
+    if isinstance(rows, list):
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            for key in ("path", "relative_path", "download_url"):
+                value = str(item.get(key) or "").strip()
+                if value:
+                    return True
+    return False
+
+
+def _merge_final_artifact_with_last_observation(
+    final_artifact: dict[str, Any],
+    last_artifact: dict[str, Any],
+) -> dict[str, Any]:
+    """合并最近一次工具产物，避免 file_write 之后的 final_answer 丢掉文件引用。"""
+    merged = dict(last_artifact or {})
+    merged.update(dict(final_artifact or {}))
+    for key in ("path", "relative_path", "download_url", "name", "generated_files", "raw_ref"):
+        value = last_artifact.get(key)
+        if value is None:
+            continue
+        merged.setdefault(key, value)
+    return merged
+
+
+def _step_requires_generated_file(
+    *,
+    state: CycleState,
+    action: Action,
+    user_prompt: str,
+) -> bool:
+    """判断当前步骤是否必须伴随真实文件产物才能算完成。"""
+    completion_criteria = _current_step_completion_criteria(state, action.step_id)
+    return _looks_like_file_deliverable_requirement(
+        action.instruction,
+        completion_criteria,
+        user_prompt,
+    )
+
+
+def _build_missing_generated_file_observation(
+    *,
+    step_id: str,
+    round_index: int,
+    final_text: str,
+) -> dict[str, Any]:
+    """构造“本步骤缺少真实文件产物”的 observation，回灌给下一轮决策。"""
+    return {
+        "round_index": round_index,
+        "tool_name": "system",
+        "summary": (
+            "The current step cannot be completed yet because it requires a real generated file, "
+            "but no file_write/generated_files were produced in this step. "
+            "Use file_write to save the deliverable first, then return final_answer."
+        ),
+        "artifact": {
+            "tool_name": "system",
+            "clean_text": _preview_text(final_text, max_len=300),
+            "step_id": step_id,
+            "required_generated_file": True,
+            "validation_message": "当前步骤要求真实文件产物，请先调用 file_write 保存交付物。",
+        },
+    }
+
+
+def _build_file_delivery_summary(*, file_ref: str, user_prompt: str, instruction: str) -> str:
+    """根据用户语言习惯生成简短的文件交付提示。"""
+    hint = str(user_prompt or instruction or "").strip()
+    if any("\u4e00" <= ch <= "\u9fff" for ch in hint):
+        return f"长文档已生成并保存为文件：{file_ref}"
+    return f"The long-form deliverable has been generated and saved to: {file_ref}"
+
+
 def _build_decision_user_prompt(
     *,
     user_prompt: str,
@@ -320,12 +533,13 @@ def _build_decision_user_prompt(
     observations: list[dict[str, Any]] | None = None,
 ) -> str:
     reusable = _collect_completed_step_context(state, action.step_id)
+    completion_criteria = _current_step_completion_criteria(state, action.step_id)
     prompt = (
         f"### Original User Request\n{user_prompt}\n\n"
         f"### Current Step\n"
         f"- step_id: {action.step_id}\n"
         f"- objective: {action.instruction}\n"
-        f"- completion_criteria: {next((step.completion_criteria for step in state.plan.steps if step.step_id == action.step_id), '')}\n"
+        f"- completion_criteria: {completion_criteria}\n"
         f"- execution_mode: {action.execution_mode}\n"
         f"- max_internal_rounds: {action.max_internal_rounds}\n\n"
         "### Available Tools\n"
@@ -347,7 +561,10 @@ def _build_decision_user_prompt(
         "7. If an observation contains method_hook_feedback:\n"
         "   - when user_input_required=true and can_retry_with_other_tool is not true, prefer ask-user;\n"
         "   - when likely_cause=invalid_method_usage, repair the tool call instead of asking the user.\n"
-        "8. Do not emit markdown.\n\n"
+        "8. Do not emit markdown.\n"
+        "9. If the step is producing a long-form deliverable (for example: whitepaper, report, article, outline, markdown document, PPT script), do not put the full body into final_answer.\n"
+        "10. When file_write is available for a long-form deliverable, write the full content to a file first, then return a short final_answer that only confirms the file was created.\n\n"
+        "11. If the objective or completion_criteria requires a document/report/table/file deliverable, do not mark the step complete unless this step has produced a real file artifact (for example via file_write).\n\n"
         "Return strict JSON using one of these shapes:\n"
         '{"kind":"final_answer","final_answer":"...", "assumptions":["..."]}\n'
         '{"kind":"tool_call","tool_name":"...", "tool_args":{}, "assumptions":["..."]}\n'
@@ -412,7 +629,7 @@ def _parse_step_decision(payload: dict[str, Any] | None) -> StepDecision | None:
     return None
 
 
-def _decide_step(
+def _attempt_step_decision(
     *,
     system_prompt: str,
     user_prompt: str,
@@ -422,10 +639,14 @@ def _decide_step(
     session_id: str | None,
     observations: list[dict[str, Any]] | None = None,
     round_index: int = 1,
-) -> StepDecision | None:
+) -> _StepDecisionAttempt:
     llm = build_default_chat_llm(session_id=session_id)
     if llm is None:
-        return None
+        return _StepDecisionAttempt(
+            decision=None,
+            error_type="MissingLLM",
+            error_detail="default chat llm is not available",
+        )
     # 这里是白盒执行的核心：模型只负责产出当前这一步的结构化决策，
     # 不再让它在通用工具循环里自行决定“还要不要继续跑下一轮”。
     messages = _build_decision_messages(
@@ -452,10 +673,56 @@ def _decide_step(
                 message = llm.invoke(messages, config=invoke_config)
             except TypeError:
                 message = llm.invoke(messages)
-    except Exception:
-        return None
-    payload = _extract_json(_extract_message_content(message))
-    return _parse_step_decision(payload)
+    except Exception as exc:
+        return _StepDecisionAttempt(
+            decision=None,
+            error_type="LLMInvokeError",
+            error_detail=str(exc),
+        )
+    raw_content = _extract_message_content(message)
+    payload = _extract_json(raw_content)
+    decision = _parse_step_decision(payload)
+    if decision is not None:
+        return _StepDecisionAttempt(
+            decision=decision,
+            raw_content=raw_content,
+            payload=payload,
+        )
+    return _StepDecisionAttempt(
+        decision=None,
+        raw_content=raw_content,
+        payload=payload,
+        error_type="DecisionPayloadInvalid" if payload is not None else "DecisionJSONParseFailed",
+        error_detail=(
+            "parsed JSON did not match the whitebox decision schema"
+            if payload is not None
+            else "model output did not contain a valid JSON object"
+        ),
+    )
+
+
+def _decide_step(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    action: Action,
+    state: CycleState,
+    tool_specs: list[Any],
+    session_id: str | None,
+    observations: list[dict[str, Any]] | None = None,
+    round_index: int = 1,
+) -> StepDecision | None:
+    """兼容旧调用：仅返回解析后的结构化决策。"""
+    return _attempt_step_decision(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        action=action,
+        state=state,
+        tool_specs=tool_specs,
+        session_id=session_id,
+        observations=observations,
+        round_index=round_index,
+    ).decision
 
 
 def _build_browser_error_result(
@@ -528,6 +795,17 @@ def _build_tool_artifact(
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             artifact[key] = value.strip()
+    for key in ("path", "relative_path", "download_url", "name"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            artifact[key] = value.strip()
+    if "raw_ref" not in artifact:
+        relative_path = str(payload.get("relative_path") or "").strip()
+        path = str(payload.get("path") or "").strip()
+        if relative_path:
+            artifact["raw_ref"] = relative_path
+        elif path:
+            artifact["raw_ref"] = path
     clean_text = payload.get("clean_text")
     if isinstance(clean_text, str) and clean_text.strip():
         artifact["clean_text"] = clean_text.strip()[:4000]
@@ -605,6 +883,73 @@ def _build_needs_user_input_result(
                 payload=payload,
                 observations=observations,
             ),
+        },
+    )
+
+
+def _maybe_materialize_long_form_final_answer(
+    *,
+    final_text: str,
+    action: Action,
+    user_prompt: str,
+    tool_specs: list[Any],
+    summarizer: ToolOutputSummarizer,
+    assumptions: list[str],
+    observations: list[dict[str, Any]] | None,
+    round_index: int,
+) -> ExecutionResult | None:
+    """把过长的最终正文自动写入文件，并收口为短文本完成提示。"""
+    if not _supports_tool(tool_specs, "file_write"):
+        return None
+    if not _looks_like_long_form_goal(user_prompt, action.instruction):
+        return None
+    if not _looks_like_long_form_output(final_text):
+        return None
+
+    target_path = _build_long_form_output_path(action, user_prompt)
+    write_result = _execute_named_tool(
+        tool_specs=tool_specs,
+        requested_tool_name="file_write",
+        requested_tool_args={"path": target_path, "content": final_text},
+        instruction=f"Persist long-form deliverable for step: {action.instruction}",
+        summarizer=summarizer,
+        completion_source="file_output",
+        assumptions=assumptions,
+        observations=observations,
+    )
+    if not write_result.success:
+        logger.warning(
+            "auto file materialization failed: step_id=%s path=%s error=%s",
+            action.step_id,
+            target_path,
+            write_result.error_message or write_result.error_type or "unknown",
+        )
+        return None
+
+    artifact = dict(write_result.metadata.get("step_artifact") or {})
+    file_ref = str(
+        artifact.get("relative_path")
+        or artifact.get("path")
+        or artifact.get("name")
+        or target_path
+    ).strip()
+    summary = _build_file_delivery_summary(
+        file_ref=file_ref,
+        user_prompt=user_prompt,
+        instruction=action.instruction,
+    )
+    artifact["clean_text"] = summary
+    artifact["step_completion_source"] = "file_output"
+    return ExecutionResult(
+        success=True,
+        output=summary,
+        metadata={
+            **dict(write_result.metadata or {}),
+            "step_completion_source": "file_output",
+            "step_artifact": artifact,
+            "bounded_react_rounds": round_index,
+            "auto_file_materialized": True,
+            "generated_file_ref": file_ref,
         },
     )
 
@@ -771,7 +1116,7 @@ def _run_bounded_react(
     for round_index in range(1, action.max_internal_rounds + 1):
         # 第 1 步：让模型基于当前 action + 观测历史做本轮决策。
         # 注意这里只传 observation 摘要，不回灌工具原始长输出。
-        decision = _decide_step(
+        attempt = _attempt_step_decision(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             action=action,
@@ -781,29 +1126,96 @@ def _run_bounded_react(
             observations=observations,
             round_index=round_index,
         )
+        decision = attempt.decision
 
         # 决策解析失败：属于协议层错误，直接失败返回。
         if decision is None:
+            metadata: dict[str, Any] = {
+                "step_decision_error_type": attempt.error_type or "InvalidStepDecision",
+                "step_decision_error_detail": attempt.error_detail or "llm failed to emit a valid step decision",
+                "step_decision_round_index": round_index,
+            }
+            if attempt.raw_content:
+                metadata["step_decision_raw_preview"] = _preview_text(attempt.raw_content)
+            if isinstance(attempt.payload, dict):
+                metadata["step_decision_payload"] = dict(attempt.payload)
+            logger.warning(
+                "invalid step decision: step_id=%s round=%s type=%s detail=%s preview=%r",
+                action.step_id,
+                round_index,
+                metadata["step_decision_error_type"],
+                metadata["step_decision_error_detail"],
+                metadata.get("step_decision_raw_preview", ""),
+            )
             return ExecutionResult(
                 success=False,
                 error_type="InvalidStepDecision",
                 error_message="llm failed to emit a valid step decision",
+                metadata=metadata,
             )
 
         # 第 2 步（分支 A）：模型已给出最终答案，当前 step 立即完成并返回。
         if decision.kind == "final_answer":
             final_text = decision.final_answer.strip()
+            materialized_result = _maybe_materialize_long_form_final_answer(
+                final_text=final_text,
+                action=action,
+                user_prompt=user_prompt,
+                tool_specs=tool_specs,
+                summarizer=summarizer,
+                assumptions=decision.assumptions,
+                observations=observations,
+                round_index=round_index,
+            )
+            if materialized_result is not None:
+                return materialized_result
+            final_artifact = _merge_final_artifact_with_last_observation(
+                _build_final_artifact(
+                    text=final_text,
+                    assumptions=decision.assumptions,
+                    completion_source="bounded_react",
+                    observations=observations,
+                ),
+                last_artifact,
+            )
+            if _step_requires_generated_file(
+                state=state,
+                action=action,
+                user_prompt=user_prompt,
+            ) and not _artifact_has_generated_file_refs(final_artifact):
+                last_output = final_text
+                last_artifact = dict(final_artifact)
+                if round_index < action.max_internal_rounds:
+                    observations.append(
+                        _build_missing_generated_file_observation(
+                            step_id=action.step_id,
+                            round_index=round_index,
+                            final_text=final_text,
+                        )
+                    )
+                    continue
+                logger.warning(
+                    "step completed without required generated file: step_id=%s round=%s preview=%r",
+                    action.step_id,
+                    round_index,
+                    _preview_text(final_text, max_len=240),
+                )
+                return ExecutionResult(
+                    success=False,
+                    error_type="MissingGeneratedFile",
+                    error_message="step completion requires a generated file, but no file_write/generated_files were produced",
+                    metadata={
+                        "required_generated_file": True,
+                        "bounded_react_rounds": round_index,
+                        "step_artifact": final_artifact,
+                    },
+                )
             return ExecutionResult(
                 success=True,
                 output=final_text,
                 metadata={
                     "step_completion_source": "bounded_react",
-                    "step_artifact": _build_final_artifact(
-                        text=final_text,
-                        assumptions=decision.assumptions,
-                        completion_source="bounded_react",
-                        observations=observations,
-                    ),
+                    "step_artifact": final_artifact,
                     "bounded_react_rounds": round_index,
                 },
             )

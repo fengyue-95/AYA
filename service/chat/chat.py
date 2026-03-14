@@ -452,6 +452,7 @@ def _build_prompt_bundle(domain_id: str) -> tuple[str, str, list[str], list[str]
         tools = [str(item or "").strip() for item in (raw_tools or []) if str(item or "").strip()]
         defaults: list[str] = []
         defaults.append("ask-user")
+        defaults.extend(["file_write", "file_read", "file_list"])
         if browser_enabled:
             defaults.extend(
                 [

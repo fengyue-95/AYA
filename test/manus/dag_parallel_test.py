@@ -73,6 +73,43 @@ def test_planner_cycle_deps_fallback_to_linear_chain() -> None:
     assert plan.steps[1].depends_on == ["s1"]
 
 
+def test_planner_infers_document_workflow_dependencies_when_model_leaves_all_empty() -> None:
+    def fake_generator(_goal: str, _tools):
+        return {
+            "steps": [
+                {
+                    "step_id": "s1",
+                    "objective": "收集和整理技术原理资料",
+                    "completion_criteria": "形成技术综述章节初稿",
+                },
+                {
+                    "step_id": "s2",
+                    "objective": "调研研究案例和数据集",
+                    "completion_criteria": "形成研究进展章节初稿",
+                },
+                {
+                    "step_id": "s3",
+                    "objective": "整合法规与市场章节，形成完整的白皮书初稿",
+                    "completion_criteria": "输出完整白皮书初稿",
+                },
+                {
+                    "step_id": "s4",
+                    "objective": "对白皮书进行校对和优化",
+                    "completion_criteria": "输出润色后的最终白皮书",
+                },
+            ]
+        }
+
+    planner = Planner(plan_generator=fake_generator)
+    plan = planner.create_plan("生成白皮书")
+
+    assert [step.step_id for step in plan.steps] == ["s1", "s2", "s3", "s4"]
+    assert plan.steps[0].depends_on == []
+    assert plan.steps[1].depends_on == []
+    assert plan.steps[2].depends_on == ["s1", "s2"]
+    assert plan.steps[3].depends_on == ["s3"]
+
+
 def test_cycle_fails_fast_for_resume_snapshot_cycle() -> None:
     snapshot = {
         "steps": [
