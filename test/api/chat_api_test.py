@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -15,7 +16,10 @@ from service.chat.chat import SessionBusyError
 
 
 def test_chat_returns_409_when_session_busy(monkeypatch) -> None:
-    def _raise_busy(*_args, **_kwargs):
+    captured: dict[str, int] = {}
+
+    def _raise_busy(user_id, *_args, **_kwargs):
+        captured["user_id"] = user_id
         raise SessionBusyError("session abc already has running task")
 
     monkeypatch.setattr(chat_api, "handle_chat", _raise_busy)
@@ -25,5 +29,6 @@ def test_chat_returns_409_when_session_busy(monkeypatch) -> None:
         dialogue=[chat_api.ChatMessage(role="user", content="你好")],
     )
     with pytest.raises(HTTPException) as exc_info:
-        chat_api.chat(payload)
+        chat_api.chat(payload, current_user=SimpleNamespace(id=7))
     assert exc_info.value.status_code == 409
+    assert captured["user_id"] == 7

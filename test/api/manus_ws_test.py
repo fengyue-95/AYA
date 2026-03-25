@@ -345,3 +345,18 @@ def test_stream_final_summary_emits_incremental_events(monkeypatch) -> None:
     assert len(delta_events) >= 2
     assert delta_events[-1]["payload"]["text"] == final_text
     assert record.history[-1]["payload"]["text"] == final_text
+
+
+def test_build_run_start_request_prefers_authenticated_user() -> None:
+    req = manus_ws.build_run_start_request(
+        {
+            "type": "run.start",
+            "session_id": "s-auth",
+            "user_id": 19950617,
+            "messages": [{"role": "user", "content": "你好"}],
+        },
+        authenticated_user_id=7,
+    )
+
+    assert req.user_id == 7
+    assert req.session_id == "s-auth"

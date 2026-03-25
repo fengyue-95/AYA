@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+
+from api.auth_deps import get_current_user_from_request
 
 router = APIRouter()
 
@@ -26,7 +28,10 @@ class CreateSessionResponse(BaseModel):
 
 
 @router.post("/sessions", response_model=CreateSessionResponse)
-def create_session(payload: CreateSessionRequest) -> CreateSessionResponse:
+def create_session(
+    payload: CreateSessionRequest,
+    current_user=Depends(get_current_user_from_request),
+) -> CreateSessionResponse:
     """创建一个新的会话，仅返回 UUID（不写数据库）。
 
     说明：
@@ -34,4 +39,4 @@ def create_session(payload: CreateSessionRequest) -> CreateSessionResponse:
     - 由 handle_chat -> ChatSessionsDAO.ensure_session 负责按需创建。
     """
     session_id = str(uuid.uuid4())
-    return CreateSessionResponse(session_id=session_id, user_id=payload.user_id)
+    return CreateSessionResponse(session_id=session_id, user_id=int(current_user.id))

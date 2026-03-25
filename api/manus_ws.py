@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
+from api.auth_deps import require_current_user_from_websocket
 from api.entity.chat_message import ChatMessage
 from api.entity.manus_event_schema import RunState, RunStatus
 from service.storage.redis_run_event_service import (
@@ -125,6 +126,16 @@ class RunPauseRequest(BaseModel):
 
     type: Literal["run.pause"] = "run.pause"
     run_id: str = Field(description="运行 ID")
+
+
+def build_run_start_request(
+    payload: dict[str, Any],
+    *,
+    authenticated_user_id: int,
+) -> RunStartRequest:
+    bound_payload = dict(payload or {})
+    bound_payload["user_id"] = int(authenticated_user_id)
+    return RunStartRequest(**bound_payload)
 
 
 def _now_iso() -> str:
@@ -896,12 +907,16 @@ async def ws_manus_run(ws: WebSocket) -> None:
     receiver_task: asyncio.Task | None = None
 
     try:
+        current_user = require_current_user_from_websocket(ws)
         first_packet = await ws.receive_json()
         packet_type = str(first_packet.get("type") or "")
         loop = asyncio.get_running_loop()
 
         if packet_type == "run.start":
-            req = RunStartRequest(**first_packet)
+            req = build_run_start_request(
+                first_packet,
+                authenticated_user_id=int(current_user.id),
+            )
             busy_run_id = await _find_active_run_by_session(req.session_id)
             if busy_run_id:
                 await ws.send_json(

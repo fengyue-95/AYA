@@ -6,10 +6,11 @@ import time
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
+from api.auth_deps import get_current_user_from_request
 from api.entity.chat_message import ChatAttachment
 from service.storage.mysql_chat_service import (
     count_user_sessions,
@@ -95,16 +96,18 @@ def _db_retry_sleep(attempt: int) -> None:
 
 @router.get("/messages/sessions", response_model=SessionTaskListResponse)
 def get_user_sessions(
-    user_id: int = Query(..., description="用户 ID（long）"),
+    user_id: int | None = Query(default=None, description="用户 ID（long，已废弃，优先使用登录态）"),
+    current_user=Depends(get_current_user_from_request),
     limit: int = Query(50, ge=1, le=200, description="返回条数上限"),
 ) -> SessionTaskListResponse:
     """按用户查询会话任务总数与列表。"""
+    current_user_id = int(current_user.id)
     rows = []
     total = 0
     for attempt in range(3):
         try:
-            rows = list_user_sessions(user_id=user_id, limit=limit)
-            total = count_user_sessions(user_id=user_id)
+            rows = list_user_sessions(user_id=current_user_id, limit=limit)
+            total = count_user_sessions(user_id=current_user_id)
             break
         except OperationalError as exc:
             if attempt < 2 and _is_lost_connection(exc):
@@ -116,14 +119,14 @@ def get_user_sessions(
                 _db_retry_sleep(attempt)
                 logger.warning(
                     "get_user_sessions db lost connection, retry: user_id=%s attempt=%s err=%s",
-                    user_id,
+                    current_user_id,
                     attempt + 1,
                     exc,
                 )
                 continue
             logger.warning(
                 "get_user_sessions db unavailable: user_id=%s err=%s",
-                user_id,
+                current_user_id,
                 exc,
             )
             rows = []
@@ -140,19 +143,21 @@ def get_user_sessions(
         )
         for row in rows
     ]
-    return SessionTaskListResponse(user_id=user_id, total=total, sessions=sessions)
+    return SessionTaskListResponse(user_id=current_user_id, total=total, sessions=sessions)
 
 
 @router.delete("/messages/sessions/{session_id}", response_model=DeleteSessionResponse)
 def delete_session(
     session_id: str,
-    user_id: int = Query(..., description="用户 ID（long）"),
+    user_id: int | None = Query(default=None, description="用户 ID（long，已废弃，优先使用登录态）"),
+    current_user=Depends(get_current_user_from_request),
 ) -> DeleteSessionResponse:
     """删除指定会话任务。"""
+    current_user_id = int(current_user.id)
     deleted = False
     for attempt in range(3):
         try:
-            deleted = soft_delete_session(session_id=session_id, user_id=user_id)
+            deleted = soft_delete_session(session_id=session_id, user_id=current_user_id)
             break
         except OperationalError as exc:
             if attempt < 2 and _is_lost_connection(exc):
@@ -165,7 +170,7 @@ def delete_session(
                 logger.warning(
                     "delete_session db lost connection, retry: session_id=%s user_id=%s attempt=%s err=%s",
                     session_id,
-                    user_id,
+                    current_user_id,
                     attempt + 1,
                     exc,
                 )
@@ -173,7 +178,7 @@ def delete_session(
             logger.warning(
                 "delete_session db unavailable: session_id=%s user_id=%s err=%s",
                 session_id,
-                user_id,
+                current_user_id,
                 exc,
             )
             deleted = False
@@ -187,10 +192,12 @@ def delete_session(
 )
 def get_session_messages(
     session_id: str,
-    user_id: int = Query(..., description="用户 ID（long）"),
+    user_id: int | None = Query(default=None, description="用户 ID（long，已废弃，优先使用登录态）"),
+    current_user=Depends(get_current_user_from_request),
     limit: int = Query(200, ge=1, le=1000, description="返回消息条数上限"),
 ) -> SessionMessageListResponse:
     """按会话读取历史消息（用于前端点击任务时回显对话）。"""
+    current_user_id = int(current_user.id)
     rows = []
     authorized = False
     for attempt in range(3):
@@ -198,7 +205,7 @@ def get_session_messages(
             session_row = get_session_by_id(session_id=session_id)
             if (
                 session_row is not None
-                and str(session_row.user_id) == str(user_id)
+                and str(session_row.user_id) == str(current_user_id)
                 and int(session_row.status) == 1
             ):
                 authorized = True
@@ -220,7 +227,7 @@ def get_session_messages(
                 logger.warning(
                     "get_session_messages db lost connection, retry: session_id=%s user_id=%s attempt=%s err=%s",
                     session_id,
-                    user_id,
+                    current_user_id,
                     attempt + 1,
                     exc,
                 )
@@ -228,7 +235,7 @@ def get_session_messages(
             logger.warning(
                 "get_session_messages db unavailable: session_id=%s user_id=%s err=%s",
                 session_id,
-                user_id,
+                current_user_id,
                 exc,
             )
             authorized = False
@@ -238,7 +245,7 @@ def get_session_messages(
     if not authorized:
         return SessionMessageListResponse(
             session_id=session_id,
-            user_id=user_id,
+            user_id=current_user_id,
             total=0,
             messages=[],
             latest_plan=None,
@@ -282,7 +289,7 @@ def get_session_messages(
             task_plans[run_id] = snapshot
     return SessionMessageListResponse(
         session_id=session_id,
-        user_id=user_id,
+        user_id=current_user_id,
         total=len(messages),
         messages=messages,
         latest_plan=latest_plan,

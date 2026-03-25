@@ -15,6 +15,7 @@ from api import message as message_api
 
 
 def test_get_user_sessions_returns_count_and_items(monkeypatch) -> None:
+    captured: dict[str, int] = {}
     rows = [
         SimpleNamespace(
             session_id="s-1",
@@ -31,21 +32,39 @@ def test_get_user_sessions_returns_count_and_items(monkeypatch) -> None:
             updated_at=datetime(2026, 2, 2, 11, 0, 0),
         ),
     ]
-    monkeypatch.setattr(message_api, "list_user_sessions", lambda **_kwargs: rows)
-    monkeypatch.setattr(message_api, "count_user_sessions", lambda **_kwargs: 2)
+    def _list_user_sessions(**kwargs):
+        captured["list_user_id"] = int(kwargs["user_id"])
+        return rows
 
-    result = message_api.get_user_sessions(user_id=19950617, limit=50)
+    def _count_user_sessions(**kwargs):
+        captured["count_user_id"] = int(kwargs["user_id"])
+        return 2
+
+    monkeypatch.setattr(message_api, "list_user_sessions", _list_user_sessions)
+    monkeypatch.setattr(message_api, "count_user_sessions", _count_user_sessions)
+
+    result = message_api.get_user_sessions(
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+        limit=50,
+    )
     assert result.user_id == 19950617
     assert result.total == 2
     assert len(result.sessions) == 2
     assert result.sessions[0].title == "任务A"
     assert result.sessions[1].title.startswith("任务 s-2")
+    assert captured["list_user_id"] == 19950617
+    assert captured["count_user_id"] == 19950617
 
 
 def test_delete_session_returns_deleted_flag(monkeypatch) -> None:
     monkeypatch.setattr(message_api, "soft_delete_session", lambda **_kwargs: True)
 
-    result = message_api.delete_session(session_id="s-1", user_id=19950617)
+    result = message_api.delete_session(
+        session_id="s-1",
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+    )
     assert result.session_id == "s-1"
     assert result.deleted is True
 
@@ -71,7 +90,11 @@ def test_get_user_sessions_retries_after_lost_connection(monkeypatch) -> None:
     monkeypatch.setattr(message_api, "list_user_sessions", flaky_list)
     monkeypatch.setattr(message_api, "count_user_sessions", lambda **_kwargs: 1)
 
-    result = message_api.get_user_sessions(user_id=19950617, limit=20)
+    result = message_api.get_user_sessions(
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+        limit=20,
+    )
     assert result.total == 1
     assert result.sessions[0].session_id == "s-ok"
 
@@ -124,9 +147,15 @@ def test_get_session_messages_returns_history_for_owner(monkeypatch) -> None:
         lambda _session_id, task_id: {"task_id": task_id, "steps": [{"step_id": "s1", "status": "done"}]},
     )
 
-    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    result = message_api.get_session_messages(
+        session_id="s-1",
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+        limit=100,
+    )
     assert result.session_id == "s-1"
     assert result.total == 2
+    assert result.user_id == 19950617
     assert result.messages[0].role == "user"
     assert result.messages[1].role == "assistant"
     assert result.messages[0].run_id == "run-1"
@@ -168,7 +197,12 @@ def test_get_session_messages_keeps_attachment_only_user_message(monkeypatch) ->
     monkeypatch.setattr(message_api, "get_latest_task_plan_by_session", lambda _session_id: None)
     monkeypatch.setattr(message_api, "get_task_plan_by_session_task", lambda _session_id, task_id: None)
 
-    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    result = message_api.get_session_messages(
+        session_id="s-1",
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+        limit=100,
+    )
     assert result.total == 1
     assert result.messages[0].content == ""
     assert result.messages[0].attachments[0].name == "paper.pdf"
@@ -186,7 +220,12 @@ def test_get_session_messages_returns_empty_when_not_owner(monkeypatch) -> None:
         lambda **_kwargs: [SimpleNamespace(role="user", content="should not return", created_at=None)],
     )
 
-    result = message_api.get_session_messages(session_id="s-1", user_id=19950617, limit=100)
+    result = message_api.get_session_messages(
+        session_id="s-1",
+        user_id=1,
+        current_user=SimpleNamespace(id=19950617),
+        limit=100,
+    )
     assert result.total == 0
     assert result.messages == []
     assert result.task_plans == {}

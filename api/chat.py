@@ -1,9 +1,10 @@
 """聊天相关 API。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.auth_deps import get_current_user_from_request
 from api.entity.chat_context import ChatContext
 from api.entity.chat_message import ChatMessage
 from service.chat.chat import SessionBusyError, handle_chat
@@ -45,11 +46,11 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(payload: ChatRequest) -> ChatResponse:
+def chat(payload: ChatRequest, current_user=Depends(get_current_user_from_request)) -> ChatResponse:
     """接收聊天请求。"""
     try:
         result = handle_chat(
-            payload.user_id,
+            int(current_user.id),
             payload.session_id,
             payload.messages,
             force_manus=payload.use_manus,

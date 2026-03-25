@@ -1,7 +1,7 @@
 """Shared auth dependencies for HTTP and WebSocket handlers."""
 from __future__ import annotations
 
-from fastapi import HTTPException, Request, WebSocket, status
+from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
 
 from service.auth.service import get_authenticated_user
 from service.auth.session_cookie import get_auth_cookie_name, parse_auth_cookie_value
@@ -26,9 +26,11 @@ def get_current_user_from_request(request: Request):
 
 
 def require_current_user_from_websocket(websocket: WebSocket):
-    user_id = _resolve_user_id_from_cookie_value(websocket.cookies.get(get_auth_cookie_name()))
+    try:
+        user_id = _resolve_user_id_from_cookie_value(websocket.cookies.get(get_auth_cookie_name()))
+    except HTTPException as exc:
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason=str(exc.detail)) from exc
     user = get_authenticated_user(user_id)
     if user is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="UNAUTHENTICATED")
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="UNAUTHENTICATED")
     return user
-
