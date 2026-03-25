@@ -6,3 +6,5 @@ __pycache__/
 .codex-tools/
 .codex/
 frontend/node_modules
+.worktrees/
+.superpowers/
