@@ -1,7 +1,21 @@
 import { computed, defineComponent, onMounted, onUnmounted, ref } from "vue";
 
+import type { AuthStatus } from "./auth/session";
+import type { AuthUser, LoginPayload, RegisterPayload } from "./auth/client";
+import {
+  fetchCurrentUser,
+  loginWithPassword,
+  logoutCurrentUser,
+  registerWithInvite,
+} from "./auth/client";
+import { bootstrapAuthState } from "./auth/session";
+import AuthScreen from "./components/AuthScreen.vue";
+
 export default defineComponent({
   name: "App",
+  components: {
+    AuthScreen,
+  },
   setup() {
 
 const taskInput = ref("");
@@ -10,12 +24,17 @@ const pendingAttachments = ref<PendingAttachmentItem[]>([]);
 const composerAttachmentError = ref("");
 const currentSessionId = ref<string | null>(null);
 const currentUserId = ref<number | null>(null);
+const currentUser = ref<AuthUser | null>(null);
+const authStatus = ref<AuthStatus>("checking");
+const authActiveTab = ref<"login" | "register">("login");
+const authBusy = ref(false);
+const authError = ref("");
+const authMessage = ref("");
+const authPrefilledMobile = ref("");
 const creatingSession = ref(false);
 const sending = ref(false);
 const loadingTasks = ref(false);
 const sidebarCollapsed = ref(false);
-
-const DEFAULT_USER_ID = 19950617;
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
@@ -537,6 +556,18 @@ const settingsTabTitle = computed(() => {
   };
   return mapping[settingsActiveTab.value] || "设置";
 });
+const currentUserInitial = computed(() => {
+  const username = String(currentUser.value?.username || "").trim();
+  return username ? username.slice(0, 1).toUpperCase() : "A";
+});
+const authLoadingTitle = computed(() =>
+  currentUser.value ? "正在进入工作区" : "正在校验登录状态",
+);
+const authLoadingSubtitle = computed(() =>
+  currentUser.value
+    ? `欢迎回来，${currentUser.value.username}`
+    : "稍等片刻，正在确认当前浏览器会话",
+);
 const hasPlanPanel = computed(() => sending.value || !!manusPlan.value?.steps?.length);
 const progressCurrent = computed(() => manusPlan.value?.completed_steps ?? 0);
 const progressTotal = computed(() => manusPlan.value?.steps?.length ?? 0);
@@ -2914,11 +2945,43 @@ const resetChatView = () => {
   rightPanelMode.value = "none";
 };
 
+const extractThrownErrorMessage = (error: unknown, fallback = "请求失败，请稍后重试") => {
+  if (error instanceof Error) {
+    const message = String(error.message || "").trim();
+    return message || fallback;
+  }
+  const message = String(error || "").trim();
+  return message || fallback;
+};
+
+const ensureAuthenticatedUserId = () => {
+  const userId = Number(currentUserId.value);
+  if (!Number.isFinite(userId) || userId <= 0) {
+    throw new Error("当前未登录");
+  }
+  return userId;
+};
+
+const resetAuthenticatedWorkspaceState = () => {
+  requestVersion.value += 1;
+  clearWsRuntime();
+  sending.value = false;
+  creatingSession.value = false;
+  loadingTasks.value = false;
+  stopThinkingAnimation();
+  currentSessionId.value = null;
+  sessionTasks.value = [];
+  taskTotal.value = 0;
+  resetChatView();
+  closeSettingsModal();
+  mcpServers.value = [];
+  mcpServersError.value = "";
+};
+
 const loadSessionTasks = async () => {
-  const userId = currentUserId.value ?? DEFAULT_USER_ID;
   loadingTasks.value = true;
   try {
-    const resp = await fetch(`/api/messages/sessions?user_id=${userId}&limit=100`);
+    const resp = await fetch("/api/messages/sessions?limit=100");
     if (!resp.ok) {
       throw new Error(`加载任务失败: ${resp.status}`);
     }
@@ -2944,11 +3007,8 @@ const loadSessionMessages = async (sessionId: string) => {
     expandedSteps.value = {};
     return;
   }
-  const userId = currentUserId.value ?? DEFAULT_USER_ID;
   try {
-    const resp = await fetch(
-      `/api/messages/sessions/${sessionId}/messages?user_id=${userId}&limit=500`,
-    );
+    const resp = await fetch(`/api/messages/sessions/${sessionId}/messages?limit=500`);
     if (!resp.ok) {
       throw new Error(`加载会话历史失败: ${resp.status}`);
     }
@@ -3096,12 +3156,8 @@ const openTaskSession = async (sessionId: string) => {
 };
 
 const deleteTaskSession = async (sessionId: string) => {
-  const userId = currentUserId.value ?? DEFAULT_USER_ID;
   try {
-    const resp = await fetch(
-      `/api/messages/sessions/${sessionId}?user_id=${userId}`,
-      { method: "DELETE" },
-    );
+    const resp = await fetch(`/api/messages/sessions/${sessionId}`, { method: "DELETE" });
     if (!resp.ok) {
       throw new Error(`删除任务失败: ${resp.status}`);
     }
@@ -3120,7 +3176,7 @@ const normalizeSessionCreateResponse = (raw: unknown): SessionCreateResponse | n
   }
   const payload = raw as Record<string, unknown>;
   const sessionIdRaw = payload.session_id ?? payload.sessionId;
-  const userIdRaw = payload.user_id ?? payload.userId ?? payload.uid ?? DEFAULT_USER_ID;
+  const userIdRaw = payload.user_id ?? payload.userId ?? payload.uid ?? currentUserId.value;
   const session_id = String(sessionIdRaw ?? "").trim();
   const parsedUser = Number(userIdRaw);
   if (!session_id || !Number.isFinite(parsedUser)) {
@@ -3132,19 +3188,19 @@ const normalizeSessionCreateResponse = (raw: unknown): SessionCreateResponse | n
   };
 };
 
-const requestCreateSession = async (userId: number): Promise<SessionCreateResponse> => {
+const requestCreateSession = async (): Promise<SessionCreateResponse> => {
   const requestVariants: Array<{
     label: string;
     url: string;
     init: RequestInit;
   }> = [
     {
-      label: "json.user_id",
+      label: "json.empty",
       url: "/api/sessions",
       init: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId }),
+        body: JSON.stringify({}),
       },
     },
     {
@@ -3156,18 +3212,18 @@ const requestCreateSession = async (userId: number): Promise<SessionCreateRespon
     },
     {
       label: "query.user_id",
-      url: `/api/sessions?user_id=${encodeURIComponent(String(userId))}`,
+      url: "/api/sessions?user_id=deprecated",
       init: {
         method: "POST",
       },
     },
     {
-      label: "json.userId",
+      label: "json.legacy",
       url: "/api/sessions",
       init: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: userId }),
+        body: JSON.stringify({ userId: ensureAuthenticatedUserId() }),
       },
     },
   ];
@@ -3218,7 +3274,7 @@ const createSession = async (
     currentSessionId.value = null;
   }
   try {
-    const data = await requestCreateSession(currentUserId.value ?? DEFAULT_USER_ID);
+    const data = await requestCreateSession();
     currentSessionId.value = data.session_id;
     currentUserId.value = data.user_id;
     console.info("新建会话成功", data);
@@ -3230,12 +3286,100 @@ const createSession = async (
   }
 };
 
-onMounted(async () => {
-  window.addEventListener("keydown", onGlobalShortcutKeydown);
-  currentUserId.value = DEFAULT_USER_ID;
+const bootstrapWorkspaceAfterAuth = async () => {
+  resetAuthenticatedWorkspaceState();
   await fetchBrowserHitlConfig();
   await fetchMcpServers();
-  await createSession();
+  await loadSessionTasks();
+  if (sessionTasks.value.length > 0) {
+    await openTaskSession(sessionTasks.value[0].session_id);
+    return;
+  }
+  await createSession({ preserveComposerState: true, bumpRequestVersion: false });
+};
+
+const enterAuthenticatedWorkspace = async (user: AuthUser) => {
+  currentUser.value = user;
+  currentUserId.value = Number(user.id);
+  authError.value = "";
+  authStatus.value = "checking";
+  try {
+    await bootstrapWorkspaceAfterAuth();
+  } finally {
+    authStatus.value = "authenticated";
+  }
+};
+
+const onAuthTabUpdate = (tab: "login" | "register") => {
+  authActiveTab.value = tab;
+  authError.value = "";
+  if (tab === "register") {
+    authMessage.value = "";
+  }
+};
+
+const onAuthLogin = async (payload: LoginPayload) => {
+  authBusy.value = true;
+  authError.value = "";
+  authMessage.value = "";
+  try {
+    const user = await loginWithPassword(payload);
+    authPrefilledMobile.value = String(payload.mobile || "").trim();
+    await enterAuthenticatedWorkspace(user);
+  } catch (error) {
+    authError.value = extractThrownErrorMessage(error, "登录失败，请稍后重试");
+    authStatus.value = "anonymous";
+  } finally {
+    authBusy.value = false;
+  }
+};
+
+const onAuthRegister = async (payload: RegisterPayload) => {
+  authBusy.value = true;
+  authError.value = "";
+  authMessage.value = "";
+  try {
+    const response = await registerWithInvite(payload);
+    authPrefilledMobile.value = String(payload.mobile || "").trim();
+    authActiveTab.value = "login";
+    authMessage.value = response.message || "注册成功，请登录";
+  } catch (error) {
+    authError.value = extractThrownErrorMessage(error, "注册失败，请稍后重试");
+  } finally {
+    authBusy.value = false;
+  }
+};
+
+const onLogout = async () => {
+  authBusy.value = true;
+  try {
+    await logoutCurrentUser();
+  } catch (error) {
+    console.error("退出登录失败", error);
+  } finally {
+    currentUser.value = null;
+    currentUserId.value = null;
+    authStatus.value = "anonymous";
+    authActiveTab.value = "login";
+    authError.value = "";
+    authMessage.value = "";
+    authPrefilledMobile.value = "";
+    resetAuthenticatedWorkspaceState();
+    authBusy.value = false;
+  }
+};
+
+onMounted(async () => {
+  window.addEventListener("keydown", onGlobalShortcutKeydown);
+  const authState = await bootstrapAuthState(fetchCurrentUser);
+  if (authState.status === "authenticated" && authState.user) {
+    authPrefilledMobile.value = authState.user.mobile;
+    await enterAuthenticatedWorkspace(authState.user);
+    return;
+  }
+  currentUser.value = null;
+  currentUserId.value = null;
+  authStatus.value = "anonymous";
 });
 
 onUnmounted(() => {
@@ -3745,8 +3889,9 @@ const sendChatByHttp = async (
   requestSessionId: string,
   forceNewIntent: boolean,
 ) => {
+  const authenticatedUserId = ensureAuthenticatedUserId();
   const payload = {
-    user_id: currentUserId.value ?? 19950617,
+    user_id: authenticatedUserId,
     session_id: requestSessionId,
     force_new_intent: forceNewIntent,
     messages: optimisticMessages,
@@ -3871,7 +4016,7 @@ const sendChatByWs = async (
       ws.send(
         JSON.stringify({
           type: "run.start",
-          user_id: currentUserId.value ?? 19950617,
+          user_id: ensureAuthenticatedUserId(),
           session_id: requestSessionId,
           force_new_intent: forceNewIntent,
           resume_from_task_id: options.resumeFromTaskId || undefined,
@@ -4138,7 +4283,17 @@ const continuePausedTask = async () => {
       attachmentInputRef,
       pendingAttachments,
       composerAttachmentError,
+      authStatus,
+      authActiveTab,
+      authBusy,
+      authError,
+      authMessage,
+      authPrefilledMobile,
+      authLoadingTitle,
+      authLoadingSubtitle,
       currentSessionId,
+      currentUser,
+      currentUserInitial,
       creatingSession,
       sending,
       loadingTasks,
@@ -4217,6 +4372,10 @@ const continuePausedTask = async () => {
       formatChatAttachmentMeta,
       formatRelativeTime,
       pendingAttachmentStatusLabel,
+      onAuthTabUpdate,
+      onAuthLogin,
+      onAuthRegister,
+      onLogout,
       createSession,
       openTaskSession,
       deleteTaskSession,

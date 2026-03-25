@@ -1,4 +1,26 @@
-  <div class="manus-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+  <div v-if="authStatus === 'checking'" class="auth-loading-shell">
+    <div class="auth-loading-card">
+      <span class="auth-loading-spinner" aria-hidden="true"></span>
+      <div class="auth-loading-copy">
+        <h1>{{ authLoadingTitle }}</h1>
+        <p>{{ authLoadingSubtitle }}</p>
+      </div>
+    </div>
+  </div>
+
+  <AuthScreen
+    v-else-if="authStatus === 'anonymous'"
+    :active-tab="authActiveTab"
+    :busy="authBusy"
+    :error-message="authError"
+    :success-message="authMessage"
+    :prefilled-mobile="authPrefilledMobile"
+    @update:active-tab="onAuthTabUpdate"
+    @submit-login="onAuthLogin"
+    @submit-register="onAuthRegister"
+  />
+
+  <div v-else class="manus-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside class="sidebar">
 <!--      <button type="button" class="sidebar-panel-btn" aria-label="侧边栏">-->
 <!--        <span class="sidebar-panel-icon">◫</span>-->
@@ -110,6 +132,23 @@
             {{ sidebarCollapsed ? "▸" : "◂" }}
           </button>
           <span class="plan-name">AYA</span>
+        </div>
+        <div v-if="currentUser" class="top-right">
+          <div class="top-user-card">
+            <span class="top-user-avatar">{{ currentUserInitial }}</span>
+            <span class="top-user-copy">
+              <strong>{{ currentUser.username }}</strong>
+              <small>{{ currentUser.mobile }}</small>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="icon-btn top-logout-btn"
+            :disabled="authBusy"
+            @click="onLogout"
+          >
+            {{ authBusy ? "退出中..." : "退出登录" }}
+          </button>
         </div>
       </header>
       <input
