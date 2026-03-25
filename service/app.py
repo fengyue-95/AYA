@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from api.auth import router as auth_router
 from api.browser_hitl import router as browser_hitl_router
 from api.chat import router as chat_router
 from api.files import router as files_router
@@ -18,6 +19,7 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
+app.include_router(auth_router, prefix="/api")
 app.include_router(session_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
 app.include_router(message_router, prefix="/api")
