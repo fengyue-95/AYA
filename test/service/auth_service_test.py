@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from service.auth import service as auth_service
+from scripts.generate_invite_codes import build_invite_rows
 
 
 def test_hash_password_round_trip() -> None:
@@ -76,3 +77,14 @@ def test_register_user_rejects_exhausted_invite(monkeypatch) -> None:
             password="Secret123!",
             invite_code="AYA-001",
         )
+
+
+def test_build_invite_rows_respects_prefix_and_max_uses() -> None:
+    rows = build_invite_rows(count=2, prefix="AYA", length=8, max_uses=5)
+
+    assert len(rows) == 2
+    assert all(item["code"].startswith("AYA-") for item in rows)
+    assert all(len(item["code"].split("-", 1)[1]) == 8 for item in rows)
+    assert all(item["max_uses"] == 5 for item in rows)
+    assert all(item["used_count"] == 0 for item in rows)
+    assert all(item["status"] == 1 for item in rows)
