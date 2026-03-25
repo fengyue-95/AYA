@@ -11,24 +11,26 @@
         </div>
       </div>
 
-      <div class="auth-figure auth-figure-purple">
-        <span class="eye left"></span>
-        <span class="eye right"></span>
-        <span class="line"></span>
-      </div>
-      <div class="auth-figure auth-figure-indigo">
-        <span class="eye left"></span>
-        <span class="eye right"></span>
-      </div>
-      <div class="auth-figure auth-figure-orange">
-        <span class="eye left"></span>
-        <span class="eye right"></span>
-        <span class="mouth mouth-o"></span>
-      </div>
-      <div class="auth-figure auth-figure-yellow">
-        <span class="eye left"></span>
-        <span class="eye right"></span>
-        <span class="mouth"></span>
+      <div class="auth-stage-characters" :style="stageStyle">
+        <div class="auth-figure auth-figure-purple" :style="figureStyles.purple">
+          <span class="eye left"></span>
+          <span class="eye right"></span>
+          <span class="line"></span>
+        </div>
+        <div class="auth-figure auth-figure-indigo" :style="figureStyles.indigo">
+          <span class="eye left"></span>
+          <span class="eye right"></span>
+        </div>
+        <div class="auth-figure auth-figure-orange" :style="figureStyles.orange">
+          <span class="eye left"></span>
+          <span class="eye right"></span>
+          <span class="mouth mouth-o"></span>
+        </div>
+        <div class="auth-figure auth-figure-yellow" :style="figureStyles.yellow">
+          <span class="eye left"></span>
+          <span class="eye right"></span>
+          <span class="mouth"></span>
+        </div>
       </div>
     </section>
 
@@ -84,12 +86,16 @@
         <label class="auth-field">
           <span>密码</span>
           <input
+            ref="loginPasswordInputRef"
             v-model="loginForm.password"
             name="login-password"
             type="password"
             autocomplete="current-password"
             placeholder="输入登录密码"
             :disabled="busy"
+            @focus="onPasswordFocus"
+            @blur="onPasswordBlur"
+            @input="syncFocusedPasswordTarget"
           />
         </label>
 
@@ -148,12 +154,16 @@
         <label class="auth-field">
           <span>密码</span>
           <input
+            ref="registerPasswordInputRef"
             v-model="registerForm.password"
             name="register-password"
             type="password"
             autocomplete="new-password"
             placeholder="至少使用一组安全密码"
             :disabled="busy"
+            @focus="onPasswordFocus"
+            @blur="onPasswordBlur"
+            @input="syncFocusedPasswordTarget"
           />
         </label>
 
@@ -182,7 +192,15 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+
+import {
+  normalizePointer,
+  resolveCharacterMotion,
+  resolveStageMotion,
+  type CharacterMotion,
+  type PointerVector,
+} from "./authSceneMotion";
 
 type AuthTab = "login" | "register";
 
@@ -219,6 +237,194 @@ const registerForm = reactive({
   inviteCode: "",
 });
 
+const focusedPasswordElement = ref<HTMLInputElement | null>(null);
+const pointerTarget = reactive({ x: 0, y: 0 });
+const pointerCurrent = reactive({ x: 0, y: 0 });
+const lastWindowPointer = reactive({ x: 0, y: 0 });
+const reduceMotion = ref(false);
+let animationFrameId = 0;
+let reduceMotionQuery: MediaQueryList | null = null;
+
+const scheduleMotionFrame = () => {
+  if (animationFrameId || reduceMotion.value) {
+    return;
+  }
+  animationFrameId = window.requestAnimationFrame(stepMotionFrame);
+};
+
+const updatePointerTarget = (x: number, y: number) => {
+  pointerTarget.x = x;
+  pointerTarget.y = y;
+  scheduleMotionFrame();
+};
+
+const clamp = (value: number, min: number, max: number) => {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+};
+
+const resolvePasswordPointer = (element: HTMLInputElement) => {
+  const rect = element.getBoundingClientRect();
+  return normalizePointer(
+    rect.left + rect.width * 0.72,
+    rect.top + rect.height * 0.48,
+    window.innerWidth,
+    window.innerHeight,
+  );
+};
+
+const resolveAvertedPasswordPointer = (element: HTMLInputElement): PointerVector => {
+  const fieldPointer = resolvePasswordPointer(element);
+  const horizontalEscape = fieldPointer.x >= 0 ? -0.78 : 0.78;
+  return {
+    x: clamp(horizontalEscape - fieldPointer.x * 0.18, -1, 1),
+    y: clamp(fieldPointer.y * 0.18 - 0.08, -0.45, 0.45),
+  };
+};
+
+const syncFocusedPasswordTarget = () => {
+  if (reduceMotion.value || !focusedPasswordElement.value || typeof window === "undefined") {
+    return;
+  }
+  const pointer = resolveAvertedPasswordPointer(focusedPasswordElement.value);
+  updatePointerTarget(pointer.x, pointer.y);
+};
+
+const resetPointerMotion = () => {
+  updatePointerTarget(0, 0);
+};
+
+const onWindowMouseMove = (event: MouseEvent) => {
+  if (reduceMotion.value) {
+    return;
+  }
+  const pointer = normalizePointer(
+    event.clientX,
+    event.clientY,
+    window.innerWidth,
+    window.innerHeight,
+  );
+  lastWindowPointer.x = pointer.x;
+  lastWindowPointer.y = pointer.y;
+  if (focusedPasswordElement.value) {
+    syncFocusedPasswordTarget();
+    return;
+  }
+  updatePointerTarget(pointer.x, pointer.y);
+};
+
+const onPasswordFocus = (event: FocusEvent) => {
+  focusedPasswordElement.value = event.target as HTMLInputElement;
+  syncFocusedPasswordTarget();
+};
+
+const onPasswordBlur = (event: FocusEvent) => {
+  if (focusedPasswordElement.value !== event.target) {
+    return;
+  }
+  focusedPasswordElement.value = null;
+  updatePointerTarget(lastWindowPointer.x, lastWindowPointer.y);
+};
+
+const onReduceMotionChange = (event: MediaQueryListEvent) => {
+  reduceMotion.value = event.matches;
+  if (reduceMotion.value) {
+    pointerTarget.x = 0;
+    pointerTarget.y = 0;
+    pointerCurrent.x = 0;
+    pointerCurrent.y = 0;
+    if (animationFrameId) {
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = 0;
+    }
+    return;
+  }
+  scheduleMotionFrame();
+};
+
+function stepMotionFrame() {
+  animationFrameId = 0;
+  const deltaX = pointerTarget.x - pointerCurrent.x;
+  const deltaY = pointerTarget.y - pointerCurrent.y;
+  pointerCurrent.x += deltaX * 0.14;
+  pointerCurrent.y += deltaY * 0.14;
+  if (Math.abs(deltaX) < 0.0015 && Math.abs(deltaY) < 0.0015) {
+    pointerCurrent.x = pointerTarget.x;
+    pointerCurrent.y = pointerTarget.y;
+    return;
+  }
+  scheduleMotionFrame();
+}
+
+const stageMotion = computed(() => resolveStageMotion(pointerCurrent));
+
+const toFigureStyle = (motion: CharacterMotion) => ({
+  "--figure-shift-x": `${motion.shiftX}px`,
+  "--figure-shift-y": `${motion.shiftY}px`,
+  "--figure-scale-x": String(motion.scaleX),
+  "--figure-scale-y": String(motion.scaleY),
+  "--figure-tilt": `${motion.rotateDeg}deg`,
+  "--pupil-x": `${motion.pupilX}px`,
+  "--pupil-y": `${motion.pupilY}px`,
+});
+
+const figureStyles = computed(() => ({
+  purple: toFigureStyle(
+    resolveCharacterMotion(pointerCurrent, {
+      bodyShiftX: 32,
+      bodyShiftY: 10,
+      pupilTravelX: 12,
+      pupilTravelY: 10,
+      stretchY: 0.08,
+      squashX: 0.045,
+      rotateDeg: 3.2,
+    }),
+  ),
+  indigo: toFigureStyle(
+    resolveCharacterMotion(pointerCurrent, {
+      bodyShiftX: 38,
+      bodyShiftY: 12,
+      pupilTravelX: 14,
+      pupilTravelY: 11,
+      stretchY: 0.095,
+      squashX: 0.055,
+      rotateDeg: 4.2,
+    }),
+  ),
+  orange: toFigureStyle(
+    resolveCharacterMotion(pointerCurrent, {
+      bodyShiftX: 28,
+      bodyShiftY: 10,
+      pupilTravelX: 12,
+      pupilTravelY: 9,
+      stretchY: 0.075,
+      squashX: 0.05,
+      rotateDeg: 3,
+    }),
+  ),
+  yellow: toFigureStyle(
+    resolveCharacterMotion(pointerCurrent, {
+      bodyShiftX: 30,
+      bodyShiftY: 11,
+      pupilTravelX: 13,
+      pupilTravelY: 10,
+      stretchY: 0.082,
+      squashX: 0.05,
+      rotateDeg: 3.3,
+    }),
+  ),
+}));
+
+const stageStyle = computed(() => ({
+  "--stage-shift-x": `${stageMotion.value.shiftX}px`,
+  "--stage-shift-y": `${stageMotion.value.shiftY + stageMotion.value.offsetY}px`,
+}));
+
 const switchTab = (tab: AuthTab) => {
   emit("update:active-tab", tab);
 };
@@ -253,15 +459,84 @@ watch(
     }
   },
 );
+
+watch(
+  () => props.activeTab,
+  () => {
+    focusedPasswordElement.value = null;
+  },
+);
+
+onMounted(() => {
+  if (typeof window === "undefined") {
+    return;
+  }
+  if (typeof window.matchMedia === "function") {
+    reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reduceMotion.value = reduceMotionQuery.matches;
+    if (reduceMotionQuery.addEventListener) {
+      reduceMotionQuery.addEventListener("change", onReduceMotionChange);
+    } else {
+      reduceMotionQuery.addListener(onReduceMotionChange);
+    }
+  } else {
+    reduceMotion.value = false;
+  }
+  window.addEventListener("mousemove", onWindowMouseMove);
+  window.addEventListener("mouseleave", resetPointerMotion);
+  window.addEventListener("blur", resetPointerMotion);
+});
+
+onUnmounted(() => {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.removeEventListener("mousemove", onWindowMouseMove);
+  window.removeEventListener("mouseleave", resetPointerMotion);
+  window.removeEventListener("blur", resetPointerMotion);
+  if (reduceMotionQuery) {
+    if (reduceMotionQuery.removeEventListener) {
+      reduceMotionQuery.removeEventListener("change", onReduceMotionChange);
+    } else {
+      reduceMotionQuery.removeListener(onReduceMotionChange);
+    }
+  }
+  if (animationFrameId) {
+    window.cancelAnimationFrame(animationFrameId);
+    animationFrameId = 0;
+  }
+});
 </script>
 
 <style scoped>
 .auth-shell {
+  --auth-panel-padding-y: clamp(18px, 2.8vh, 34px);
+  --auth-panel-padding-x: clamp(20px, 2.2vw, 36px);
+  --auth-logo-size: clamp(44px, 5vh, 56px);
+  --auth-logo-radius: clamp(14px, 1.8vh, 18px);
+  --auth-logo-font-size: clamp(18px, 2.2vh, 24px);
+  --auth-panel-head-gap: clamp(14px, 2vh, 28px);
+  --auth-panel-head-margin: clamp(14px, 1.8vh, 24px);
+  --auth-tab-height: clamp(36px, 4.4vh, 42px);
+  --auth-form-gap: clamp(10px, 1.6vh, 18px);
+  --auth-field-gap: clamp(6px, 0.9vh, 10px);
+  --auth-label-size: clamp(13px, 1.55vh, 15px);
+  --auth-input-height: clamp(44px, 5.5vh, 58px);
+  --auth-input-radius: clamp(16px, 2vh, 22px);
+  --auth-input-font-size: clamp(13px, 1.65vh, 15px);
+  --auth-help-size: clamp(12px, 1.5vh, 14px);
+  --auth-feedback-padding-y: clamp(10px, 1.2vh, 12px);
+  --auth-feedback-padding-x: clamp(12px, 1.2vw, 14px);
+  --auth-submit-height: clamp(46px, 5.8vh, 60px);
+  --auth-submit-font-size: clamp(15px, 2vh, 18px);
   min-height: 100vh;
+  height: 100vh;
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(420px, 0.85fr);
   gap: 26px;
   padding: 24px;
+  box-sizing: border-box;
+  overflow: hidden;
   background:
     radial-gradient(circle at top left, rgba(255, 210, 166, 0.68), transparent 28%),
     linear-gradient(135deg, #eff3fb 8%, #f9faf7 44%, #eef4fb 100%);
@@ -273,7 +548,7 @@ watch(
   position: relative;
   overflow: hidden;
   border-radius: 34px;
-  min-height: calc(100vh - 48px);
+  height: calc(100vh - 48px);
 }
 
 .auth-stage {
@@ -282,6 +557,14 @@ watch(
     linear-gradient(180deg, rgba(248, 249, 252, 0.95), rgba(221, 230, 248, 0.92));
   border: 1px solid rgba(185, 199, 235, 0.72);
   box-shadow: inset 0 0 120px rgba(255, 255, 255, 0.86), 0 28px 80px rgba(57, 77, 123, 0.14);
+}
+
+.auth-stage-characters {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translate3d(var(--stage-shift-x, 0px), var(--stage-shift-y, 58px), 0);
+  will-change: transform;
 }
 
 .auth-stage-glow {
@@ -319,15 +602,15 @@ watch(
 
 .auth-brand-mark,
 .auth-logo-mark {
-  width: 56px;
-  height: 56px;
-  border-radius: 18px;
+  width: var(--auth-logo-size);
+  height: var(--auth-logo-size);
+  border-radius: var(--auth-logo-radius);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: #141d33;
   color: #f4f7ff;
-  font-size: 24px;
+  font-size: var(--auth-logo-font-size);
   font-weight: 800;
   letter-spacing: 0.08em;
 }
@@ -341,7 +624,7 @@ watch(
 
 .auth-brand-copy strong,
 .auth-logo-copy strong {
-  font-size: 18px;
+  font-size: clamp(16px, 2vh, 18px);
   color: #1e2638;
 }
 
@@ -349,7 +632,7 @@ watch(
 .auth-logo-copy span {
   color: #5b667d;
   letter-spacing: 0.16em;
-  font-size: 12px;
+  font-size: clamp(10px, 1.3vh, 12px);
 }
 
 .auth-figure {
@@ -357,6 +640,13 @@ watch(
   bottom: 120px;
   border-radius: 32px;
   box-shadow: 0 28px 46px rgba(35, 43, 78, 0.18);
+  transform:
+    translate3d(var(--figure-shift-x, 0px), var(--figure-shift-y, 0px), 0)
+    rotate(var(--figure-tilt, 0deg))
+    scaleX(var(--figure-scale-x, 1))
+    scaleY(var(--figure-scale-y, 1));
+  transform-origin: center bottom;
+  will-change: transform;
 }
 
 .auth-figure .eye {
@@ -378,6 +668,8 @@ watch(
   top: 9px;
   border-radius: 999px;
   background: #101322;
+  transform: translate(var(--pupil-x, 0px), var(--pupil-y, 0px));
+  will-change: transform;
 }
 
 .auth-figure .eye.left {
@@ -470,7 +762,9 @@ watch(
 }
 
 .auth-panel {
-  padding: 34px 36px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--auth-panel-padding-y) var(--auth-panel-padding-x);
   background: rgba(255, 255, 255, 0.88);
   border: 1px solid rgba(211, 221, 239, 0.88);
   box-shadow: 0 18px 60px rgba(40, 52, 88, 0.12);
@@ -479,8 +773,9 @@ watch(
 
 .auth-panel-head {
   display: grid;
-  gap: 28px;
-  margin-bottom: 24px;
+  gap: var(--auth-panel-head-gap);
+  margin-bottom: var(--auth-panel-head-margin);
+  flex: 0 0 auto;
 }
 
 .auth-logo {
@@ -491,20 +786,21 @@ watch(
 
 .auth-tabs {
   display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 8px;
-  border-radius: 20px;
+  grid-template-columns: repeat(2, minmax(96px, 120px));
+  gap: 6px;
+  padding: 6px;
+  margin: 0 auto;
+  border-radius: 18px;
   background: #f3f4f7;
 }
 
 .auth-tab {
-  min-height: 50px;
+  min-height: var(--auth-tab-height);
   border: none;
-  border-radius: 16px;
+  border-radius: 14px;
   background: transparent;
   color: #516076;
-  font-size: 16px;
+  font-size: clamp(13px, 1.7vh, 15px);
   font-weight: 700;
   cursor: pointer;
 }
@@ -517,27 +813,32 @@ watch(
 
 .auth-form {
   display: grid;
-  gap: 18px;
+  gap: var(--auth-form-gap);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 4px;
+  align-content: start;
 }
 
 .auth-field {
   display: grid;
-  gap: 10px;
+  gap: var(--auth-field-gap);
 }
 
 .auth-field span {
   color: #46536b;
-  font-size: 15px;
+  font-size: var(--auth-label-size);
   font-weight: 700;
 }
 
 .auth-field input {
-  min-height: 58px;
-  border-radius: 22px;
+  min-height: var(--auth-input-height);
+  border-radius: var(--auth-input-radius);
   border: 1px solid #d4dcec;
   background: rgba(255, 255, 255, 0.9);
-  padding: 0 22px;
-  font-size: 15px;
+  padding: 0 clamp(16px, 1.6vw, 22px);
+  font-size: var(--auth-input-font-size);
   color: #1d2536;
   outline: none;
   transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
@@ -552,16 +853,16 @@ watch(
 .auth-hint {
   margin: 0;
   color: #52617b;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--auth-help-size);
+  line-height: 1.42;
 }
 
 .auth-feedback {
   margin: -4px 0 0;
-  padding: 12px 14px;
+  padding: var(--auth-feedback-padding-y) var(--auth-feedback-padding-x);
   border-radius: 16px;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--auth-help-size);
+  line-height: 1.42;
 }
 
 .auth-feedback.error {
@@ -575,11 +876,11 @@ watch(
 }
 
 .auth-submit {
-  min-height: 60px;
+  min-height: var(--auth-submit-height);
   border: none;
-  border-radius: 22px;
+  border-radius: clamp(16px, 2vh, 22px);
   color: #ffffff;
-  font-size: 18px;
+  font-size: var(--auth-submit-font-size);
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 20px 28px rgba(22, 34, 61, 0.12);
@@ -600,15 +901,23 @@ watch(
 
 @media (max-width: 1180px) {
   .auth-shell {
+    height: auto;
     grid-template-columns: 1fr;
+    overflow: visible;
   }
 
   .auth-stage {
-    min-height: 420px;
+    height: 420px;
   }
 
   .auth-panel {
+    height: auto;
     min-height: auto;
+    overflow: visible;
+  }
+
+  .auth-form {
+    overflow: visible;
   }
 }
 
@@ -622,10 +931,11 @@ watch(
   .auth-panel {
     border-radius: 26px;
     min-height: auto;
+    height: auto;
   }
 
   .auth-stage {
-    min-height: 320px;
+    height: 320px;
   }
 
   .auth-brand {
@@ -642,9 +952,11 @@ watch(
     padding: 24px 18px;
   }
 
-  .auth-figure {
-    transform: scale(0.74);
-    transform-origin: bottom left;
+  .auth-stage-characters {
+    transform:
+      translate3d(var(--stage-shift-x, 0px), var(--stage-shift-y, 58px), 0)
+      scale(0.74);
+    transform-origin: center bottom;
   }
 
   .auth-figure-purple {

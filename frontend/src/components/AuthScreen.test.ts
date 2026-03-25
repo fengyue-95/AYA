@@ -1,5 +1,5 @@
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import AuthScreen from "./AuthScreen.vue";
 
@@ -29,5 +29,49 @@ describe("AuthScreen", () => {
       password: "Secret123!",
       invite_code: "AYA-001",
     });
+  });
+
+  it("looks away while the password field is focused", async () => {
+    const requestAnimationFrameSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback: FrameRequestCallback) => {
+        callback(16);
+        return 1;
+      });
+
+    const wrapper = mount(AuthScreen, {
+      attachTo: document.body,
+      props: {
+        activeTab: "login",
+        busy: false,
+        errorMessage: "",
+        successMessage: "",
+        prefilledMobile: "",
+      },
+    });
+
+    const passwordInput = wrapper.get('input[name="login-password"]');
+    Object.defineProperty(passwordInput.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 980,
+        y: 420,
+        width: 360,
+        height: 56,
+        top: 420,
+        left: 980,
+        right: 1340,
+        bottom: 476,
+      }),
+    });
+
+    await passwordInput.trigger("focus");
+
+    const style = wrapper.get(".auth-figure-indigo").attributes("style");
+    expect(style).toContain("--pupil-x:");
+    expect(style).toContain("--pupil-x: -");
+
+    wrapper.unmount();
+    requestAnimationFrameSpy.mockRestore();
   });
 });
