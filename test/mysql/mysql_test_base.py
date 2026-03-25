@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from service.storage.mysql_dao.db import Base
-from service.storage.mysql_dao import agent_domains_dao, prompt_templates_dao  # noqa: F401
+from service.storage.mysql_dao import agent_domains_dao, auth_dao, prompt_templates_dao  # noqa: F401
 
 load_dotenv()
 

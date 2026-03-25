@@ -129,6 +129,7 @@ def init_db() -> None:
     # Import models so they are registered on the Base metadata.
     from service.storage.mysql_dao import (  # noqa: F401
         agent_domains_dao,
+        auth_dao,
         chat_dao,
         prompt_templates_dao,
     )
