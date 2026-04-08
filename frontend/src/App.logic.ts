@@ -3947,13 +3947,13 @@ const sendChatByWs = async (
     if (configuredBackend) {
       const base = new URL(configuredBackend, window.location.origin);
       base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-      base.pathname = "/api/ws/manus-run";
+      base.pathname = "/api/ws/core-run";
       base.search = "";
       base.hash = "";
       return base.toString();
     }
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    return `${protocol}://${window.location.host}/api/ws/manus-run`;
+    return `${protocol}://${window.location.host}/api/ws/core-run`;
   })();
   const maxReconnect = 4;
   const maxSessionBusyRetries = 6;

@@ -3,7 +3,7 @@
 This document explains how to seed the domain knowledge dataset into Qdrant.
 
 ## Data
-- File: /Users/fengyue/PycharmProjects/AYA/data/domain_docs.jsonl
+- File: /Users/fengyue/PycharmProjects/AYA/backend/scripts/domain_docs.jsonl
 - Format: JSON Lines, each record contains `domain_id`, `title`, `text`, `source`.
 
 ## Env
@@ -19,7 +19,7 @@ Embedding provider (Ollama only):
 
 ## Run
 ```bash
-python /Users/fengyue/PycharmProjects/AYA/scripts/seed_domain_knowledge.py
+python /Users/fengyue/PycharmProjects/AYA/backend/scripts/seed_domain_knowledge.py
 ```
 
 Options:
