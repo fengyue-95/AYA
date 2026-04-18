@@ -7,8 +7,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.task_steps.query_service import _build_plan_payload
-from service.task_steps.sync_service import _normalize_steps
+from backend.service.task_steps.query_service import _build_plan_payload
+from backend.service.task_steps.sync_service import _normalize_steps
 
 
 def test_normalize_steps_keeps_calls_and_errors() -> None:

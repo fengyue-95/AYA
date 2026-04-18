@@ -10,17 +10,17 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
-from api.auth_deps import get_current_user_from_request
-from api.entity.chat_message import ChatAttachment
-from service.storage.mysql_chat_service import (
+from backend.api.auth_deps import get_current_user_from_request
+from backend.api.entity.chat_message import ChatAttachment
+from backend.service.storage.mysql_chat_service import (
     count_user_sessions,
     get_session_by_id,
     list_chat_messages_by_session,
     list_user_sessions,
     soft_delete_session,
 )
-from service.storage.mysql_dao.db import dispose_engine
-from service.task_steps import get_latest_task_plan_by_session, get_task_plan_by_session_task
+from backend.service.storage.mysql_dao.db import dispose_engine
+from backend.service.task_steps import get_latest_task_plan_by_session, get_task_plan_by_session_task
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

@@ -17,9 +17,9 @@ from langchain.agents import create_agent as lc_create_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
 
-from service.common.langfuse_integration import get_langchain_callback
+from backend.service.common.langfuse_integration import get_langchain_callback
 
-from llm.legacy.openai_json_guard import (
+from backend.llm.legacy.openai_json_guard import (
     build_pydantic_parser,
     build_retry_input,
     parse_json,

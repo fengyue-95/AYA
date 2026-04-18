@@ -7,7 +7,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.storage.mysql_dao.auth_dao import InviteCodeUsagesDAO, InviteCodesDAO, UsersDAO
+from backend.service.storage.mysql_dao.auth_dao import InviteCodeUsagesDAO, InviteCodesDAO, UsersDAO
 from test.mysql.mysql_test_base import MySQLDaoTestCase
 
 

@@ -21,7 +21,7 @@ from typing import Optional, Sequence, Tuple
 
 import time
 
-from algorithm.semantic_pull_router import RouteType
+from backend.algorithm.semantic_pull_router import RouteType
 
 @dataclass(frozen=True)
 class SemanticState:

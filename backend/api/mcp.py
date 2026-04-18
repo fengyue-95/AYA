@@ -4,8 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from service.common.langchain_tool_loader import LangChainToolBundle, build_langchain_toolset
-from service.common.mcp_registry import load_mcp_registry
+from backend.service.common.langchain_tool_loader import LangChainToolBundle, build_langchain_toolset
+from backend.service.common.mcp_registry import load_mcp_registry
 
 router = APIRouter()
 

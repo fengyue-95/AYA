@@ -5,8 +5,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from core.needs_user_input import normalize_needs_user_input_payload
-from core.contracts import ExecutionResult
+from backend.core.needs_user_input import normalize_needs_user_input_payload
+from backend.core.contracts import ExecutionResult
 
 
 @dataclass(frozen=True)

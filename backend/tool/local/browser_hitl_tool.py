@@ -10,13 +10,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from service.common.session_file_store import resolve_session_scoped_path
-from service.common.tool_runtime_events import (
+from backend.service.common.session_file_store import resolve_session_scoped_path
+from backend.service.common.tool_runtime_events import (
     get_bound_run_id,
     get_bound_scope_run_id,
     get_bound_session_id,
 )
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 
 def _base_url() -> str:

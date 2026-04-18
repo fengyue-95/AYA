@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from service.common.session_file_store import (
+from backend.service.common.session_file_store import (
     build_session_file_download_url,
     normalize_relative_file_path,
     resolve_session_scoped_path,

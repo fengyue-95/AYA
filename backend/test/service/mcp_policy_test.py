@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from service.common.mcp_policy import MCPToolPolicy, evaluate_mcp_tool_policy
+from backend.service.common.mcp_policy import MCPToolPolicy, evaluate_mcp_tool_policy
 
 
 class MCPPolicyTest(unittest.TestCase):

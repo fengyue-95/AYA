@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from service.memory import (
+from backend.service.memory import (
     MemoryAddInput,
     MemoryConsolidateInput,
     MemorySearchInput,

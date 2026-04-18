@@ -11,8 +11,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.chat.frontend_polish import answer_summarizer
-from service.chat.frontend_polish import reassurance_greeting_builder as greeting_builder
+from backend.service.chat.frontend_polish import answer_summarizer
+from backend.service.chat.frontend_polish import reassurance_greeting_builder as greeting_builder
 
 
 class FrontendAnswerSummarizerTest(unittest.TestCase):

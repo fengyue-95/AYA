@@ -13,16 +13,16 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from core.contracts import ExecutionResult
-from core.tool.hook.base import (
+from backend.core.contracts import ExecutionResult
+from backend.core.tool.hook.base import (
     PostprocessOutcome,
     PreprocessOutcome,
     ToolMethodHookContext,
     ToolMethodHookProcessor,
     build_tool_method_hook_error_result,
 )
-from core.tool.hook.browser_session_start_hook import BrowserSessionStartHookProcessor
-from core.tool.hook.maps_weather_hook import MapsWeatherHookProcessor
+from backend.core.tool.hook.browser_session_start_hook import BrowserSessionStartHookProcessor
+from backend.core.tool.hook.maps_weather_hook import MapsWeatherHookProcessor
 
 
 class DefaultToolMethodHookProcessor(ToolMethodHookProcessor):

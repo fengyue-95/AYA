@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from algorithm.query_rewrite_keyword import rewrite_with_keyword
+from backend.algorithm.query_rewrite_keyword import rewrite_with_keyword
 
 
 class QueryRewriteKeywordTest(unittest.TestCase):

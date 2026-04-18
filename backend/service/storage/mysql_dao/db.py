@@ -127,7 +127,7 @@ def session_scope() -> Iterator[Session]:
 def init_db() -> None:
     """Initialize tables using SQLAlchemy metadata."""
     # Import models so they are registered on the Base metadata.
-    from service.storage.mysql_dao import (  # noqa: F401
+    from backend.service.storage.mysql_dao import (  # noqa: F401
         agent_domains_dao,
         auth_dao,
         chat_dao,

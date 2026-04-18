@@ -5,7 +5,7 @@ import logging
 from functools import lru_cache
 from urllib.parse import quote_plus
 
-from service.task_steps.settings import TaskStepMongoSettings, load_task_step_mongo_settings
+from backend.service.task_steps.settings import TaskStepMongoSettings, load_task_step_mongo_settings
 
 logger = logging.getLogger(__name__)
 

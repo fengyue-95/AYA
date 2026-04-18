@@ -24,16 +24,16 @@ from pydantic import Field, create_model
 
 from langchain_core.tools import StructuredTool
 
-from service.common.mcp_async_pool import get_mcp_tool_pool
-from service.common.mcp_policy import MCPToolPolicy
-from service.common.tool_loader import (
+from backend.service.common.mcp_async_pool import get_mcp_tool_pool
+from backend.service.common.mcp_policy import MCPToolPolicy
+from backend.service.common.tool_loader import (
     MCPServerConfig,
     ToolSpec,
     build_mcp_tool_spec,
     load_local_tool_registry,
     load_mcp_registry,
 )
-from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
+from backend.service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
 logger = logging.getLogger(__name__)
 

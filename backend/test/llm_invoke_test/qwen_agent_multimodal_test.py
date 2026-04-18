@@ -9,7 +9,7 @@ import base64
 
 from dotenv import load_dotenv
 
-from llm.qwen_agent import QwenOmniAgent
+from backend.llm.qwen_agent import QwenOmniAgent
 
 
 def _tiny_png_base64() -> str:

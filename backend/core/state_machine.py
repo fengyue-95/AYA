@@ -18,7 +18,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from api.entity.manus_event_schema import (
+from backend.api.entity.manus_event_schema import (
     AssistantFinalEvent,
     CanonicalEvent,
     CanonicalEventType,

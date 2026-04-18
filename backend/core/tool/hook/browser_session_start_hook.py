@@ -5,7 +5,7 @@ import html
 import re
 from typing import Any
 
-from core.tool.hook.base import (
+from backend.core.tool.hook.base import (
     PostprocessOutcome,
     PreprocessOutcome,
     ToolMethodHookContext,

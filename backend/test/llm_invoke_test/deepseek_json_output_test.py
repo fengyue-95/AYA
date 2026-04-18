@@ -3,8 +3,8 @@ from __future__ import annotations
 # 测试用例：验证 DeepSeek JSON 输出格式 + 自定义提问 + Schema 校验
 from pydantic import BaseModel, Field
 
-from llm.legacy.deepseek_agent import DeepSeekAgent
-from llm.legacy.deepseek_json_guard import build_pydantic_parser
+from backend.llm.legacy.deepseek_agent import DeepSeekAgent
+from backend.llm.legacy.deepseek_json_guard import build_pydantic_parser
 
 
 class AnswerSchema(BaseModel):

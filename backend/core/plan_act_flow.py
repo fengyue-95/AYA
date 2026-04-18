@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from threading import Event
 
-from core.contracts import CycleState
-from core.cycle import CycleEventSink, run_cycle
-from core.executor import StepRunner
-from core.runtime import OrchestrationConfig
+from backend.core.contracts import CycleState
+from backend.core.cycle import CycleEventSink, run_cycle
+from backend.core.executor import StepRunner
+from backend.core.runtime import OrchestrationConfig
 
 
 def run_manus_cycle(

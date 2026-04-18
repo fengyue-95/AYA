@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from service.chat import rag_pipeline
+from backend.service.chat import rag_pipeline
 
 
 class RagPipelineTest(unittest.TestCase):

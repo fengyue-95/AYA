@@ -7,9 +7,9 @@ from unittest.mock import patch
 import anyio
 from langchain_core.tools import StructuredTool
 
-from service.common.mcp_async_pool import MCPToolPool
-from service.common.mcp_policy import MCPToolPolicy
-from service.common.tool_runtime_events import bind_tool_event_context
+from backend.service.common.mcp_async_pool import MCPToolPool
+from backend.service.common.mcp_policy import MCPToolPolicy
+from backend.service.common.tool_runtime_events import bind_tool_event_context
 
 
 class FakeTool:

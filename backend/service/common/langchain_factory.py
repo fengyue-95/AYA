@@ -27,7 +27,7 @@ except Exception:
 from langchain_openai import ChatOpenAI
 from langchain_community.embeddings import OllamaEmbeddings
 
-from service.common.langfuse_integration import get_langchain_callback
+from backend.service.common.langfuse_integration import get_langchain_callback
 
 
 def build_default_chat_llm(

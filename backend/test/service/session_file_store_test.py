@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.common.session_file_store import (
+from backend.service.common.session_file_store import (
     build_chat_attachment_relative_path,
     resolve_session_scoped_path,
     sanitize_session_id,

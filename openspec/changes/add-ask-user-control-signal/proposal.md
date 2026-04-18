@@ -22,8 +22,8 @@
   - `manus/tool/hook/base.py`
   - `service/common/tool_loader.py`
   - `service/common/langchain_tool_loader.py`
-  - `api/manus_ws.py`
+  - `api/core_ws.py`
   - `service/chat/chat.py`
   - `service/chat/turn_goal.py`
   - `test/manus/*`
-  - `test/api/manus_ws_test.py`
+  - `test/api/core_ws_test.py`

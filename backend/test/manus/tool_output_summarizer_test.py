@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core.tool_output_summarizer as summarizer_module
-from core.tool_output_summarizer import ToolOutputSummarizer, load_tool_summary_rules
+from backend.core.tool_output_summarizer import ToolOutputSummarizer, load_tool_summary_rules
 
 
 def test_load_rules_from_env_pairs(monkeypatch) -> None:

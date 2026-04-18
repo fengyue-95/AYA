@@ -14,8 +14,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.chat import llm_generation
-from service.chat.llm_generation import generate_answer_with_tools, generate_multimodal_answer
+from backend.service.chat import llm_generation
+from backend.service.chat.llm_generation import generate_answer_with_tools, generate_multimodal_answer
 
 
 class FakeBoundToolModel:

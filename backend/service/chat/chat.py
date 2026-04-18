@@ -11,45 +11,45 @@ from threading import Event, Lock
 from typing import Any, Callable, Sequence
 from uuid import uuid4
 
-from core.contracts import CycleStatus
-from core.cycle import build_cycle_plan_payload
-from core.llm_client import build_chat_step_runner
-from core.plan_act_flow import run_manus_cycle
-from core.runtime import OrchestrationConfig
-from api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
-from service.chat.attachments import (
+from backend.core.contracts import CycleStatus
+from backend.core.cycle import build_cycle_plan_payload
+from backend.core.llm_client import build_chat_step_runner
+from backend.core.plan_act_flow import run_manus_cycle
+from backend.core.runtime import OrchestrationConfig
+from backend.api.entity.chat_context import ChatContext, ChatHandleResult, DecisionMeta
+from backend.service.chat.attachments import (
     AttachmentTurnContext,
     build_attachment_turn_context,
     get_latest_user_message,
     normalize_chat_messages,
     summarize_message_attachments,
 )
-from service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
-from service.chat.llm_generation import (
+from backend.service.chat.handlers.chat_domain_router import MessageLike, resolve_domain_for_chat
+from backend.service.chat.llm_generation import (
     generate_answer,
     generate_answer_with_tools,
     generate_multimodal_answer,
     polish_answer_for_frontend,
 )
-from service.chat.rag_pipeline import (
+from backend.service.chat.rag_pipeline import (
     build_llm_rewriter_from_env,
     retrieve_rag_context,
 )
-from service.chat.turn_goal import merge_orchestration_goal
-from service.chat.turn_goal import TurnGoalResult
-from service.chat.turn_goal import TurnRuntimeContext
-from service.chat.store.runtime_state import (
+from backend.service.chat.turn_goal import merge_orchestration_goal
+from backend.service.chat.turn_goal import TurnGoalResult
+from backend.service.chat.turn_goal import TurnRuntimeContext
+from backend.service.chat.store.runtime_state import (
     SessionRuntimeState,
     apply_user_supplement_to_awaiting_slots,
 )
-from service.chat.store.ttl_config import (
+from backend.service.chat.store.ttl_config import (
     get_history_ttl_seconds,
     get_runtime_ttl_seconds,
 )
-from service.chat.store.slot_normalizer import dedupe_slot_names
-from service.common.embedding_provider import get_embedding
-from service.common.langchain_tool_loader import build_langchain_toolset, summarize_langchain_tools
-from service.storage.mysql_chat_service import (
+from backend.service.chat.store.slot_normalizer import dedupe_slot_names
+from backend.service.common.embedding_provider import get_embedding
+from backend.service.common.langchain_tool_loader import build_langchain_toolset, summarize_langchain_tools
+from backend.service.storage.mysql_chat_service import (
     create_chat_message,
     ensure_chat_session as ensure_chat_session_row,
     get_domain_by_id,
@@ -57,12 +57,12 @@ from service.storage.mysql_chat_service import (
     get_prompt_template_by_domain_version,
     insert_chat_run_task,
 )
-from service.storage.redis_session_service import (
+from backend.service.storage.redis_session_service import (
     append_history_message,
     load_runtime_state_with_retry,
     save_runtime_state_with_retry,
 )
-from service.storage.vector_service import upsert_user_memory_doc
+from backend.service.storage.vector_service import upsert_user_memory_doc
 
 logger = logging.getLogger(__name__)
 ManusEventSink = Callable[[str, dict], None]
@@ -893,29 +893,29 @@ def _handle_chat_impl(
     is_resume_run = bool(str(resume_from_task_id or "").strip())
     runtime_state = _load_session_runtime_state(session_id)
 
-    # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
-    (
-        domain_id,
-        current_vector,
-        s_inertia,
-        s_offset,
-        route_type,
-        reason,
-    ) = resolve_domain_for_chat(user_id, session_id, normalized_messages, domain=domain)
-    logger.info(
-        "domain resolved: domain_id=%s s_inertia=%s s_offset=%s route=%s",
-        domain_id,
-        s_inertia,
-        s_offset,
-        route_type,
-    )
+    # # 1) 语义拉力算法返回 domain_id / current_vector / s_inertia
+    # (
+    #     domain_id,
+    #     current_vector,
+    #     s_inertia,
+    #     s_offset,
+    #     route_type,
+    #     reason,
+    # ) = resolve_domain_for_chat(user_id, session_id, normalized_messages, domain=domain)
+    # logger.info(
+    #     "domain resolved: domain_id=%s s_inertia=%s s_offset=%s route=%s",
+    #     domain_id,
+    #     s_inertia,
+    #     s_offset,
+    #     route_type,
+    # )
 
     # 用户第一次 chat 时创建会话记录（若已存在则忽略）
     _ensure_chat_session(
         session_id=session_id,
         user_id=user_id,
         title=latest_user_content,
-        last_domain=domain_id,
+        last_domain="default",
     )
     if not is_resume_run:
         _persist_user_message_on_start(

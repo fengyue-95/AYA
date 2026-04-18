@@ -9,12 +9,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from service.common.session_file_store import (
+from backend.service.common.session_file_store import (
     build_session_file_download_url,
     resolve_session_scoped_path,
 )
-from service.common.tool_loader import ToolSpec
-from service.common.tool_runtime_events import (
+from backend.service.common.tool_loader import ToolSpec
+from backend.service.common.tool_runtime_events import (
     emit_generated_file,
     get_bound_run_id,
     get_bound_scope_run_id,

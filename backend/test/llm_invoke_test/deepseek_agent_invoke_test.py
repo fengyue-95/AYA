@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 # 测试用例：演示如何创建 DeepSeekAgent 并调用
-from llm.legacy.deepseek_agent import DeepSeekAgent
+from backend.llm.legacy.deepseek_agent import DeepSeekAgent
 
 
 def main() -> None:

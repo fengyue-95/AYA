@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from service.task_steps.repository import upsert_task_steps
+from backend.service.task_steps.repository import upsert_task_steps
 
 logger = logging.getLogger(__name__)
 

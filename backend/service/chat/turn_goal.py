@@ -7,8 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from service.common.langchain_factory import build_default_chat_llm
-from service.common.langfuse_integration import build_langchain_invoke_config
+from backend.service.common.langchain_factory import build_default_chat_llm
+from backend.service.common.langfuse_integration import build_langchain_invoke_config
 
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 _DATE_PATTERN = re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b")

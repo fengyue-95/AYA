@@ -8,13 +8,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.contracts import CycleState, CycleStatus, ExecutionResult, Plan, PlanStep, StepStatus
-from core.cycle import ManusCycle, build_cycle_plan_payload
-from core.executor import StepExecutor
-from core.planner import Planner
-from core.plan_act_flow import run_manus_cycle
-from core.runtime import OrchestrationConfig
-from core.tool_arg_resolver import RuntimeToolArgResolver
+from backend.core.contracts import CycleState, CycleStatus, ExecutionResult, Plan, PlanStep, StepStatus
+from backend.core.cycle import ManusCycle, build_cycle_plan_payload
+from backend.core.executor import StepExecutor
+from backend.core.planner import Planner
+from backend.core.plan_act_flow import run_manus_cycle
+from backend.core.runtime import OrchestrationConfig
+from backend.core.tool_arg_resolver import RuntimeToolArgResolver
 
 
 def test_mvp_cycle_completes_on_success() -> None:

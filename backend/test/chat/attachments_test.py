@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.chat.attachments import (
+from backend.service.chat.attachments import (
     build_attachment_turn_context,
     classify_chat_attachment,
     normalize_chat_messages,

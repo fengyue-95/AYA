@@ -31,16 +31,16 @@ from typing import Any
 
 from sqlalchemy import select
 
-from service.storage.mysql_dao.agent_domains_dao import AgentDomain, AgentDomainsDAO
-from service.storage.mysql_dao.chat_dao import (
+from backend.service.storage.mysql_dao.agent_domains_dao import AgentDomain, AgentDomainsDAO
+from backend.service.storage.mysql_dao.chat_dao import (
     ChatMessage,
     ChatMessagesDAO,
     ChatRunTasksDAO,
     ChatSession,
     ChatSessionsDAO,
 )
-from service.storage.mysql_dao.db import session_scope
-from service.storage.mysql_dao.prompt_templates_dao import PromptTemplate, PromptTemplatesDAO
+from backend.service.storage.mysql_dao.db import session_scope
+from backend.service.storage.mysql_dao.prompt_templates_dao import PromptTemplate, PromptTemplatesDAO
 
 
 def ensure_chat_session(

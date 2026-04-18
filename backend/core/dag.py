@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from core.contracts import PlanStep, StepStatus
+from backend.core.contracts import PlanStep, StepStatus
 
 
 def normalize_dependencies(steps: list[PlanStep]) -> None:

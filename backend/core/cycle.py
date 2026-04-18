@@ -12,7 +12,7 @@ import json
 from threading import Event
 from typing import Annotated, Any, Callable, TypedDict
 
-from core.contracts import (
+from backend.core.contracts import (
     Action,
     CycleState,
     CycleStatus,
@@ -23,11 +23,11 @@ from core.contracts import (
     StepCallRecord,
     StepStatus,
 )
-from core.dag import dag_cycle_error, normalize_dependencies, ready_steps
-from core.executor import StepExecutor, StepRunner
-from core.needs_user_input import normalize_needs_user_input_payload
-from core.planner import Planner
-from core.runtime import OrchestrationConfig
+from backend.core.dag import dag_cycle_error, normalize_dependencies, ready_steps
+from backend.core.executor import StepExecutor, StepRunner
+from backend.core.needs_user_input import normalize_needs_user_input_payload
+from backend.core.planner import Planner
+from backend.core.runtime import OrchestrationConfig
 
 try:
     from langgraph.graph import END, START, StateGraph

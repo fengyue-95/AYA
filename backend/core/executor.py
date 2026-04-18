@@ -12,9 +12,9 @@ import os
 import time
 from typing import Any, Callable
 
-from core.contracts import Action, CycleState, ExecutionResult, PlanStep
-from core.tool_arg_resolver import RuntimeToolArgResolver
-from service.common.tool_runtime_events import bind_tool_event_context
+from backend.core.contracts import Action, CycleState, ExecutionResult, PlanStep
+from backend.core.tool_arg_resolver import RuntimeToolArgResolver
+from backend.service.common.tool_runtime_events import bind_tool_event_context
 
 StepRunner = Callable[[Action, CycleState], ExecutionResult | str]
 ExecutionEventSink = Callable[[str, dict[str, Any]], None]

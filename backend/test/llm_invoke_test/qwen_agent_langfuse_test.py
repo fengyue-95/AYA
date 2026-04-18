@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from llm.qwen_agent import QwenOmniAgent
+from backend.llm.qwen_agent import QwenOmniAgent
 
 
 class _FakeOpenAIClient:

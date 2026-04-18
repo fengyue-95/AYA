@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import BigInteger, DateTime, Integer, String, func, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from service.storage.mysql_dao.db import Base
+from backend.service.storage.mysql_dao.db import Base
 
 
 class User(Base):

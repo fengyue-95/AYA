@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 
 def get_today_date(timezone: str = "Asia/Shanghai", date_format: str = "%Y-%m-%d") -> dict:

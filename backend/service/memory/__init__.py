@@ -1,7 +1,7 @@
 """记忆服务包入口（统一对外导出）。
 
 对业务方建议用法：
-1) from service.memory import get_memory_service
+1) from backend.service.memory import get_memory_service
 2) memory = get_memory_service()
 3) 调用 memory.add/search/summary/forget/consolidate
 
@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from service.memory.memory_service import (
+from backend.service.memory.memory_service import (
     MemoryAddInput,
     MemoryAddResult,
     MemoryConsolidateInput,

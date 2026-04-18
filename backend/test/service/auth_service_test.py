@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.auth import service as auth_service
+from backend.service.auth import service as auth_service
 from scripts.generate_invite_codes import build_invite_rows
 
 

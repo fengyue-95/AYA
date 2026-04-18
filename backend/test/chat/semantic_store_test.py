@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from service.chat.store import semantic_store
+from backend.service.chat.store import semantic_store
 
 
 class SemanticStoreTest(unittest.TestCase):

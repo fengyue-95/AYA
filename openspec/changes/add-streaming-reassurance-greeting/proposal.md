@@ -10,4 +10,4 @@
 
 ## Impact
 - Affected specs: `assistant-streaming-feedback`
-- Affected code: `api/manus_ws.py`, `service/chat/llm_generation.py`, `frontend/src/App.logic.ts`, `test/api/manus_ws_test.py`, `test/chat/frontend_polish_test.py`
+- Affected code: `api/core_ws.py`, `service/chat/llm_generation.py`, `frontend/src/App.logic.ts`, `test/api/core_ws_test.py`, `test/chat/frontend_polish_test.py`

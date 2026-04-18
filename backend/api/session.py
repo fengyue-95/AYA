@@ -6,7 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from api.auth_deps import get_current_user_from_request
+from backend.api.auth_deps import get_current_user_from_request
 
 router = APIRouter()
 

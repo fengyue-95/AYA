@@ -11,9 +11,9 @@ import os
 import re
 from typing import Any, Callable, Sequence
 
-from core.contracts import Plan, PlanStep, StepStatus
-from core.dag import build_linear_dependencies, dag_cycle_error, normalize_dependencies
-from service.common.langchain_tool_loader import summarize_langchain_tools
+from backend.core.contracts import Plan, PlanStep, StepStatus
+from backend.core.dag import build_linear_dependencies, dag_cycle_error, normalize_dependencies
+from backend.service.common.langchain_tool_loader import summarize_langchain_tools
 
 _SPLIT_PATTERN = re.compile(r"(?:\n+|[。；;]|然后|并且|接着|最后)")
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
@@ -187,7 +187,7 @@ class Planner:
 
         )
         try:
-            from service.chat.llm_generation import generate_answer_with_tools
+            from backend.service.chat.llm_generation import generate_answer_with_tools
 
             content = generate_answer_with_tools(
                 system_prompt="You are the task planner. Don't actually call the tool, just output strict JSON。",

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from service.storage.mongo_task_step_service import upsert_task_step_rows
+from backend.service.storage.mongo_task_step_service import upsert_task_step_rows
 
 logger = logging.getLogger(__name__)
 

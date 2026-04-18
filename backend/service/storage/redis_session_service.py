@@ -32,9 +32,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from service.chat.store import memory_store, semantic_store
-from service.chat.store.runtime_state import SessionRuntimeState, load_runtime_state, save_runtime_state
-from service.common.redis_pool import get_redis_clients, reset_redis_clients
+from backend.service.chat.store import memory_store, semantic_store
+from backend.service.chat.store.runtime_state import SessionRuntimeState, load_runtime_state, save_runtime_state
+from backend.service.common.redis_pool import get_redis_clients, reset_redis_clients
 
 logger = logging.getLogger(__name__)
 

@@ -7,8 +7,8 @@ from __future__ import annotations
 import logging
 from typing import List
 
-from service.common.langchain_factory import build_embeddings_from_env
-from service.common.langfuse_integration import log_embedding_call
+from backend.service.common.langchain_factory import build_embeddings_from_env
+from backend.service.common.langfuse_integration import log_embedding_call
 
 logger = logging.getLogger(__name__)
 

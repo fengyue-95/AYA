@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from service.common import vector_search
+from backend.service.common import vector_search
 
 
 class VectorSearchFilterTest(unittest.TestCase):

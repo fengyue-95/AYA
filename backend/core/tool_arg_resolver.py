@@ -13,8 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from core.contracts import CycleState, PlanStep, StepStatus
-from service.common.langchain_factory import build_default_chat_llm
+from backend.core.contracts import CycleState, PlanStep, StepStatus
+from backend.service.common.langchain_factory import build_default_chat_llm
 
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 _PLACEHOLDER_HINTS = ("上一步", "前一步", "步骤", "结果", "待补充", "placeholder")

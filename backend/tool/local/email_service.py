@@ -5,7 +5,7 @@ from email.utils import getaddresses
 from pathlib import Path
 from typing import Iterable, Optional
 
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 try:
     from mcp.server.fastmcp import FastMCP

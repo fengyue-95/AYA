@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from service.common.mcp_registry import (
+from backend.service.common.mcp_registry import (
     MCPServerConfig,
     MCPToolConfig,
     load_mcp_registry,

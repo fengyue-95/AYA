@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from service.common.tool_runtime_events import bind_tool_event_context
+from backend.service.common.tool_runtime_events import bind_tool_event_context
 from tool.local import ppt_tool
 
 

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from service.common.tool_loader import (
+from backend.service.common.tool_loader import (
     MCPToolConfig,
     build_toolset,
     load_local_tool_registry,
@@ -59,7 +59,7 @@ class ToolLoaderTest(unittest.TestCase):
             good.write_text(
                 "\n".join(
                     [
-                        "from service.common.tool_loader import ToolSpec",
+                        "from backend.service.common.tool_loader import ToolSpec",
                         "def echo(text: str):",
                         "    return {'text': text}",
                         "TOOL_SPECS = [ToolSpec(",

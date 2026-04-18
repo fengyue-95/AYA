@@ -7,12 +7,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.contracts import CycleStatus, ExecutionResult
-from core.cycle import ManusCycle
-from core.executor import StepExecutor
-from core.planner import Planner
-from core.plan_act_flow import run_manus_cycle
-from core.runtime import OrchestrationConfig
+from backend.core.contracts import CycleStatus, ExecutionResult
+from backend.core.cycle import ManusCycle
+from backend.core.executor import StepExecutor
+from backend.core.planner import Planner
+from backend.core.plan_act_flow import run_manus_cycle
+from backend.core.runtime import OrchestrationConfig
 
 
 def test_planner_parses_depends_on_from_payload() -> None:

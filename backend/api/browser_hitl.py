@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from service.browser_hitl import manager
+from backend.service.browser_hitl import manager
 
 router = APIRouter(prefix="/browser-hitl", tags=["browser-hitl"])
 

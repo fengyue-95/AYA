@@ -1,8 +1,8 @@
 """Storage service wrappers for auth data."""
 from __future__ import annotations
 
-from service.storage.mysql_dao.auth_dao import InviteCode, InviteCodeUsagesDAO, InviteCodesDAO, User, UsersDAO
-from service.storage.mysql_dao.db import session_scope
+from backend.service.storage.mysql_dao.auth_dao import InviteCode, InviteCodeUsagesDAO, InviteCodesDAO, User, UsersDAO
+from backend.service.storage.mysql_dao.db import session_scope
 
 
 def get_user_by_id(user_id: int) -> User | None:

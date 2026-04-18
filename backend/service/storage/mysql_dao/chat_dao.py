@@ -9,7 +9,7 @@ from sqlalchemy import BigInteger, DateTime, Index, Integer, JSON, String, Text,
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from service.storage.mysql_dao.db import Base
+from backend.service.storage.mysql_dao.db import Base
 
 
 class ChatSession(Base):

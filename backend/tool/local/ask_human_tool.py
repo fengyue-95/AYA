@@ -1,7 +1,7 @@
 """Local tool for asking human for help."""
 from __future__ import annotations
 
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 
 def ask_human(inquire: str) -> dict:

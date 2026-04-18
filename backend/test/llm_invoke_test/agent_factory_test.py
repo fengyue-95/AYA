@@ -9,7 +9,7 @@ import os
 
 from dotenv import load_dotenv
 
-from llm.legacy.agent_factory import AgentFactory
+from backend.llm.legacy.agent_factory import AgentFactory
 
 
 def main() -> None:

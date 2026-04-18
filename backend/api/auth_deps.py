@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
 
-from service.auth.service import get_authenticated_user
-from service.auth.session_cookie import get_auth_cookie_name, parse_auth_cookie_value
+from backend.service.auth.service import get_authenticated_user
+from backend.service.auth.session_cookie import get_auth_cookie_name, parse_auth_cookie_value
 
 
 def _resolve_user_id_from_cookie_value(value: str | None) -> int:

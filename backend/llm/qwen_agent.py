@@ -19,7 +19,7 @@ import mimetypes
 from pathlib import Path
 
 from dotenv import load_dotenv
-from service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
+from backend.service.common.langfuse_integration import build_langfuse_kwargs, get_openai_client_class
 
 load_dotenv()
 

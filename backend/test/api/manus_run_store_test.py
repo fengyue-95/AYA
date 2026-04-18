@@ -7,8 +7,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.storage import redis_run_event_service as run_store
-from service.storage import redis_run_event_service as run_store_impl
+from backend.service.storage import redis_run_event_service as run_store
+from backend.service.storage import redis_run_event_service as run_store_impl
 
 
 class _FakeRedis:

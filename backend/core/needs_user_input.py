@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from service.chat.store.slot_normalizer import canonicalize_slot_name
+from backend.service.chat.store.slot_normalizer import canonicalize_slot_name
 
 
 ASK_USER_TOOL_NAME = "ask-user"

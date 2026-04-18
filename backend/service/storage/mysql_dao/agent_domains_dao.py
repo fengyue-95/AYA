@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from service.storage.mysql_dao.db import Base
+from backend.service.storage.mysql_dao.db import Base
 
 
 class AgentDomain(Base):

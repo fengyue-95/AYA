@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.storage.mysql_dao.auth_dao import InviteCodesDAO
-from service.storage.mysql_dao.db import session_scope
+from backend.service.storage.mysql_dao.auth_dao import InviteCodesDAO
+from backend.service.storage.mysql_dao.db import session_scope
 
 ALPHABET = string.ascii_uppercase + string.digits
 

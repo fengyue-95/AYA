@@ -10,8 +10,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.contracts import Action, CycleState, Plan, PlanStep, StepDecision, StepStatus
-from core.llm_client import _StepDecisionAttempt, _decide_step, build_chat_step_runner
+from backend.core.contracts import Action, CycleState, Plan, PlanStep, StepDecision, StepStatus
+from backend.core.llm_client import _StepDecisionAttempt, _decide_step, build_chat_step_runner
 
 
 def _build_state() -> CycleState:

@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.runtime import OrchestrationConfig
+from backend.core.runtime import OrchestrationConfig
 
 
 def _set_required_env(monkeypatch, *, rounds: str = "10") -> None:

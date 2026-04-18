@@ -18,7 +18,7 @@ def sync_task_steps_from_run_state(
     fallback_seq: int = 0,
 ) -> int:
     """懒加载转发：运行态 -> Mongo 任务步骤快照。"""
-    from service.task_steps.sync_service import sync_task_steps_from_run_state as _impl
+    from backend.service.task_steps.sync_service import sync_task_steps_from_run_state as _impl
 
     return _impl(
         run_state,
@@ -30,14 +30,14 @@ def sync_task_steps_from_run_state(
 
 def get_latest_task_plan_by_session(session_id: str) -> dict[str, Any] | None:
     """懒加载转发：按 session 读取最新任务快照。"""
-    from service.task_steps.query_service import get_latest_task_plan_by_session as _impl
+    from backend.service.task_steps.query_service import get_latest_task_plan_by_session as _impl
 
     return _impl(session_id)
 
 
 def get_task_plan_by_session_task(session_id: str, task_id: str) -> dict[str, Any] | None:
     """懒加载转发：按 session + task 读取任务快照。"""
-    from service.task_steps.query_service import get_task_plan_by_session_task as _impl
+    from backend.service.task_steps.query_service import get_task_plan_by_session_task as _impl
 
     return _impl(session_id, task_id)
 

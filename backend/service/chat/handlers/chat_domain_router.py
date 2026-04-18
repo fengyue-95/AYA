@@ -11,27 +11,27 @@ from typing import Protocol, Sequence
 
 from dotenv import load_dotenv
 
-from algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter
+from backend.algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from service.common.input_normalizer import SmartInputNormalizer
-from service.common.langchain_factory import build_chat_llm
-from service.common.langfuse_integration import build_langchain_invoke_config
-from service.common.embedding_provider import get_embedding
-from service.chat.store.semantic_store import SemanticState
-from service.chat.store.ttl_config import (
+from backend.service.common.input_normalizer import SmartInputNormalizer
+from backend.service.common.langchain_factory import build_chat_llm
+from backend.service.common.langfuse_integration import build_langchain_invoke_config
+from backend.service.common.embedding_provider import get_embedding
+from backend.service.chat.store.semantic_store import SemanticState
+from backend.service.chat.store.ttl_config import (
     get_history_ttl_seconds,
     get_state_ttl_seconds,
 )
-from service.storage.mysql_chat_service import get_domain_by_id, list_active_domains
-from service.storage.redis_session_service import (
+from backend.service.storage.mysql_chat_service import get_domain_by_id, list_active_domains
+from backend.service.storage.redis_session_service import (
     append_history_message,
     load_global_cache_hash,
     load_semantic_state_with_retry,
     save_semantic_state_with_retry,
     set_global_cache_hash,
 )
-from service.storage.vector_service import search_global_domain_match
+from backend.service.storage.vector_service import search_global_domain_match
 
 class MessageLike(Protocol):
     role: str
@@ -114,13 +114,13 @@ def resolve_domain_for_chat(
             raise RuntimeError("embedding 为空")
     except Exception as exc:
         logger.warning("Embedding 服务不可用，使用 hashing 向量兜底: %s", exc)
-        raw_dim = str(os.getenv("VECTOR_SEARCH_DIM", "768")).strip()
+        raw_dim = str(os.getenv("VECTOR_SEARCH_DIM", "1024")).strip()
         try:
             embedding_dim = int(raw_dim)
         except Exception:
-            embedding_dim = 768
+            embedding_dim = 1024
         if embedding_dim <= 0:
-            embedding_dim = 768
+            embedding_dim = 1024
         current_vector = _hash_embedding(normalized, dim=embedding_dim)
 
     # 5) 全局缓存强命中（Redis）与向量库 Top1（Qdrant）

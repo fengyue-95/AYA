@@ -9,8 +9,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from api.entity.manus_event_schema import RunStatus, StepStatus, TurnMode
-from core.state_machine import reduce_raw_event
+from backend.api.entity.manus_event_schema import RunStatus, StepStatus, TurnMode
+from backend.core.state_machine import reduce_raw_event
 
 
 def _event(

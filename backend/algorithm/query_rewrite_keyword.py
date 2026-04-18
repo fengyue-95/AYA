@@ -1,7 +1,7 @@
 """关键词拼接的查询重写策略（零成本、最快）。"""
 from __future__ import annotations
 
-from algorithm.query_rewrite_common import RewriteResult, _normalize_text
+from backend.algorithm.query_rewrite_common import RewriteResult, _normalize_text
 
 
 def rewrite_with_keyword(norm_input: str, domain_hint: str) -> RewriteResult:

@@ -13,19 +13,19 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
-from api.auth_deps import require_current_user_from_websocket
-from api.entity.chat_message import ChatMessage
-from api.entity.manus_event_schema import RunState, RunStatus
-from service.storage.redis_run_event_service import (
+from backend.api.auth_deps import require_current_user_from_websocket
+from backend.api.entity.chat_message import ChatMessage
+from backend.api.entity.manus_event_schema import RunState, RunStatus
+from backend.service.storage.redis_run_event_service import (
     load_run_events_after,
     load_run_meta,
     persist_run_event,
     persist_run_init,
 )
-from core.state_machine import reduce_raw_event
-from service.chat.chat import SessionBusyError, handle_chat
-from service.chat.llm_generation import build_reassurance_greeting_for_frontend
-from service.task_steps import (
+from backend.core.state_machine import reduce_raw_event
+from backend.service.chat.chat import SessionBusyError, handle_chat
+from backend.service.chat.llm_generation import build_reassurance_greeting_for_frontend
+from backend.service.task_steps import (
     get_task_plan_by_session_task,
     sync_task_steps_from_run_state,
 )
@@ -470,7 +470,7 @@ def _build_canonical_event(
         "turn_id": record.turn_id,
         "seq": int(next_seq),
         "ts": ts,
-        "source": "api.manus_ws",
+        "source": "api.core_ws",
         "payload": canonical_payload,
         "raw_event": {
             "type": event_type,

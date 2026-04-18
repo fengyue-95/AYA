@@ -7,7 +7,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.chat.store.runtime_state import SessionRuntimeState, apply_user_supplement_to_awaiting_slots
+from backend.service.chat.store.runtime_state import SessionRuntimeState, apply_user_supplement_to_awaiting_slots
 
 
 def test_apply_user_supplement_matches_only_target_slot() -> None:

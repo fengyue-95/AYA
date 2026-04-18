@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from service.common.langchain_tool_loader import (
+from backend.service.common.langchain_tool_loader import (
     _tool_spec_to_structured_tool,
     build_langchain_toolset,
     build_mcp_server_config,
@@ -16,9 +16,9 @@ from service.common.langchain_tool_loader import (
     reset_langchain_tool_caches,
     summarize_langchain_tool,
 )
-from service.common.tool_loader import ToolSpec
-from service.common.tool_runtime_events import bind_tool_event_context
-from service.common.tool_loader import reset_tool_caches
+from backend.service.common.tool_loader import ToolSpec
+from backend.service.common.tool_runtime_events import bind_tool_event_context
+from backend.service.common.tool_loader import reset_tool_caches
 
 
 class LangChainToolLoaderTest(unittest.TestCase):

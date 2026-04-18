@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter, VectorMatch
+from backend.algorithm.semantic_pull_router import RouterConfig, SemanticPullRouter, VectorMatch
 
 
 class SemanticPullRouterTest(unittest.TestCase):

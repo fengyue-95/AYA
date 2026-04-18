@@ -9,7 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import service.chat.turn_goal as turn_goal_module
-from service.chat.turn_goal import TurnRuntimeContext, merge_orchestration_goal
+from backend.service.chat.turn_goal import TurnRuntimeContext, merge_orchestration_goal
 
 
 def test_merge_goal_forced_new_intent_skips_supplement() -> None:

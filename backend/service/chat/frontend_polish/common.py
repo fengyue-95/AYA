@@ -13,8 +13,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage
 
-from service.common.langchain_factory import build_chat_llm
-from service.common.langfuse_integration import (
+from backend.service.common.langchain_factory import build_chat_llm
+from backend.service.common.langfuse_integration import (
     build_langchain_invoke_config,
     get_langchain_callback,
 )

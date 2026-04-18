@@ -26,7 +26,7 @@
   - `frontend/src/App.template.html`
   - `frontend/src/App.logic.ts`
   - `api/chat.py`
-  - `api/manus_ws.py`
+  - `api/core_ws.py`
   - `api/files.py`
   - `api/message.py`
   - `service/chat/chat.py`

@@ -4,10 +4,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from api.auth_deps import get_current_user_from_request
-from api.entity.chat_context import ChatContext
-from api.entity.chat_message import ChatMessage
-from service.chat.chat import SessionBusyError, handle_chat
+from backend.api.auth_deps import get_current_user_from_request
+from backend.api.entity.chat_context import ChatContext
+from backend.api.entity.chat_message import ChatMessage
+from backend.service.chat.chat import SessionBusyError, handle_chat
 
 router = APIRouter()
 

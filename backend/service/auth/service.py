@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from service.auth.passwords import hash_password, verify_password
-from service.storage.mysql_auth_service import (
+from backend.service.auth.passwords import hash_password, verify_password
+from backend.service.storage.mysql_auth_service import (
     get_invite_code_by_code,
     get_user_by_email,
     get_user_by_id,

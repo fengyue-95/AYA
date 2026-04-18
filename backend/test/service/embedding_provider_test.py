@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from service.common.embedding_provider import get_embedding
+from backend.service.common.embedding_provider import get_embedding
 
 
 class EmbeddingProviderTest(unittest.TestCase):

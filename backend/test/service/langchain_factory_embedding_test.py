@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from service.common.langchain_factory import (
+from backend.service.common.langchain_factory import (
     build_embeddings_from_env,
     reset_embeddings_cache,
 )

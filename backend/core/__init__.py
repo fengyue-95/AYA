@@ -8,9 +8,9 @@
 外部模块应优先从此处 import，避免直接依赖内部文件路径。
 """
 
-from core.contracts import CycleState, CycleStatus
-from core.plan_act_flow import run_manus_cycle
-from core.runtime import OrchestrationConfig
+from backend.core.contracts import CycleState, CycleStatus
+from backend.core.plan_act_flow import run_manus_cycle
+from backend.core.runtime import OrchestrationConfig
 
 __all__ = [
     "CycleState",

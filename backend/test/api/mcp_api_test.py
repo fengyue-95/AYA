@@ -8,7 +8,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api import mcp as mcp_api
-from service.common.langchain_tool_loader import LangChainToolBundle
+from backend.service.common.langchain_tool_loader import LangChainToolBundle
 
 
 def test_list_mcp_servers_returns_sorted_rows(monkeypatch) -> None:

@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from service.common.langchain_factory import build_default_chat_llm
-from service.common.langfuse_integration import build_langchain_invoke_config
+from backend.service.common.langchain_factory import build_default_chat_llm
+from backend.service.common.langfuse_integration import build_langchain_invoke_config
 
 
 def _env_bool(name: str, default: bool) -> bool:

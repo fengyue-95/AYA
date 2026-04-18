@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Callable, Iterable
 
-from algorithm.query_rewrite_common import (
+from backend.algorithm.query_rewrite_common import (
     RewriteResult,
     _build_history_snapshot,
     _call_rewriter,

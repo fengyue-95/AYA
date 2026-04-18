@@ -16,14 +16,14 @@ from typing import Any, Dict
 import anyio
 from langchain_core.tools import StructuredTool
 
-from service.common.async_portal import get_portal
-from service.common.langfuse_integration import log_tool_call
-from service.common.mcp_policy import (
+from backend.service.common.async_portal import get_portal
+from backend.service.common.langfuse_integration import log_tool_call
+from backend.service.common.mcp_policy import (
     MCPToolPolicy,
     PolicyDecision,
     evaluate_mcp_tool_policy,
 )
-from service.common.tool_runtime_events import emit_tool_request, emit_tool_response
+from backend.service.common.tool_runtime_events import emit_tool_request, emit_tool_response
 
 
 def _coerce_tool_result_text(result: Any) -> str:

@@ -7,7 +7,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.needs_user_input import normalize_needs_user_input_payload
+from backend.core.needs_user_input import normalize_needs_user_input_payload
 
 
 def test_normalize_needs_user_input_payload_uses_backend_template_for_weather_city() -> None:

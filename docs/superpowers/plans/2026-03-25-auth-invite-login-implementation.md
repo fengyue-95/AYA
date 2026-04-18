@@ -34,7 +34,7 @@
 - Modify: `api/session.py`
 - Modify: `api/message.py`
 - Modify: `api/chat.py`
-- Modify: `api/manus_ws.py`
+- Modify: `api/core_ws.py`
 
 **Backend Tests**
 - Create: `test/api/auth_api_test.py`
@@ -43,7 +43,7 @@
 - Modify: `test/api/session_api_test.py`
 - Modify: `test/api/message_api_test.py`
 - Modify: `test/api/chat_api_test.py`
-- Modify: `test/api/manus_ws_test.py`
+- Modify: `test/api/core_ws_test.py`
 
 **Frontend**
 - Create: `frontend/src/components/AuthScreen.vue`
@@ -246,11 +246,11 @@ git commit -m "feat(auth): add cookie auth endpoints"
 - Modify: `api/session.py`
 - Modify: `api/message.py`
 - Modify: `api/chat.py`
-- Modify: `api/manus_ws.py`
+- Modify: `api/core_ws.py`
 - Modify: `test/api/session_api_test.py`
 - Modify: `test/api/message_api_test.py`
 - Modify: `test/api/chat_api_test.py`
-- Modify: `test/api/manus_ws_test.py`
+- Modify: `test/api/core_ws_test.py`
 
 - [ ] **Step 1: Write failing tests that prove existing APIs ignore anonymous users and prefer the cookie user over request payloads**
 
@@ -263,7 +263,7 @@ def test_create_session_uses_authenticated_user(monkeypatch) -> None:
 
 - [ ] **Step 2: Run the protected API tests and confirm they fail because the routes still trust `user_id` from the request**
 
-Run: `uv run pytest test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/manus_ws_test.py -q`
+Run: `uv run pytest test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/core_ws_test.py -q`
 Expected: FAIL with assertions still returning `19950617` or accepting anonymous access.
 
 - [ ] **Step 3: Add auth dependencies to the HTTP routes and WebSocket handshake**
@@ -289,13 +289,13 @@ await asyncio.to_thread(persist_run_init, run_id, req.session_id, req_user_id)
 
 - [ ] **Step 5: Re-run the protected API tests until they pass**
 
-Run: `uv run pytest test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/manus_ws_test.py -q`
+Run: `uv run pytest test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/core_ws_test.py -q`
 Expected: PASS
 
 - [ ] **Step 6: Commit the protected-boundary changes**
 
 ```bash
-git add api/session.py api/message.py api/chat.py api/manus_ws.py test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/manus_ws_test.py
+git add api/session.py api/message.py api/chat.py api/core_ws.py test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/core_ws_test.py
 git commit -m "feat(auth): guard session and chat entrypoints"
 ```
 
@@ -415,7 +415,7 @@ def build_invite_rows(*, count: int, prefix: str, length: int, max_uses: int) ->
 
 - [ ] **Step 4: Re-run backend tests plus script verification and confirm all pass**
 
-Run: `uv run pytest test/api/auth_api_test.py test/service/auth_service_test.py test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/manus_ws_test.py -q`
+Run: `uv run pytest test/api/auth_api_test.py test/service/auth_service_test.py test/api/session_api_test.py test/api/message_api_test.py test/api/chat_api_test.py test/api/core_ws_test.py -q`
 Expected: PASS
 
 Run: `uv run python scripts/generate_invite_codes.py --count 3 --max-uses 5 --prefix AYA --length 8 --dry-run`

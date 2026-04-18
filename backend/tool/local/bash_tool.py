@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 
 DEFAULT_TIMEOUT = 30

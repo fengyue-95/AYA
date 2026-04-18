@@ -286,7 +286,7 @@ flowchart TD
    - 所有步骤态与调用明细可透传到前端展示层
 
 **3. WebSocket 实时事件改造**
-1. 新增 `api/manus_ws.py`，实现 run 生命周期管理。
+1. 新增 `api/core_ws.py`，实现 run 生命周期管理。
 2. 事件模型（按 seq 递增）：
    - `run.accepted`
    - `plan.created`
@@ -361,7 +361,7 @@ flowchart TD
    - 控制每轮调度上限、单步骤纠错次数、重规划次数、循环检测窗口和跑偏回顾频率。
 
 **10. 文档沉淀**
-1. 新增改造文档：`md/manus_ws_realtime_改造方案.md`
+1. 新增改造文档：`md/core_ws_realtime_改造方案.md`
 2. 文档覆盖内容：
    - WS 事件协议
    - 前后端交互时序
@@ -408,7 +408,7 @@ flowchart TD
    - 缺少事件序号与历史回放能力；
    - 前端“停止”按钮缺少与后端 run 的直接控制通道。
 3. 解决办法：
-   - 新增 `api/manus_ws.py` 的 run 生命周期编排；
+   - 新增 `api/core_ws.py` 的 run 生命周期编排；
    - 每条事件带 `seq`，并缓存 run history；
    - 新增 `run.cancel`（停止）和 `run.resume(run_id,last_seq)`（断线续传）；
    - 终态 run 保留短时间，允许补历史。
@@ -572,7 +572,7 @@ flowchart TD
    - 覆盖 replan 注入、工具消息标准化、参数处理、实时事件链路等核心风险点。
 
 **15. 昨天产出文档**
-1. `md/manus_ws_realtime_改造方案.md`：
+1. `md/core_ws_realtime_改造方案.md`：
    - 沉淀 WS 协议、run.cancel、run.resume、事件补偿机制。
 2. `md/process.md`（本节）：
    - 追加问题驱动的改造记录，便于后续排障和复盘。
@@ -602,7 +602,7 @@ flowchart TD
    - `handle_chat` 外层包裹并发闸门，保证 finally 释放
 2. `api/chat.py`：
    - 捕获 `SessionBusyError`，返回 HTTP `409`
-3. `api/manus_ws.py`：
+3. `api/core_ws.py`：
    - `run.start` 前检查同 session 活跃 run，忙时返回 `run.error(code=SESSION_BUSY)`
    - `_build_run` 内部二次检查，防竞态
    - worker 捕获 `SessionBusyError` 并回传可识别错误码

@@ -27,17 +27,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-from service.storage.mongo_task_step_service import (
+from backend.service.storage.mongo_task_step_service import (
     get_latest_task_step_run_doc,
     get_task_step_rows,
 )
-from service.storage.mysql_chat_service import (
+from backend.service.storage.mysql_chat_service import (
     create_chat_message,
     list_chat_messages_by_session,
     soft_delete_session,
 )
-from service.storage.redis_session_service import append_history_message
-from service.storage.vector_service import (
+from backend.service.storage.redis_session_service import append_history_message
+from backend.service.storage.vector_service import (
     search_domain_knowledge_docs,
     search_user_memory_docs,
     upsert_user_memory_doc,

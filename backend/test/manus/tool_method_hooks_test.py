@@ -8,8 +8,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.contracts import ExecutionResult
-from core.tool_method_hooks import execute_tool_with_method_hooks
+from backend.core.contracts import ExecutionResult
+from backend.core.tool_method_hooks import execute_tool_with_method_hooks
 
 
 def _normalize_tool_name(name: str | None) -> str:

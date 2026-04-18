@@ -6,7 +6,7 @@
 2) service/task_steps/query_service.py
    - get_latest_task_step_run_doc / get_task_step_run_doc / get_task_step_rows
 3) service/task_steps/sync_service.py
-   - 间接调用 repository -> 本模块，来自 api/manus_ws.py 的事件同步链路
+   - 间接调用 repository -> 本模块，来自 api/core_ws.py 的事件同步链路
 
 涉及集合与字段（collection 默认: task_steps）：
 - 文档主键 _id: "{session_id}:{task_id}:{step_id}"
@@ -27,8 +27,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from service.task_steps.mongo_client import get_task_step_mongo_client
-from service.task_steps.settings import load_task_step_mongo_settings
+from backend.service.task_steps.mongo_client import get_task_step_mongo_client
+from backend.service.task_steps.settings import load_task_step_mongo_settings
 
 logger = logging.getLogger(__name__)
 

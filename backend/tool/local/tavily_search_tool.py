@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from service.common.tool_loader import ToolSpec
+from backend.service.common.tool_loader import ToolSpec
 
 
 _DEFAULT_HTTP_TIMEOUT = 25

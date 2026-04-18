@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from algorithm.query_rewrite_llm import rewrite_with_llm
+from backend.algorithm.query_rewrite_llm import rewrite_with_llm
 
 
 def _rewriter(history_snapshot: str, norm_input: str) -> str:

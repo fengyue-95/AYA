@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.needs_user_input import ASK_USER_TOOL_NAME, normalize_needs_user_input_payload
-from service.common.tool_loader import ToolSpec
+from backend.core.needs_user_input import ASK_USER_TOOL_NAME, normalize_needs_user_input_payload
+from backend.service.common.tool_loader import ToolSpec
 
 
 def ask_user(

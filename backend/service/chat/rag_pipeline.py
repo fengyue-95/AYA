@@ -15,14 +15,14 @@ from typing import Any, Callable, Iterable, Sequence
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from algorithm.query_rewrite_common import RewriteResult
-from algorithm.query_rewrite_keyword import rewrite_with_keyword
-from algorithm.query_rewrite_llm import rewrite_with_llm
-from service.common.embedding_provider import get_embedding
-from service.common.input_normalizer import SmartInputNormalizer
-from service.common.langchain_factory import build_chat_llm
-from service.common.langfuse_integration import build_langchain_invoke_config
-from service.storage.vector_service import search_domain_knowledge_docs, search_user_memory_docs
+from backend.algorithm.query_rewrite_common import RewriteResult
+from backend.algorithm.query_rewrite_keyword import rewrite_with_keyword
+from backend.algorithm.query_rewrite_llm import rewrite_with_llm
+from backend.service.common.embedding_provider import get_embedding
+from backend.service.common.input_normalizer import SmartInputNormalizer
+from backend.service.common.langchain_factory import build_chat_llm
+from backend.service.common.langfuse_integration import build_langchain_invoke_config
+from backend.service.storage.vector_service import search_domain_knowledge_docs, search_user_memory_docs
 
 logger = logging.getLogger(__name__)
 

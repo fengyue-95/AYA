@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from service.chat.chat import _build_augmented_user_prompt, _build_prompt_bundle
+from backend.service.chat.chat import _build_augmented_user_prompt, _build_prompt_bundle
 
 
 class PromptAssemblyTest(unittest.TestCase):

@@ -11,7 +11,7 @@ from enum import Enum
 from threading import Event
 from typing import Any, Literal
 
-from core.runtime import get_bounded_react_max_internal_rounds
+from backend.core.runtime import get_bounded_react_max_internal_rounds
 
 
 ExecutionMode = Literal["direct_tool", "decide_once", "bounded_react"]

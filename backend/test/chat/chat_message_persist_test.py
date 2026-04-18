@@ -7,8 +7,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from api.entity.chat_context import DecisionMeta
-from service.chat import chat as chat_service
+from backend.api.entity.chat_context import DecisionMeta
+from backend.service.chat import chat as chat_service
 
 
 def _decision_meta() -> DecisionMeta:

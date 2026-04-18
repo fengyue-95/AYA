@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from service.chat.store.slot_normalizer import (
+from backend.service.chat.store.slot_normalizer import (
     canonicalize_slot_name,
     dedupe_slot_names,
     match_slots_for_supplement,

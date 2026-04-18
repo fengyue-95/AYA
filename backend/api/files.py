@@ -13,8 +13,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from api.entity.chat_message import ChatAttachment
-from service.common.session_file_store import (
+from backend.api.entity.chat_message import ChatAttachment
+from backend.service.common.session_file_store import (
     build_chat_attachment_relative_path,
     build_session_file_download_url,
     get_session_file_dir,
@@ -23,7 +23,7 @@ from service.common.session_file_store import (
     sanitize_run_id,
     sanitize_session_id,
 )
-from service.chat.attachments import build_chat_attachment_metadata, classify_chat_attachment
+from backend.service.chat.attachments import build_chat_attachment_metadata, classify_chat_attachment
 
 router = APIRouter()
 

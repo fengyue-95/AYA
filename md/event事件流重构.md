@@ -2,7 +2,7 @@
 
 **现状判断**
 
-1. 状态分散在 4 处：`ManusCycle(CycleState)`、`manus_ws(RunRecord)`、前端 `App.vue` 本地状态、Redis `runtime/state/history`。
+1. 状态分散在 4 处：`ManusCycle(CycleState)`、`core_ws(RunRecord)`、前端 `App.vue` 本地状态、Redis `runtime/state/history`。
 2. 事件语义不完全统一：有业务事件、传输事件、UI 事件混用，终态收口逻辑在 WS 层，导致“谁负责最终状态”不够单一。
 3. 时间流不统一：有 `seq`、`round_index`、`created_at/updated_at`、前端本地时序，缺少统一逻辑时钟。
 

@@ -20,8 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from algorithm.semantic_pull_router import VectorMatch
-from service.common.vector_search import (
+from backend.algorithm.semantic_pull_router import VectorMatch
+from backend.service.common.vector_search import (
     search_domain_knowledge,
     search_global_match,
     search_user_memory,

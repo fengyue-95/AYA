@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import api.chat as chat_api
-from service.chat.chat import SessionBusyError
+from backend.service.chat.chat import SessionBusyError
 
 
 def test_chat_returns_409_when_session_busy(monkeypatch) -> None:

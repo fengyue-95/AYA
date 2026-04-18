@@ -11,20 +11,20 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from core.contracts import Action, CycleState, ExecutionResult, StepDecision
-from core.needs_user_input import (
+from backend.core.contracts import Action, CycleState, ExecutionResult, StepDecision
+from backend.core.needs_user_input import (
     ASK_USER_TOOL_NAME,
     is_ask_user_tool_name,
     normalize_needs_user_input_payload,
 )
-from core.tool_method_hooks import (
+from backend.core.tool_method_hooks import (
     build_method_hook_failure_observation,
     execute_tool_with_method_hooks,
 )
-from core.tool_output_summarizer import ToolOutputSummarizer
-from core.runtime import get_bounded_react_max_internal_rounds
-from service.common.langchain_factory import build_default_chat_llm
-from service.common.langfuse_integration import build_langchain_invoke_config
+from backend.core.tool_output_summarizer import ToolOutputSummarizer
+from backend.core.runtime import get_bounded_react_max_internal_rounds
+from backend.service.common.langchain_factory import build_default_chat_llm
+from backend.service.common.langfuse_integration import build_langchain_invoke_config
 
 _JSON_BLOCK_PATTERN = re.compile(r"\{[\s\S]*\}")
 _LONG_FORM_OUTPUT_MIN_CHARS = 1200

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
-from service.chat import llm_generation
+from backend.service.chat import llm_generation
 
 
 class LlmGenerationTest(unittest.TestCase):

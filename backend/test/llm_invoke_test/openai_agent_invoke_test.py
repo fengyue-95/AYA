@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from llm.legacy.openai_agent import OpenAIAgent
+from backend.llm.legacy.openai_agent import OpenAIAgent
 
 
 def main() -> None:

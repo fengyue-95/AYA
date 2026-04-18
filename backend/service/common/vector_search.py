@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-from algorithm.semantic_pull_router import VectorMatch
+from backend.algorithm.semantic_pull_router import VectorMatch
 
 
 @dataclass(frozen=True)
@@ -36,13 +36,13 @@ class VectorSearchConfig:
 
 
 def _get_vector_search_dim() -> int:
-    """读取向量检索维度配置，默认 768。"""
-    raw = str(os.getenv("VECTOR_SEARCH_DIM", "768")).strip()
+    """读取向量检索维度配置，默认 1024。"""
+    raw = str(os.getenv("VECTOR_SEARCH_DIM", "1024")).strip()
     try:
         value = int(raw)
     except Exception:
-        return 768
-    return value if value > 0 else 768
+        return 1024
+    return value if value > 0 else 1024
 
 
 def _load_vector_search_config(global_collection_default: str = "domain") -> VectorSearchConfig:

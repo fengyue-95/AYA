@@ -6,8 +6,8 @@ import os
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
-from api.auth_deps import get_current_user_from_request
-from service.auth.service import (
+from backend.api.auth_deps import get_current_user_from_request
+from backend.service.auth.service import (
     AuthError,
     DuplicateEmailError,
     DuplicateMobileError,
@@ -16,7 +16,7 @@ from service.auth.service import (
     authenticate_user,
     register_user,
 )
-from service.auth.session_cookie import build_auth_cookie_value, get_auth_cookie_name
+from backend.service.auth.session_cookie import build_auth_cookie_value, get_auth_cookie_name
 
 router = APIRouter()
 

@@ -1,7 +1,7 @@
 """Redis 运行事件存储服务（Manus run event store）。
 
 主要调用入口：
-1) api/manus_ws.py
+1) api/core_ws.py
    - run.start 初始化: persist_run_init
    - 每条事件落盘: persist_run_event
    - run.resume 回放: load_run_meta / load_run_events_after
@@ -33,7 +33,7 @@ from typing import Any
 
 import redis
 
-from service.common.redis_pool import get_redis_clients, reset_redis_clients
+from backend.service.common.redis_pool import get_redis_clients, reset_redis_clients
 
 logger = logging.getLogger(__name__)
 _RETRYABLE_REDIS_ERRORS = (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError)
@@ -131,7 +131,7 @@ def persist_run_init(run_id: str, session_id: str, user_id: int, status: str = "
     """初始化 run 元信息。
 
     调用入口：
-    - api/manus_ws.py 在 run.accepted/run.start 阶段调用
+    - api/core_ws.py 在 run.accepted/run.start 阶段调用
 
     写入数据：
     - hash key: core:run:{run_id}:meta
@@ -171,7 +171,7 @@ def persist_run_event(
     """写入一条 run 事件并同步更新元信息。
 
     调用入口：
-    - api/manus_ws.py::_publish_event（事件分发后落盘）
+    - api/core_ws.py::_publish_event（事件分发后落盘）
 
     写入数据：
     1) zset core:run:{run_id}:events
@@ -220,7 +220,7 @@ def load_run_meta(run_id: str) -> PersistedRunMeta | None:
     """读取 run 元信息。
 
     调用入口：
-    - api/manus_ws.py::run.resume
+    - api/core_ws.py::run.resume
 
     读取数据：
     - hash core:run:{run_id}:meta
@@ -259,7 +259,7 @@ def load_run_events_after(
     """按 seq 增量读取事件（seq > after_seq）。
 
     调用入口：
-    - api/manus_ws.py::run.resume（断线补事件）
+    - api/core_ws.py::run.resume（断线补事件）
 
     读取数据：
     - zset core:run:{run_id}:events

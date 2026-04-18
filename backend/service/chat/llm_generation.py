@@ -14,14 +14,14 @@ from typing import Any, Tuple
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from llm.qwen_agent import QwenOmniAgent
-from service.chat.frontend_polish import (
+from backend.llm.qwen_agent import QwenOmniAgent
+from backend.service.chat.frontend_polish import (
     build_reassurance_greeting,
     summarize_answer_for_frontend,
 )
-from service.common.langchain_tool_loader import summarize_langchain_tools
-from service.common.langchain_factory import build_default_chat_llm
-from service.common.langfuse_integration import (
+from backend.service.common.langchain_tool_loader import summarize_langchain_tools
+from backend.service.common.langchain_factory import build_default_chat_llm
+from backend.service.common.langfuse_integration import (
     build_langchain_invoke_config,
     get_langchain_callback,
 )

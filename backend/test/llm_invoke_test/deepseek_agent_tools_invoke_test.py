@@ -3,7 +3,7 @@ from __future__ import annotations
 # 测试用例：演示传入工具列表并调用 DeepSeekToolsAgent
 from langchain_core.tools import tool
 
-from llm.legacy.deepseek_agent_tools import DeepSeekToolsAgent
+from backend.llm.legacy.deepseek_agent_tools import DeepSeekToolsAgent
 
 
 @tool

@@ -16,7 +16,7 @@ AYA currently uses a hard-coded user id and has no real login boundary.
   - `api/session.py`
   - `api/message.py`
   - `api/chat.py`
-  - `api/manus_ws.py`
+  - `api/core_ws.py`
   - `service/app.py`
   - `frontend/src/App.logic.ts`
   - `frontend/src/App.template.html`

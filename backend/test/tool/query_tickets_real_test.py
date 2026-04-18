@@ -16,7 +16,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from service.common.tool_loader import build_toolset, reset_tool_caches
+from backend.service.common.tool_loader import build_toolset, reset_tool_caches
 
 
 def _extract_mcp_text_json(result: dict) -> dict:
